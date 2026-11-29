@@ -17,9 +17,11 @@ const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
 const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
+// 補水 role keeps the two-button control surface (Start/Stop/Reset); 告警 role
+// is display-only (its state is read on the output line and in details).
 const ACTION_LABEL = {
-  refill: { start: "手動補水", stop: "停止補水", reset: "清除故障" },
-  alarm: { start: "開啟告警", stop: "關閉告警", reset: "清除故障" },
+  refill: { start: "開始", stop: "停止", reset: "重置" },
+  alarm: { start: "開始", stop: "停止", reset: "重置" },
 };
 const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "未知" };
 const REPORT = { on: "開", off: "關", unknown: "未知" };
@@ -44,139 +46,161 @@ const UNAVAILABLE = "液位讀值不可用";
 const STYLE = `
   :host { display:block; min-width:0; }
   .shell {
-    container: water-console / inline-size; padding:14px; border-radius:13px;
-    --bg:#eef4f9; --card:#fff; --tint:#f7fafc; --ink:#143047; --muted:#4f6477; --line:#cddce7;
-    --accent:#075f92; --accent-bg:#dceffc; --good:#086352; --good-bg:#d9f4ed;
-    --high:#8e2827; --high-bg:#fde5e1; --low:#174e8b; --low-bg:#e1edff;
-    --neutral:#425568; --neutral-bg:#e8eef3; --wait:#70420f; --wait-bg:#f9ecd8;
+    container: water-console / inline-size; padding:14px; border-radius:16px;
+    --bg:#F4F6FA; --card:#FFFFFF; --tint:#F6F9FC; --ink:#202735; --muted:#8591A6; --muted-line:#6b7a8d;
+    --line:#DCE3EF; --panel:#EDF1F7; --panel-line:#E6EBF3;
+    --accent:#00AEEF; --accent-deep:#0097d8; --cyan-bg:#DDF6FD; --good:#086352; --good-bg:#D9F4ED;
+    --high:#FF3038; --high-bg:#F4DCDD; --high-border:#FF7078; --low:#175a92; --low-bg:#e3f0fa;
+    --neutral:#5F6E82; --neutral-bg:#EDF1F7; --wait:#b45309; --wait-bg:#fbeed9;
     background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,'Microsoft JhengHei',sans-serif;
   }
   .shell[data-dark] {
-    --bg:#17232e; --card:#243442; --tint:#1d2b38; --ink:#e3eff9; --muted:#b5c7d8; --line:#496173;
-    --accent:#15638d; --accent-bg:#25435c; --good:#b3efdc; --good-bg:#274c47;
-    --high:#ffd1ca; --high-bg:#623635; --low:#c3deff; --low-bg:#294563;
+    --bg:#17232e; --card:#243442; --tint:#1d2b38; --ink:#e3eff9; --muted:#b5c7d8; --muted-line:#a3b7c9;
+    --line:#496173; --panel:#233648; --panel-line:#39566e;
+    --accent:#15638d; --accent-deep:#0d4770; --cyan-bg:#25435c; --good:#b3efdc; --good-bg:#274c47;
+    --high:#ffd1ca; --high-bg:#623635; --high-border:#8c4a4a; --low:#c3deff; --low-bg:#294563;
     --neutral:#d2e3f0; --neutral-bg:#354859; --wait:#ffe0aa; --wait-bg:#574127;
   }
   *, *::before, *::after { box-sizing:border-box; }
   [hidden] { display:none !important; }
   h1,h2,h3,p { margin:0; }
-  h1 { font-size:25px; line-height:1.17; }
-  h2 { font-size:17px; }
-  h3 { font-size:15px; }
+  h1 { font-size:25px; line-height:1.17; font-weight:800; letter-spacing:-.01em; }
+  h2 { font-size:16px; font-weight:750; }
+  h3 { font-size:14.5px; font-weight:750; letter-spacing:-.005em; }
   button {
-    font:inherit; color:var(--ink); min-width:0; min-height:44px; padding:5px 11px;
-    background:var(--card); border:1px solid var(--line); border-radius:9px;
+    font:inherit; color:var(--ink); min-width:0; min-height:40px; padding:5px 10px;
+    background:var(--card); border:1px solid var(--line); border-radius:10px;
     font-weight:700; cursor:pointer;
   }
   button:not(:disabled):hover { border-color:var(--accent); }
-  button:disabled { cursor:not-allowed; color:var(--muted); background:var(--tint); border-style:dashed; }
-  :focus-visible { outline:2px solid var(--low); outline-offset:2px; }
+  button:disabled { cursor:not-allowed; color:#8fa0b0; background:#F0F4F8; border:1px solid #E2E8EF; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
   .flex,.policy,.readout { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
-  .pagehead { margin-bottom:10px; }
-  .dim { color:var(--muted); font-size:12px; }
-  .policy,.zone { background:var(--card); border:1px solid var(--line); border-radius:13px; padding:10px; }
-  .policy { justify-content:flex-start; gap:8px 16px; margin-bottom:10px; }
-  .policy b { overflow-wrap:anywhere; }
-  .pill { font-size:12px; line-height:1.3; font-weight:750; padding:4px 7px; border-radius:999px;
-    background:var(--neutral-bg); color:var(--neutral); overflow-wrap:anywhere; }
+  .pagehead { margin-bottom:6px; letter-spacing:-.005em; }
+  .pagehead h1 { font-size:25px; }
+  .dim { color:var(--muted); font-size:12px; letter-spacing:0; }
+  .policy { display:flex; align-items:center; gap:8px; padding:2px 2px 12px; }
+  .policy b { color:var(--muted-line); font-weight:600; overflow-wrap:anywhere; }
+  .policy span { color:var(--line); }
+  .pill { font-size:11px; line-height:1.3; font-weight:700; padding:3px 10px; border-radius:999px;
+    background:var(--neutral-bg); color:var(--neutral); overflow-wrap:anywhere; white-space:nowrap; }
   .pill.good { background:var(--good-bg); color:var(--good); }
-  .pill.high,.commands .stop:not(:disabled) { background:var(--high-bg); color:var(--high); }
+  .pill.high { background:var(--high-bg); color:var(--high); }
   .pill.wait { background:var(--wait-bg); color:var(--wait); }
-  .notice { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:8px 10px; }
-  .zones { display:grid; gap:10px; align-items:start; }
-  .zones { grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
-  .zone-head { margin-bottom:8px; }
-  .tanks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:7px; }
-  .tank { background:var(--tint); border:1px solid var(--line); border-radius:10px; padding:8px; min-width:0; }
-  .tank .flex { gap:4px; }
+  .notice { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:9px 12px; margin-bottom:10px; }
+  .zones { display:grid; gap:18px; align-items:start; }
+  .zone { display:block; min-width:0; }
+  .zone-head { margin:2px 2px 10px; gap:10px; }
+  .zone-head h2 { color:var(--ink); font-size:16.5px; }
+  .zone-head .dim { color:var(--muted); margin-top:3px; }
+  .tanks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:12px; }
+  .tank {
+    background:var(--card); border:1px solid var(--line); border-radius:15px; padding:13px 14px 14px; min-width:0;
+    box-shadow:0 1px 3px rgba(20,40,55,.06),0 8px 24px rgba(20,40,55,.035);
+  }
+  .tank .flex { gap:9px; }
+  .tank-title { min-width:0; }
+  .tank-zone { display:block; font-size:11px; color:var(--muted); margin-top:1px; }
   h2,h3,.diagnostics,.manual-dialog { overflow-wrap:anywhere; }
-  .readout { justify-content:flex-start; flex-wrap:nowrap; align-items:center; gap:9px; margin:9px 0; }
+  .readout { justify-content:flex-start; flex-wrap:nowrap; align-items:center; gap:12px; margin:5px 0 10px; }
   .level {
     flex:1; display:block; min-width:0; text-align:start; padding:0;
-    min-height:44px; border:0; border-radius:5px; background:transparent;
+    min-height:44px; border:0; border-radius:5px; background:transparent; cursor:pointer;
   }
   .level:hover .value { text-decoration:underline; }
-  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:40px; height:82px; flex:none;
-    border:1px solid #6191ac; border-radius:7px; background:var(--accent-bg); }
+  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:47px; height:88px; flex:none;
+    border:1px solid var(--panel-line); border-radius:8px; background:var(--panel); }
   .vessel::after { content:''; position:absolute; inset:0;
-    background:repeating-linear-gradient(0deg, transparent 0 12px, rgba(255,255,255,.4) 12px 13px);
-    mix-blend-mode:overlay; pointer-events:none; }
-  .water { width:100%; background:linear-gradient(180deg,#3ab5f7,#0484c4); transition:height .6s cubic-bezier(.2,.7,.3,1); }
-  .reading { min-width:0; font-size:23px; font-weight:850; letter-spacing:-.045em; line-height:1.1; }
+    background:repeating-linear-gradient(0deg, transparent 0 13px, rgba(255,255,255,.55) 13px 14px); pointer-events:none; }
+  .water { width:100%; background:linear-gradient(180deg,#08B4EE,#0988D8); transition:height .6s cubic-bezier(.2,.7,.3,1); }
+  .reading { min-width:0; font-size:29px; font-weight:800; letter-spacing:-.045em; line-height:1.05; }
   .value { overflow-wrap:anywhere; }
-  .reading small { font-size:12px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:2px; }
-  .relation { display:block; font-weight:600; letter-spacing:0; margin-top:3px; overflow-wrap:anywhere; }
+  .reading small { font-size:12.5px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:3px; }
+  .relation { display:block; font-weight:600; letter-spacing:0; margin-top:5px; overflow-wrap:anywhere; font-size:12px; color:#5F6E82; }
   .relation[data-tone="alarm"] { color:var(--high); font-weight:800; }
   .relation[data-tone="limit"] { color:var(--low); }
   .relation[data-tone="unknown"] { color:var(--wait); }
-  .tank[data-low-level-active] { border-color:color-mix(in srgb, var(--high) 55%, transparent);
-    background:color-mix(in srgb, var(--high-bg) 55%, var(--tint)); }
-  .dropicon { width:30px; height:30px; border-radius:50%; display:grid; place-items:center; flex:none;
-    background:var(--accent-bg); color:var(--accent); }
-  .dropicon svg { width:16px; height:16px; }
+  .tank[data-low-level-active] { border-color:var(--high-border);
+    box-shadow:0 0 0 1px rgba(255,112,120,.35),0 10px 28px rgba(20,40,55,.05); }
+  .dropicon { width:34px; height:34px; border-radius:50%; display:grid; place-items:center; flex:none;
+    background:var(--cyan-bg); color:#08B4EE; }
+  .dropicon svg { width:17px; height:21px; }
+  .dropicon svg path { stroke:#202735; stroke-width:1.4; stroke-linejoin:round; fill:#08B4EE; }
   .tank .flex { align-items:center; }
-  .thresholds { display:grid; gap:3px; padding:7px 9px; border-radius:8px; margin-bottom:6px;
-    background:var(--bg); border:1px solid var(--line); font-size:11px; line-height:1.35; color:var(--muted); }
-  .thresholds .line { display:flex; justify-content:space-between; gap:8px; }
-  .thresholds .key { letter-spacing:.04em; text-transform:uppercase; font-size:.62rem; color:var(--muted); flex:none; }
-  .thresholds .value { font-variant-numeric:tabular-nums; color:var(--ink); font-weight:600; overflow-wrap:anywhere; }
+  .thresholds { display:grid; gap:6px; padding:9px 11px; border-radius:9px; margin-bottom:9px;
+    background:var(--panel); font-size:11.5px; line-height:1.35; color:var(--muted-line); }
+  .thresholds .line { display:flex; justify-content:space-between; gap:10px; }
+  .thresholds .key { color:#6b7a8d; letter-spacing:.02em; font-size:1em; font-weight:650; flex:none; }
+  .thresholds .value { font-variant-numeric:tabular-nums; color:#3c4a5c; font-weight:700; overflow-wrap:anywhere; text-align:right; }
   .thresholds .line[hidden] { display:none; }
-  .global-pill { font-size:.78rem; font-weight:750; padding:5px 12px; border-radius:999px;
+  .global-pill { font-size:.82rem; font-weight:750; padding:5px 12px; border-radius:999px; white-space:nowrap;
     background:var(--good-bg); color:var(--good); margin-left:auto; }
   .global-pill[data-state="alarm"] { background:var(--high-bg); color:var(--high); }
-  .global-pill[data-state="running"] { background:var(--accent-bg); color:var(--accent); }
-  .info { display:grid; align-content:start; min-height:34px; line-height:1.25; font-size:12px; margin-bottom:6px; gap:2px; }
-  .commands { display:grid; gap:4px; }
-  .commands button { width:100%; padding-inline:4px; }
-  .diagnostics-toggle { min-height:0; border:0; }
-  .diagnostics-toggle::after { content:'▾' / ''; margin-inline-start:3px; }
+  .global-pill[data-state="running"] { background:var(--cyan-bg); color:#0097d8; }
+  .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
+  .info span { overflow-wrap:anywhere; }
+  .commands { display:grid; }
+  .action-slot { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  .manual-pending,.manual-fault,.manual-message { grid-column:1 / -1; margin-top:6px; }
+  .btn-start { background:linear-gradient(180deg,#00AEEF,#0097d8); color:#fff; border:1px solid #00AEEF;
+    box-shadow:0 1px 2px rgba(0,140,190,.35); font-weight:750; }
+  .btn-stop { background:#FCF4F4; color:#FF969C; border:1px solid #FFC5C9; }
+  .btn-reset { background:#ffffff; color:#9297A1; border:1px solid #EDF0F5; box-shadow:inset 0 0 0 1px #eceff4; }
+  .commands .btn-start:disabled { background:#dfe6ee; color:#9aa7b6; border-color:#d5dde6; box-shadow:none; }
+  .commands .btn-stop:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
+  .commands .btn-reset:disabled { color:#c2c9d2; background:#fbfbfc; box-shadow:none; border-color:#ecedf2; }
+  .diagnostics-toggle { min-height:0; border:0; background:transparent; padding:2px 9px; font-size:11px; font-weight:650;
+    color:#667085; background:var(--neutral-bg); border-radius:999px; }
+  .diagnostics-toggle::after { content:'▾' / ''; margin-inline-start:4px; }
   .diagnostics-toggle[aria-expanded=true]::after { content:'▴' / ''; }
   .diagnostics-toggle:hover { text-decoration:underline; }
-  .diagnostics { display:grid; gap:4px; margin-top:6px; font-size:12px; }
-  .diagnostics button { width:100%; text-align:start; padding-inline:5px; }
+  .diagnostics { display:grid; gap:4px; margin-top:8px; font-size:12px; border-top:1px dashed var(--panel-line); padding-top:8px; }
+  .diagnostics button { width:100%; text-align:start; padding:4px 6px; min-height:0; border-radius:7px; border:1px solid var(--line); font-size:.86em; font-weight:600; }
   .manual-fault,.range-warning { color:var(--high); font-weight:700; }
   .manual-message:empty,.manual-fault:empty,.manual-pending:empty { display:none; }
   .manual-dialog {
-    position:static; width:100%; max-width:none; margin:6px 0 0; padding:8px;
-    border:1px solid var(--line); border-radius:9px; background:var(--card); color:var(--ink);
+    position:static; width:100%; max-width:none; margin:8px 0 0; padding:9px;
+    border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink);
   }
   .manual-dialog p { margin:4px 0; }
-  .manual-dialog-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:4px; }
+  .manual-dialog-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:6px; margin-top:2px; }
   /* Dense mode: compact, high-scannability layout (card-local, never touches config). */
-  .shell[data-mode="dense"] { padding:10px 10px 12px; border-radius:12px; }
-  .shell[data-mode="dense"] .zones { grid-template-columns:1fr; gap:10px; margin-top:10px; }
-  .shell[data-mode="dense"] .zone { padding:9px 10px 10px; border-radius:11px; }
-  .shell[data-mode="dense"] .zone-head { margin-bottom:6px; }
-  .shell[data-mode="dense"] .tanks { grid-template-columns:1fr; gap:6px; }
-  .shell[data-mode="dense"] .tank { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:6px 8px; }
-  .shell[data-mode="dense"] .tank h3 { font-size:.84rem; }
-  .shell[data-mode="dense"] .tank .flex { gap:4px; justify-content:flex-start; flex:1 1 140px; min-width:100px; }
-  .shell[data-mode="dense"] .readout { margin:4px 0; }
+  .shell[data-mode="dense"] { padding:11px 11px 13px; border-radius:14px; }
+  .shell[data-mode="dense"] .zones { gap:13px; }
+  .shell[data-mode="dense"] .zone { display:block; }
+  .shell[data-mode="dense"] .tanks { grid-template-columns:1fr; gap:7px; }
+  .shell[data-mode="dense"] .tank { border-radius:12px; padding:10px 11px; box-shadow:none; }
+  .shell[data-mode="dense"] .tank .flex { gap:6px; }
+  .shell[data-mode="dense"] .tank-zone { display:none; }
   .shell[data-mode="dense"] .level { min-height:0; }
   .shell[data-mode="dense"] .vessel { display:none; }
-  .shell[data-mode="dense"] .reading { font-size:16px; letter-spacing:-.03em; }
-  .shell[data-mode="dense"] .reading small { font-size:11px; }
-  .shell[data-mode="dense"] .relation { font-size:.7rem; margin-top:2px; }
+  .shell[data-mode="dense"] .reading { font-size:18px; }
+  .shell[data-mode="dense"] .readout { margin:3px 0 6px; gap:8px; }
+  .shell[data-mode="dense"] .relation { font-size:.72rem; margin-top:3px; }
   .shell[data-mode="dense"] .info { display:none; }
-  .shell[data-mode="dense"] .commands { display:flex; flex-wrap:wrap; gap:5px; margin-left:auto; }
-  .shell[data-mode="dense"] .commands button { width:auto; min-height:32px; font-size:.72rem; padding:5px 8px; }
-  .shell[data-mode="dense"] .diagnostics { flex-basis:100%; }
-  .shell[data-mode="dense"] .range-warning { flex-basis:100%; }
-  .shell[data-mode="dense"] .pill { font-size:.66rem; padding:2px 8px; }
-  .shell[data-mode="dense"] .dropicon { display:none; }
   .shell[data-mode="dense"] .thresholds { display:none; }
-  .shell[data-mode="dense"] .global-pill { font-size:.66rem; padding:2px 8px; }
+  .shell[data-mode="dense"] .action-slot { gap:5px; }
+  .shell[data-mode="dense"] .commands button { min-height:32px; font-size:.72rem; }
+  .shell[data-mode="dense"] .dropicon { display:none; }
+  .shell[data-mode="dense"] .pill { font-size:.68rem; padding:2px 9px; }
+  .shell[data-mode="dense"] .global-pill { font-size:.68rem; padding:2px 9px; }
+  .shell[data-mode="dense"] .policy { padding-bottom:8px; }
+  .shell[data-mode="dense"] .zone-head { margin:1px 2px 7px; }
+  .shell[data-mode="dense"] .zone-head h2 { font-size:14px; }
+  .shell[data-mode="dense"] .zone-head .dim { font-size:11px; }
   .shell[data-mode="dense"] .readout { align-items:center; }
+  .shell[data-mode="dense"] .diagnostics { margin-top:5px; padding-top:5px; }
 
   @container water-console (max-width:480px) {
     button { font-size:13px; }
     .vessel { width:32px; height:66px; }
-    .reading { font-size:19px; }
-    .thresholds { font-size:10px; padding:6px 8px; }
-    .policy { gap:5px 10px; }
-    .tank .pill { font-size:11px; }
-    .tank h3 { font-size:14px; }
+    .reading { font-size:22px; }
+    .thresholds { font-size:10.5px; padding:7px 9px; }
+    .policy { gap:6px 12px; padding-inline:2px; }
+    .tank .pill { font-size:10px; }
+    .tank h3 { font-size:13px; }
     .tank .flex { justify-content:flex-start; }
+    .commands { gap:6px; }
   }
 `;
 
@@ -915,27 +939,35 @@ class UninusWaterDashboard extends HTMLElement {
     text(title, OUTPUT[role]);
     const phase = element("div");
     const requested = element("div");
-    const pending = element("div", "manual-pending");
-    const fault = element("div", "manual-fault");
     const timing = element("div");
-    const message = element("div", "manual-message");
-    message.setAttribute("role", "status");
-    const panel = { tankId, role, host, output, details, phase, requested, pending, fault, message, timing,
+    let pending, fault, message;
+    if (role === "refill") {
+      pending = element("div", "manual-pending");
+      fault = element("div", "manual-fault");
+      message = element("div", "manual-message");
+      message.setAttribute("role", "status");
+    }
+    const panel = { tankId, role, host, output, details, phase, requested, timing,
       tankHost: slot.host, readout: slot.readout };
-    panel.buttons = Object.fromEntries(ACTIONS.map((action) => {
-      const control = button(action === "stop" ? "stop" : "");
-      control.dataset.action = action;
-      control.addEventListener("click", () => {
-        if (action === "start") this.#openConfirmation(panel);
-        else void this.#press(panel, action);
-      });
-      text(control, ACTION_LABEL[role][action]);
-      host.append(control);
-      return [action, control];
-    }));
+    // Only the refill role exposes Start/Stop/Reset buttons; the alarm role is
+    // display-only (its state is read through the output line and the details).
+    if (role === "refill") {
+      panel.buttons = Object.fromEntries(ACTIONS.map((action) => {
+        const control = button(`btn-${action}`);
+        control.dataset.action = action;
+        control.addEventListener("click", () => {
+          if (action === "start") this.#openConfirmation(panel);
+          else void this.#press(panel, action);
+        });
+        text(control, ACTION_LABEL[role][action]);
+        host.append(control);
+        return [action, control];
+      }));
+      panel.pending = pending; panel.fault = fault; panel.message = message;
+      host.append(pending, fault, message);
+    }
     // Faults, feedback and Stop cannot be hidden behind the disclosure.
     details.append(title, phase, requested, timing);
-    host.append(pending, fault, message);
     return panel;
   }
 
@@ -952,39 +984,44 @@ class UninusWaterDashboard extends HTMLElement {
     if (panel.startWait && status && panel.startWait.status !== binding.statusKey) panel.startWait = undefined;
     this.#observeStart(panel, binding);
     const { role } = panel;
-    const { start, stop, reset } = panel.buttons;
+    const buttons = panel.buttons;
     const focused = this.shadowRoot.activeElement;
     const active = status?.actual === "on" || status?.actual === "unknown" || status?.requested === "on" ||
       status?.pending_on || status?.pending_off || ["starting", "running", "stopping", "fault", "unknown"].includes(status?.phase);
-    const startBusy = this.#busy(panel, "start", binding?.buttons.start);
-    const stopBusy = this.#busy(panel, "stop", binding?.buttons.stop);
-    const stopping = !!binding && (active || !status || startBusy || stopBusy || this.#startInterlocks.has(manualSlot(panel)));
-    start.hidden = stopping;
-    stop.hidden = !stopping;
-    reset.hidden = !status?.fault;
-    const actionAllowed = (action) => !!binding && this.#allowed(panel, binding, action);
     const reason = !this.#operationView() ? "編輯預覽不能操作設備" :
       !binding ? "未提供受控按鈕（尚未啟用或無法讀取）" : !status ? "無法取得控制狀態" : "目前不可操作";
-    for (const action of ACTIONS) {
-      const control = panel.buttons[action];
-      const disabled = !actionAllowed(action);
-      if (control.disabled !== disabled) control.disabled = disabled;
-      control.title = disabled ? reason : "";
-    }
-    if (Object.values(panel.buttons).includes(focused) && (focused.hidden || focused.disabled)) {
-      // Never land on Start as a side effect of a focused Stop or Reset retiring.
-      (stopping && !stop.disabled ? stop : panel.readout).focus({ preventScroll: true });
+    if (buttons) {
+      const { start, stop, reset } = buttons;
+      const startBusy = this.#busy(panel, "start", binding?.buttons.start);
+      const stopBusy = this.#busy(panel, "stop", binding?.buttons.stop);
+      const stopping = !!binding && (active || !status || startBusy || stopBusy || this.#startInterlocks.has(manualSlot(panel)));
+      const actionAllowed = (action) => !!binding && this.#allowed(panel, binding, action);
+      for (const action of ACTIONS) {
+        const control = buttons[action];
+        let disabled = !actionAllowed(action);
+        if (action === "start") disabled = disabled || stopping;
+        if (action === "stop") disabled = disabled || !stopping;
+        if (action === "reset") disabled = disabled || !status?.fault;
+        if (control.disabled !== disabled) control.disabled = disabled;
+        control.title = disabled ? reason : "";
+        control.hidden = false;
+      }
+      if (Object.values(buttons).includes(focused) && focused.disabled) {
+        // Never land on Start as a side effect of a focused Stop or Reset retiring.
+        (stopping && !stop.disabled ? stop : panel.readout).focus({ preventScroll: true });
+      }
+      const actual = binding ? REPORT[status?.actual ?? "unknown"] : "未提供";
+      const pendingList = [status?.pending_on && "開", status?.pending_off && "關"].filter(Boolean);
+      text(panel.pending, pendingList.length ? `待處理：${pendingList.join("／")}` : "");
+      text(panel.fault, status?.fault ? `故障：${Object.hasOwn(FAULT_TEXT, status.fault) ? FAULT_TEXT[status.fault] : "未知"}` : "");
+      text(panel.message, panel.feedback ? panel.feedback.action === "stop" ? "正在送出停止請求…" : "正在送出按鈕請求…" :
+        panel.rejected ? "未確認按鈕請求。" : panel.startWait ? "等待狀態更新…" : "");
     }
     const actual = binding ? REPORT[status?.actual ?? "unknown"] : "未提供";
     text(panel.output, `${OUTPUT[role]}：${actual}`);
     text(panel.phase, `狀態：${status ? PHASE_LABEL[status.phase] : reason}`);
     text(panel.requested, `要求：${REPORT[status?.requested ?? "unknown"]}`);
     text(panel.timing, status ? `運轉上限：${status.max_runtime_seconds} 秒` : "運轉上限：未知");
-    const pending = [status?.pending_on && "開", status?.pending_off && "關"].filter(Boolean);
-    text(panel.pending, pending.length ? `待處理：${pending.join("／")}` : "");
-    text(panel.fault, status?.fault ? `故障：${Object.hasOwn(FAULT_TEXT, status.fault) ? FAULT_TEXT[status.fault] : "未知"}` : "");
-    text(panel.message, panel.feedback ? panel.feedback.action === "stop" ? "正在送出停止請求…" : "正在送出按鈕請求…" :
-      panel.rejected ? "未確認按鈕請求。" : panel.startWait ? "等待狀態更新…" : "");
     if (this.#confirmation?.panel === panel) this.#refreshConfirmation(binding);
     return status;
   }
@@ -994,10 +1031,13 @@ class UninusWaterDashboard extends HTMLElement {
     host.dataset.tankId = tank.id;
     const header = element("header", "flex");
     const dropicon = element("span", "dropicon");
-    dropicon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
+    dropicon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#08B4EE" d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
+    const titleBlock = element("div", "tank-title");
     const title = element("h3");
+    const zoneLabel = element("span", "tank-zone");
+    titleBlock.append(title, zoneLabel);
     const pill = button("pill diagnostics-toggle");
-    header.append(dropicon, title, pill);
+    header.append(dropicon, titleBlock, pill);
     const measurement = element("div", "readout");
     const readout = button("level");
     const vessel = element("span", "vessel");
@@ -1050,14 +1090,14 @@ class UninusWaterDashboard extends HTMLElement {
     host.append(header, measurement, rangeMessage, thresholds, info, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
-    const slot = { host, title, pill, dropicon, readout, vessel, water, value, unit, relation,
+    const slot = { host, title, zoneLabel, pill, dropicon, readout, vessel, water, value, unit, relation,
       range, rangeMessage, thresholdsValues, previewRows };
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
     slot.roles = roles;
     info.append(...[...roles.values()].map(({ output }) => output));
-    commands.append(...[...roles.values()].map(({ host }) => host));
+    commands.append(roles.get("refill").host);
     diagnostics.append(range, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
     return slot;
   }
@@ -1120,6 +1160,7 @@ class UninusWaterDashboard extends HTMLElement {
         const band = states[available?.get("refill_preview")]?.state;
         const low = states[available?.get("low_level_alarm")]?.state;
         text(slot.title, tank.name);
+        text(slot.zoneLabel, zone.name);
         text(slot.value, depth?.shown ?? "—");
         slot.unit.hidden = !depth;
         slot.readout.setAttribute("aria-label", `${tank.name} · ${depth ? `${depth.shown} m` : UNAVAILABLE}`);

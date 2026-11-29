@@ -367,7 +367,7 @@ def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):
         card.hass = {...snapshot(s), callService:(...args) => calls.push(args)};
         document.querySelector('#area').append(card);
     }""")
-    start = page.get_by_role("button", name="手動補水", exact=True)
+    start = page.get_by_role("button", name="開始", exact=True)
     assert start.is_disabled()
     page.evaluate("card.preview = false")
     assert start.is_disabled()
@@ -389,7 +389,7 @@ def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):
         card.hass = {...snapshot(previewStates), callService:(...args) => calls.push(args)};
     }""")
     refill = page.locator('[data-manual-role="refill"]')
-    for label in ("停止補水", "清除故障"):
+    for label in ("停止", "重置"):
         action = refill.get_by_role("button", name=label, exact=True)
         assert action.is_visible() and action.is_disabled()
         action.dispatch_event("click")

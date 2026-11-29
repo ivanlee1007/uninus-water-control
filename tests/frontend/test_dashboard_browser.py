@@ -131,7 +131,7 @@ def test_native_card_contract_and_container_geometry(browser_page):
             assert geometry["tiles"][columns]["y"] >= first["y"] + first["height"]
         evidence.append(geometry)
 
-    for width, columns in ((300, 1), (344, 2), (512, 3), (692, 4)):
+    for width, columns in ((300, 1), (344, 1), (512, 1), (692, 2)):
         measure(width, columns)
         if evidence_dir and width in (300, 692):
             page.locator("#area").screenshot(path=Path(evidence_dir) / f"shell-light-{width}.png")
@@ -139,8 +139,8 @@ def test_native_card_contract_and_container_geometry(browser_page):
         card.hass = {...snapshot({...states, 'sensor.p6': projection(6, 2, 0)}), themes: {darkMode: true}};
     }""")
     page.locator(".tank").nth(5).wait_for()
-    measure(690, 4)
-    measure(740, 2, 2)
+    measure(690, 2)
+    measure(740, 2)
     if evidence_dir:
         directory = Path(evidence_dir)
         page.locator("#area").screenshot(path=directory / "shell-dark-740.png")
@@ -173,7 +173,6 @@ def test_overview_summarizes_per_tank_previews_without_inventing_scale_or_output
     first.locator(".diagnostics-toggle").click()
     assert first.get_by_role("button", name="低液位告警中", exact=True).is_visible()
     assert first.get_by_text("告警輸出：未提供", exact=True).is_visible()
-    assert first.get_by_role("button", name="開啟告警", exact=True).is_disabled()
     assert first.get_by_text("未設定水位量程", exact=True).is_visible()
     assert page.get_by_role("link").count() == 0
     assert page.locator("input,select").count() == 0
@@ -198,7 +197,7 @@ def test_reference_inventory_fits_three_tanks_per_zone_at_desktop_width(browser_
         document.querySelector('#area').append(card);
     }""")
     page.locator(".tank").last.wait_for()
-    for width, expected in ((984, 3), (1030, 3), (1060, 3), (390, 2)):
+    for width, expected in ((984, 3), (1030, 3), (1060, 3), (390, 1)):
         rows = page.evaluate("""width => {
             document.querySelector('#area').style.width = `${width}px`;
             return [...card.shadowRoot.querySelectorAll('.zone')].map(zone => {
@@ -577,11 +576,11 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
     page.keyboard.press("Escape")
     assert not dialog.is_visible()
     assert start.evaluate("b => b === b.getRootNode().activeElement")
-    assert reset.is_hidden()
+    assert reset.is_disabled()
     details = tank.locator(".diagnostics")
     tank.locator(".diagnostics-toggle").click()
     assert details.get_by_text("要求：關", exact=True).count() == 2
-    assert page.locator(f'[data-tank-id="{2:032x}"]').get_by_role("button", name="手動補水", exact=True).is_disabled()
+    assert page.locator(f'[data-tank-id="{2:032x}"]').get_by_role("button", name="開始", exact=True).is_disabled()
     start.click()
     dialog.get_by_role("button", name="確認開始", exact=True).click()
     assert page.evaluate("calls") == [["button", "press", {}, {"entity_id": "button.refill_start"}]]
@@ -608,22 +607,11 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
     assert tank.get_by_text("啟動中", exact=True).is_visible()
     assert refill.get_by_text("待處理：開", exact=True).is_visible()
     assert details.get_by_text("要求：開", exact=True).is_visible()
-    alarm.get_by_role("button", name="開啟告警", exact=True).click()
-    assert dialog.is_visible()
+    assert not dialog.is_visible()
     stop.click()
-    assert not dialog.is_visible(), "cross-role confirmation must not block Stop during ON"
     assert page.evaluate("calls[1]") == ["button", "press", {}, {"entity_id": "button.refill_stop"}]
     assert stop.is_disabled()
-    alarm.get_by_role("button", name="開啟告警", exact=True).click()
     page.evaluate("""() => {
-        states['button.alarm_duplicate'] = {...states['button.alarm_start'], entity_id: 'button.alarm_duplicate'};
-        push();
-    }""")
-    assert not dialog.is_visible()
-    assert alarm.get_by_role("button", name="開啟告警", exact=True).is_disabled()
-    assert page.evaluate("calls.length") == 2
-    page.evaluate("""() => {
-        delete states['button.alarm_duplicate'];
         states['sensor.refill_status'] = manual('refill', 'status', {
             phase: 'fault', fault: 'on_unconfirmed', can_start: false});
         calls[0].settle.reject(new Error('raw private error'));
@@ -635,11 +623,6 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
     reset.click()
     assert page.evaluate("calls[2]") == ["button", "press", {}, {"entity_id": "button.refill_reset"}]
     assert stop.evaluate("b => b === b.getRootNode().activeElement")
-    page.evaluate("""() => {
-        states['button.alarm_start'] = manual('alarm', 'start', {version: '1'});
-        push('zh-Hant');
-    }""")
-    assert alarm.get_by_role("button", name="開啟告警", exact=True).is_disabled()
     assert tank.get_by_text("補水輸出：關", exact=True).is_visible()
     page.evaluate("""() => {
         calls[2].settle.resolve();
@@ -648,22 +631,14 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
         push('zh-Hant');
     }""")
     assert refill.get_by_text("請重新啟動 Home Assistant", exact=False).is_visible()
-    assert refill.get_by_role("button", name="清除故障", exact=True).is_disabled()
+    assert refill.get_by_role("button", name="重置", exact=True).is_disabled()
     assert start.is_disabled()
-    assert refill.get_by_role("button", name="停止補水", exact=True).is_enabled()
+    assert refill.get_by_role("button", name="停止", exact=True).is_enabled()
     page.evaluate("""() => {
         states['sensor.alarm_status'] = {...states['sensor.alarm_status'], state: 'unavailable'};
         push();
     }""")
     assert tank.get_by_text("告警輸出：未知", exact=True).is_visible()
-    assert alarm.get_by_role("button", name="關閉告警", exact=True).is_enabled()
-    assert alarm.locator('[data-action="reset"]').is_hidden()
-    page.evaluate("""() => {
-        const old = states['button.alarm_stop'];
-        states['button.alarm_bad'] = {...old, entity_id: 'switch.bad'};
-        push();
-    }""")
-    assert alarm.get_by_role("button", name="關閉告警", exact=True).is_disabled()
     assert page.evaluate("calls.length") == 3
 
 
@@ -686,8 +661,7 @@ def test_approved_console_has_two_truthful_action_slots(browser_page):
     }""")
     assert page.get_by_role("heading", name="補水控制", exact=True).is_visible()
     tank = page.locator(".tank")
-    assert tank.get_by_role("button", name="手動補水", exact=True).is_disabled()
-    assert tank.get_by_role("button", name="開啟告警", exact=True).is_disabled()
+    assert tank.get_by_role("button", name="開始", exact=True).is_disabled()
     assert tank.get_by_text("補水輸出：未提供", exact=True).is_visible()
     toggle = tank.locator(".diagnostics-toggle")
     assert toggle.get_attribute("aria-expanded") == "false"
@@ -727,8 +701,8 @@ def test_rejected_start_with_unchanged_feedback_leaves_a_guarded_stop_available(
         }};
         document.querySelector('#area').append(card);
     }""")
-    start = page.get_by_role("button", name="手動補水", exact=True)
-    stop = page.get_by_role("button", name="停止補水", exact=True)
+    start = page.get_by_role("button", name="開始", exact=True)
+    stop = page.get_by_role("button", name="停止", exact=True)
     start.click()
     page.get_by_role("button", name="確認開始", exact=True).click()
     assert stop.is_enabled()
@@ -816,7 +790,7 @@ def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_p
     assert stop.is_visible() and stop.is_enabled() and start.is_disabled()
     page.evaluate("settle(0, true)")
     assert stop.is_visible() and stop.is_enabled(), "ambiguous Start must still present the current Stop"
-    assert start.is_hidden() and start.is_disabled()
+    assert start.is_disabled()
     assert stop.evaluate("(b, old) => b === old && b === b.getRootNode().activeElement", retained)
     assert page.get_by_text("補水輸出：關", exact=True).is_visible()
     assert page.get_by_text("未確認按鈕請求。", exact=True).count() == 0
@@ -829,7 +803,7 @@ def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_p
     assert stop.is_enabled() and start.is_disabled()
     stop.click()
     page.evaluate("settle(2)")
-    assert stop.is_hidden() and start.is_visible() and start.is_enabled()
+    assert start.is_visible() and start.is_enabled() and stop.is_disabled()
     assert page.locator(".level").evaluate("b => b === b.getRootNode().activeElement")
     assert page.get_by_text("補水輸出：關", exact=True).is_visible()
     confirm_refill(page, start)
@@ -865,7 +839,7 @@ def test_uncertain_start_survives_lost_visibility_without_using_stale_routes(rem
         if (gap === 'detach') document.querySelector('#area').append(card);
         push({isAdmin: gap !== 'permissions'});
     }""", gap)
-    assert start.is_hidden() and start.is_disabled() and stop.is_visible() and stop.is_enabled()
+    assert start.is_disabled() and stop.is_visible() and stop.is_enabled()
     assert page.get_by_text("未確認按鈕請求。", exact=True).count() == 0
     stop.click()
     page.evaluate("settle(1)")
@@ -888,7 +862,7 @@ def test_old_stop_reply_cannot_clear_uncertainty_after_stop_remap_or_before_star
     assert start.is_disabled() and stop.is_visible() and stop.is_enabled()
     stop.click()
     page.evaluate("settle(3)")
-    assert start.is_enabled() and stop.is_hidden()
+    assert start.is_enabled() and stop.is_disabled()
     assert page.evaluate("calls") == [
         manual_target("button.refill_start"), manual_target("button.refill_stop"),
         manual_target("button.refill_stop"), manual_target("button.renamed_stop"),
@@ -908,7 +882,7 @@ def test_only_authoritative_output_cycle_retires_uncertainty_without_stop(remap_
     page.evaluate("publishStatus({phase: 'stopping', pending_off: true, can_start: false})")
     assert start.is_disabled() and stop.is_visible() and stop.is_enabled()
     page.evaluate("publishStatus({})")
-    assert start.is_visible() and start.is_enabled() and stop.is_hidden()
+    assert start.is_visible() and start.is_enabled() and stop.is_disabled()
     assert page.evaluate("calls") == [manual_target("button.refill_start")]
 
 
@@ -931,7 +905,7 @@ def test_display_mode_config_selects_thin_or_dense_rendering(browser_page):
     assert page.evaluate("card.dataset.mode") == "dense"
     assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.vessel')).display") == "none"
     assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.info')).display") == "none"
-    assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.commands')).display") == "flex"
+    assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.commands')).display") == "grid"
     page.evaluate("card.setConfig({type: 'custom:uninus-water-dashboard', display_mode: 'thin'})")
     assert page.evaluate("card.dataset.mode") == "thin"
     assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.vessel')).display") != "none"

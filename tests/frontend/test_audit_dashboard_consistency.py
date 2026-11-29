@@ -108,7 +108,7 @@ def test_closed_manual_confirmation_does_not_retain_former_tank_private_name(bro
       window.update=()=>{card.hass={...snapshot(states),callService:service};};
       update(); document.querySelector('#area').append(card);
     }""")
-    page.get_by_role('button',name='手動補水',exact=True).click()
+    page.get_by_role('button',name='開始',exact=True).click()
     page.get_by_role('dialog').get_by_role('button',name='取消',exact=True).click()
     page.evaluate("states['sensor.p1'].attributes.uninus_water_dashboard.tank.name='CURRENT_TANK'; update();")
     assert page.evaluate("!card.shadowRoot.textContent.includes('PRIVATE_CONFIRMATION')")

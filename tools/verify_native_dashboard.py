@@ -253,18 +253,15 @@ async def native_login(page, url: str) -> None:
 
 
 async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir):
-    await expect(shell.get_by_role("button", name="手動補水", exact=True).first).to_be_disabled()
+    await expect(shell.get_by_role("button", name="開始", exact=True).first).to_be_disabled()
     tank_id, native = await native_commission(hass, entry)
     tank = shell.locator(f'[data-tank-id="{tank_id}"]')
     refill = tank.locator('[data-manual-role="refill"]')
     alarm = tank.locator('[data-manual-role="alarm"]')
     dialog = shell.get_by_role("dialog")
-    await expect(tank.get_by_role("button", name="手動補水", exact=True)).to_be_enabled()
-    await expect(tank.get_by_role("button", name="開啟告警", exact=True)).to_be_enabled()
+    await expect(tank.get_by_role("button", name="開始", exact=True)).to_be_enabled()
     other = shell.locator(f'[data-tank-id]:not([data-tank-id="{tank_id}"])')
-    for button in await other.get_by_role("button", name="手動補水", exact=True).all():
-        await expect(button).to_be_disabled()
-    for button in await other.get_by_role("button", name="開啟告警", exact=True).all():
+    for button in await other.get_by_role("button", name="開始", exact=True).all():
         await expect(button).to_be_disabled()
     for width in (260, 380, 740):
         await shell.evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
@@ -294,7 +291,7 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
         assert status["actual"] == actual, status
         return status
 
-    refill_start = refill.get_by_role("button", name="手動補水", exact=True)
+    refill_start = refill.get_by_role("button", name="開始", exact=True)
     await refill_start.click()
     await expect(dialog).to_be_visible()
     if screenshot_dir is not None:
@@ -310,51 +307,29 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
     await feedback(alarm, "alarm", "off")
     if screenshot_dir is not None:
         await shell.screenshot(path=screenshot_dir / "native-manual-running-740.png")
-    await refill.get_by_role("button", name="停止補水", exact=True).click()
+    await refill.get_by_role("button", name="停止", exact=True).click()
     await outputs.expect("refill", "off")
     await expect(tank.get_by_text("待命", exact=True)).to_be_visible()
     assert (await feedback(refill, "refill", "off"))["requested"] == "off"
 
-    await tank.locator(".diagnostics-toggle").click()
-    alarm_details = tank.locator('[data-control-details="alarm"]')
-    await start(alarm)
-    await outputs.expect("alarm", "on")
-    await expect(alarm_details.get_by_text("狀態：啟動中", exact=True)).to_be_visible()
-    status = await feedback(alarm, "alarm", "off")
-    assert status["requested"] == "on" and status["pending_on"], status
-    await feedback(refill, "refill", "off")
-    await refill_start.click()
-    await expect(dialog).to_be_visible()
-    await alarm.get_by_role("button", name="關閉告警", exact=True).click()
-    await expect(dialog).not_to_be_visible()
-    await outputs.expect("alarm", "off")
-    await expect(alarm_details.get_by_text("狀態：停止中", exact=True)).to_be_visible()
-    assert hass.states.get(native[("alarm", "status")]).attributes[MANUAL]["pending_on"]
-    outputs.alarm_on.set()
-    await outputs.expect("alarm", "off")
-    await expect(alarm_details.get_by_text("狀態：待命", exact=True)).to_be_visible()
-    await feedback(alarm, "alarm", "off")
-    await feedback(refill, "refill", "off")
-
-    reset = refill.get_by_role("button", name="清除故障", exact=True)
-    await expect(reset).not_to_be_visible()
+    reset = refill.get_by_role("button", name="重置", exact=True)
+    await expect(reset).to_be_disabled()
     hass.states.async_set(OUTPUTS["refill"], "on")  # Simulate unrequested feedback, not a browser command.
     await outputs.expect("refill", "off")
     await expect(refill.get_by_text("故障：非預期開啟", exact=True)).to_be_visible()
     await feedback(refill, "refill", "off")
-    await expect(refill.get_by_role("button", name="停止補水", exact=True)).to_be_enabled()
+    await expect(refill.get_by_role("button", name="停止", exact=True)).to_be_enabled()
     await reset.focus()
     await reset.click()
     await expect(tank.get_by_text("待命", exact=True)).to_be_visible()
     assert hass.states.get(native[("refill", "status")]).attributes[MANUAL]["fault"] is None
     await expect(tank.locator(".level")).to_be_focused()
-    await tank.locator(".diagnostics-toggle").click()
     assert outputs.calls.empty()
     assert [(m.get("domain"), m.get("service"), m.get("target"), m.get("service_data")) for m in calls] == [
         ("button", "press", {"entity_id": native[(role, action)]}, {})
-        for role, action in (("refill", "start"), ("refill", "stop"), ("alarm", "start"), ("alarm", "stop"), ("refill", "reset"))
+        for role, action in (("refill", "start"), ("refill", "stop"), ("refill", "reset"))
     ], calls
-    print("PASS: native Options commissioning readback; bundled HA Start/Stop/Reset clicks; exact button.press targets; independent synthetic feedback and alarm stop during held ON; other tank controls visibly disabled")
+    print("PASS: native Options commissioning readback; bundled HA Start/Stop/Reset clicks; exact button.press targets; independent synthetic feedback; 告警輸出 is display-only; other tank controls visibly disabled")
 
 
 async def verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir):
@@ -580,14 +555,14 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await native_add_tank(hass, entry, 6)
             await expect(tiles).to_have_count(6)
             geometry = []
-            for width in (260, 380, 530, 740, 1020):
+            for width in (260, 380, 530, 740, 1020, 1280):
                 await shell.evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
                 positions = await tiles.evaluate_all("list => list.map(el => {const r=el.getBoundingClientRect(); return [r.x,r.y,r.width,r.right]})")
                 first = sum(abs(x[1] - positions[0][1]) < 1 for x in positions)
                 bounds = await shell.bounding_box()
                 assert bounds and all(x[0] >= bounds["x"] - 1 and x[3] <= bounds["x"] + bounds["width"] + 1 for x in positions), (width, positions, bounds)
                 geometry.append((width, first))
-                if screenshot_dir is not None and width in (380, 740):
+                if screenshot_dir is not None and width in (380, 740, 1020):
                     screenshot_dir.mkdir(parents=True, exist_ok=True)
                     await shell.screenshot(path=screenshot_dir / f"native-water-{width}.png")
             assert set(groups for _, groups in geometry) >= {1, 2, 3, 4}, geometry
@@ -722,7 +697,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await page.wait_for_function("lang=>document.querySelector('home-assistant')?.hass?.locale?.language===lang",
                                                  arg="en" if language == "en-US" else language)
                     shell = page.locator(f"hui-panel-view {CARD_TAG}:visible")
-                    start = shell.get_by_role("button", name="手動補水", exact=True).first
+                    start = shell.get_by_role("button", name="開始", exact=True).first
                     await expect(start).to_be_enabled()
                     assert await shell.evaluate("card=>[card.preview,card.editMode]") == [False, False]
                     baseline = await read_settings(page, entry)
@@ -748,7 +723,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     # parameters panel is mounted separately.
                     await expect(display.locator(".settings").get_by_role("spinbutton")).to_have_count(0)
                     await expect(preview.locator(".quick-parameters:visible")).to_have_count(0)
-                    preview_start = preview.get_by_role("button", name="手動補水", exact=True).first
+                    preview_start = preview.get_by_role("button", name="開始", exact=True).first
                     await expect(preview_start).to_be_disabled()
                     await preview_start.dispatch_event("click")
                     await expect(preview.get_by_role("dialog")).to_have_count(0)
@@ -895,7 +870,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert len(messages(f"{DOMAIN}/config_save")) == 1 and await read_settings(page,entry) == persisted
                     assert store.read_bytes() == physical
                     await page.locator("hui-root .exit-edit-mode").click()
-                    await expect(shell.get_by_role("button", name="手動補水", exact=True)).to_be_enabled()
+                    await expect(shell.get_by_role("button", name="開始", exact=True)).to_be_enabled()
                     for card in (ordinary,shell):
                         await expect(card.get_by_role("meter",name=f"水位量程：0–{maximum} m")).to_be_visible()
                     assert not messages("call_service") and outputs.calls.empty()
@@ -951,25 +926,25 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         await details.wait_for(state="detached")
         if screenshots:
             await shell.screenshot(path=screenshots / "native-overview-zh-Hant.png")
-        await page.get_by_role("button", name="手動補水", exact=True).nth(2).click()
+        await page.get_by_role("button", name="開始", exact=True).nth(2).click()
         await shell.get_by_role("button", name="確認開始", exact=True).click()
         await outputs.expect("refill", "on")
         await expect(shell.locator(".tank").nth(2).get_by_text("補水中", exact=True)).to_be_visible()
-        await expect(shell.get_by_role("button", name="停止補水", exact=True)).to_be_enabled()
+        await expect(shell.locator(".tank").nth(2).get_by_role("button", name="停止", exact=True)).to_be_enabled()
         offline = await ctx.new_page() if reference else None
         if offline:
             await offline.set_content(reference.read_text(encoding="utf-8"))
             await offline.locator(".host").evaluate("el => { el.hidden = true; }")
         responsive = {}
         for name, vw, width, rows in (("desktop", 1316, 1060, 3), ("desktop-1030", 1286, 1030, 3),
-                                      ("desktop-984", 1240, 984, 3), ("mobile", 390, 390, 2)):
+                                      ("desktop-984", 1240, 984, 3), ("mobile", 390, 390, 1)):
             await page.set_viewport_size({"width": vw, "height": 1050 if vw > 390 else 844})
             actual = await shell.locator(".shell").evaluate(MEASURE)
             assert actual["width"] == width, (name, actual)
-            assert actual["zones_columns"] == (1 if vw == 390 else 2), (name, actual)
+            assert actual["zones_columns"] == 1, (name, actual)
             assert actual["first_rows"] == [rows, rows] and actual["tank_counts"] == [4, 4], (name, actual)
             assert actual["contained"], (name, actual)
-            assert actual["action_heights"] == [44] * 16, (name, actual)
+            assert actual["action_heights"] == [40] * 24, (name, actual)
             if screenshots:
                 # An element capture in a short viewport can include HA's fixed
                 # toolbar over the card. Preserve width; increase capture height
@@ -999,7 +974,7 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
             responsive[name] = pair
             print(f"PASS: {name}, width {width}, zone row heights {actual['row_heights']}"
                   + (f" vs reference {pair['reference']['row_heights']}" if offline else ""))
-        await shell.get_by_role("button", name="停止補水", exact=True).click()
+        await shell.locator(".tank").nth(2).get_by_role("button", name="停止", exact=True).click()
         await outputs.expect("refill", "off")
         assert not errors and not await page.evaluate("window.waterTestUncaught"), errors
         if screenshots:
