@@ -116,7 +116,28 @@ const STYLE = `
     border:1px solid var(--panel-line); border-radius:8px; background:var(--panel); }
   .vessel::after { content:''; position:absolute; inset:0;
     background:repeating-linear-gradient(0deg, transparent 0 13px, rgba(255,255,255,.55) 13px 14px); pointer-events:none; }
-  .water { width:100%; background:linear-gradient(180deg,#08B4EE,#0988D8); transition:height .6s cubic-bezier(.2,.7,.3,1); }
+  .water { position:relative; width:100%; background:linear-gradient(180deg,#08B4EE,#0988D8); transition:height .7s cubic-bezier(.2,.7,.25,1), background .35s; overflow:hidden; }
+  .water.full { background:linear-gradient(180deg,#16C181,#089E66); }
+  .water.alert { background:linear-gradient(180deg,#FF6C70,#E52329); }
+  .water.running::before { content:''; position:absolute; top:0; bottom:0; width:46%; z-index:2;
+    background:linear-gradient(90deg,transparent,rgba(255,255,255,.42),transparent); animation:water-shimmer 1.6s linear infinite; }
+  .water.running::after { content:''; position:absolute; inset:0; z-index:1;
+    background-image:radial-gradient(circle 2.5px at 30% 70%,rgba(255,255,255,.75) 0 2.5px,transparent 3px),
+                     radial-gradient(circle 1.8px at 65% 55%,rgba(255,255,255,.65) 0 1.8px,transparent 2.2px),
+                     radial-gradient(circle 2.2px at 45% 35%,rgba(255,255,255,.6) 0 2.2px,transparent 2.6px);
+    background-size:36px 28px,30px 24px,42px 32px; animation:water-bubbles 2.4s linear infinite; }
+  @keyframes water-shimmer { from { transform:translateX(-110%); } to { transform:translateX(110%); } }
+  @keyframes water-bubbles { from { background-position:0 0,0 0,0 0; } to { background-position:0 -28px,0 -24px,0 -32px; } }
+  .vessel-marker { position:absolute; left:0; right:0; height:0; z-index:4; border-top:2px dashed #fff;
+    box-shadow:0 0 0 1px rgba(20,40,55,.18); pointer-events:none; }
+  .vessel-marker .marker-flag { position:absolute; left:0; transform:translateY(-50%); font-size:7px; font-weight:800; color:#fff;
+    padding:1px 3px; border-radius:4px; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; background:#FF3038; }
+  .vessel.alert { border-color:var(--high-border); animation:vessel-throb 1.35s ease-in-out infinite; }
+  @keyframes vessel-throb { 0%,100% { box-shadow:0 0 0 0 rgba(255,48,56,0); } 50% { box-shadow:0 0 0 1px rgba(255,48,56,.55),0 0 14px rgba(255,48,56,.35); } }
+  .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
+  @keyframes drop-pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.88); opacity:.8; } }
+  @keyframes rise-flash { 0% { box-shadow:0 0 0 0 rgba(8,180,238,.55); } 100% { box-shadow:0 0 0 12px rgba(8,180,238,0); } }
+  @media (prefers-reduced-motion: reduce) { .water, .water.running::before, .water.running::after, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
   .reading { min-width:0; font-size:29px; font-weight:800; letter-spacing:-.045em; line-height:1.05; }
   .value { overflow-wrap:anywhere; }
   .reading small { font-size:12.5px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:3px; }
@@ -293,13 +314,36 @@ function depthFrom(state) {
   return { shown: shortDepth ? value.toFixed(2) : sample, value };
 }
 
-function updateGauge(slot, depth, max) {
+function updateGauge(slot, depth, display, running) {
+  const max = display?.scale;
   const measurable = max !== undefined && !!depth;
   slot.vessel.hidden = !measurable;
   text(slot.range, max === undefined ? NO_SCALE : scaleText(max));
   const outside = measurable && (depth.value < 0 || depth.value > max);
   slot.rangeMessage.hidden = !outside;
   text(slot.rangeMessage, outside ? "超出顯示量程" : "");
+  // Threshold marker (refill low) + water color/state classes.
+  const refill = display?.refill;
+  let markerShown = false;
+  if (measurable && refill) {
+    const lowPct = (refill[0] / max) * 100;
+    if (refill[0] < max) {
+      markerShown = true;
+      slot.marker.style.display = "block";
+      slot.marker.style.bottom = `${Math.min(100, Math.max(0, lowPct))}%`;
+      slot.markerFlag.textContent = `${refill[0].toFixed(2).replace(/\.00$/, "")} m`;
+    }
+  }
+  slot.marker.hidden = !markerShown;
+  // Color: full >= refill high, alert < refill low, else normal (cyan).
+  const value = measurable ? depth.value : undefined;
+  const full = measurable && refill && value >= refill[1];
+  const alert = measurable && refill && value < refill[0];
+  slot.water.classList.toggle("full", full);
+  slot.water.classList.toggle("alert", alert);
+  slot.water.classList.toggle("running", running && !alert);
+  slot.vessel.classList.toggle("alert", alert);
+  slot.host.classList.toggle("refilling", running);
   if (measurable) {
     const value = Math.min(max, Math.max(0, depth.value));
     slot.vessel.setAttribute("aria-valuemax", max);
@@ -1444,7 +1488,12 @@ class UninusWaterDashboard extends HTMLElement {
     vessel.setAttribute("role", "meter");
     vessel.setAttribute("aria-valuemin", "0");
     const water = element("span", "water");
-    vessel.append(water);
+    const marker = element("span", "vessel-marker");
+    marker.setAttribute("aria-hidden", "true");
+    const markerFlag = element("span", "marker-flag");
+    marker.append(markerFlag);
+    marker.hidden = true;
+    vessel.append(water, marker);
     const reading = element("span", "reading");
     const value = element("span", "value");
     const unit = element("small");
@@ -1475,7 +1524,7 @@ class UninusWaterDashboard extends HTMLElement {
     host.append(header, measurement, rangeMessage, info, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
-    const slot = { host, title, zoneLabel, pill, dropicon, readout, vessel, water, value, unit, relation,
+    const slot = { host, title, zoneLabel, pill, dropicon, readout, vessel, water, marker, markerFlag, value, unit, relation,
       range, rangeMessage, previewRows };
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
@@ -1547,13 +1596,22 @@ class UninusWaterDashboard extends HTMLElement {
         const available = previews.get(previewKey(zone.id, tank.id));
         const band = states[available?.get("refill_preview")]?.state;
         const low = states[available?.get("low_level_alarm")]?.state;
+        const byRole = manual.get(tank.id);
+        const refill = this.#updatePanel(slot.roles.get("refill"), this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill")));
+        const refillPanel = slot.roles.get("refill");
+        const commissioned = refillPanel.key !== undefined;
+        const pill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
+          refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
+            refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
+          commissioned ? "回報未知" : "未提供";
+        const running = pill === "補水中";
         text(slot.title, tank.name);
         text(slot.zoneLabel, zone.name);
         text(slot.value, depth?.shown ?? "—");
         slot.unit.hidden = !depth;
         slot.readout.setAttribute("aria-label", `${tank.name} · ${depth ? `${depth.shown} m` : UNAVAILABLE}`);
         slot.readout.title = "開啟水位詳細資訊";
-        updateGauge(slot, depth, display.scale);
+        updateGauge(slot, depth, display, running);
         const relationText_ = relationText(depth, display, band, low);
         slot.relation.textContent = relationText_;
         slot.relation.dataset.tone = /告警|↓ 達|↓ 低/.test(relationText_) ? "alarm"
@@ -1579,17 +1637,9 @@ class UninusWaterDashboard extends HTMLElement {
           }
           control.disabled = !entity;
         }
-        const byRole = manual.get(tank.id);
-        const refill = this.#updatePanel(slot.roles.get("refill"), this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill")));
         const alarmBinding = this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
         const alarm = this.#updatePanel(slot.roles.get("alarm"), alarmBinding);
         reports.push(alarmBinding ? alarm?.actual ?? "unknown" : undefined);
-        const refillPanel = slot.roles.get("refill");
-        const commissioned = refillPanel.key !== undefined;
-        const pill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
-          refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
-            refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
-          commissioned ? "回報未知" : "未提供";
         text(slot.pill, pill);
         if (pill === "補水中") this.#globalRunningCount += 1;
         slot.pill.setAttribute("aria-label", `${pill}：詳細狀態`);
