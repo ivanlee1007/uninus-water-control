@@ -963,7 +963,7 @@ def test_display_mode_config_selects_thin_or_dense_rendering(browser_page):
     assert page.evaluate("card.dataset.mode") == "thin"
 
 
-def test_editor_display_mode_select_emits_card_config(browser_page):
+def test_editor_display_mode_segmented_emits_card_config(browser_page):
     page = browser_page
     page.evaluate("""() => {
         window.editor = document.createElement('uninus-water-dashboard-editor');
@@ -972,10 +972,9 @@ def test_editor_display_mode_select_emits_card_config(browser_page):
         document.body.appendChild(window.editor);
         window.editor.setConfig({type: 'custom:uninus-water-dashboard', display_mode: 'thin'});
     }""")
-    page.evaluate("document.getElementById('area').remove(); editor.shadowRoot.querySelector('select[data-mode-field=\"display_mode\"]').value = 'dense'")
-    page.evaluate("editor.shadowRoot.querySelector('select[data-mode-field=\"display_mode\"]').dispatchEvent(new Event('change', { bubbles: true }))")
+    page.evaluate("document.getElementById('area').remove(); editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
     assert page.evaluate("events[0]") == {"type": "custom:uninus-water-dashboard", "display_mode": "dense",
         "show_details": False, "zone_ids": [], "tank_ids": []}
     # Re-selecting the current mode emits nothing.
-    page.evaluate("editor.shadowRoot.querySelector('select[data-mode-field=\"display_mode\"]').dispatchEvent(new Event('change', { bubbles: true }))")
+    page.evaluate("editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
     assert page.evaluate("events.length") == 1

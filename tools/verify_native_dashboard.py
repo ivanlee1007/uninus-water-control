@@ -729,7 +729,7 @@ async def open_card_editor(page, label):
     await action.press("Enter")
     await expect(modal).to_have_count(1)
     editor = modal.locator(f"{EDITOR_TAG}:visible")
-    await expect(editor.get_by_role("heading", name="本卡顯示設定", exact=True)).to_be_visible()
+    await expect(editor.get_by_role("tab", name="顯示與配置", exact=True)).to_be_visible()
     return modal, editor
 
 
@@ -825,13 +825,13 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert await preview.evaluate("card=>[card.preview,card.editMode]") == [True, True]
                     # Display-only section carries no spinbuttons; the
                     # parameters panel is mounted separately.
-                    await expect(display.locator("section.settings").get_by_role("spinbutton")).to_have_count(0)
+                    await expect(display.locator(".settings").get_by_role("spinbutton")).to_have_count(0)
                     await expect(preview.locator(".quick-parameters:visible")).to_have_count(0)
                     preview_start = preview.get_by_role("button", name="手動補水", exact=True).first
                     await expect(preview_start).to_be_disabled()
                     await preview_start.dispatch_event("click")
                     await expect(preview.get_by_role("dialog")).to_have_count(0)
-                    details = display.get_by_role("checkbox", name="顯示詳細狀態", exact=True)
+                    details = display.get_by_role("switch", name="顯示詳細狀態", exact=True)
                     original_details = await details.is_checked()
                     await details.set_checked(not original_details)
                     assert await page.evaluate("waterEditorEvents") == 1
@@ -843,7 +843,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"}) == yaml_before
 
                     modal, display = await open_card_editor(page, card_edit)
-                    await expect(display.get_by_role("checkbox", name="顯示詳細狀態", exact=True)).to_be_checked(checked=original_details)
+                    await expect(display.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_checked(checked=original_details)
                     mode = modal.locator(".gui-mode-button")
                     await mode.click()
                     yaml_field = modal.locator(".cm-content[contenteditable=true]")
@@ -851,9 +851,12 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     columns = 6 if language == "en-US" else 7
                     await page.keyboard.insert_text(f"type: custom:{CARD_TAG}\nshow_details: true\ngrid_options:\n  columns: {columns}\n")
                     await mode.click()
-                    await expect(display.get_by_role("checkbox", name="顯示詳細狀態", exact=True)).to_be_checked()
+                    await expect(display.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_checked()
                     selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
                     selected_tank = next(t for t in selected_zone["tanks"] if t["id"] == tank_id)
+                    accordion = display.locator(f'.tab-pane.active .accordion[data-zone-id="{selected_zone["id"]}"]')
+                    if await accordion.locator(".acc-head").get_attribute("aria-expanded") == "false":
+                        await accordion.locator(".acc-head").click()
                     await display.get_by_role("checkbox", name=selected_zone["name"], exact=True).check()
                     await display.get_by_role("checkbox", name=f"{selected_zone['name']} · {selected_tank['name']}", exact=True).check()
                     await modal.get_by_role("button", name=save, exact=True).click()
@@ -868,6 +871,9 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                         "display_mode": "thin"}
                     assert yaml_saved == expected_yaml, (yaml_saved, expected_yaml)
                     modal, display = await open_card_editor(page, card_edit)
+                    accordion = display.locator(f'.tab-pane.active .accordion[data-zone-id="{selected_zone["id"]}"]')
+                    if await accordion.locator(".acc-head").get_attribute("aria-expanded") == "false":
+                        await accordion.locator(".acc-head").click()
                     await expect(display.get_by_role("checkbox", name=selected_zone["name"], exact=True)).to_be_checked()
                     await expect(display.get_by_role("checkbox", name=f"{selected_zone['name']} · {selected_tank['name']}", exact=True)).to_be_checked()
                     await modal.get_by_role("button", name=cancel, exact=True).click()
@@ -885,6 +891,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(ordinary.get_by_role("heading", name="補水控制", exact=True)).to_be_visible()
                     await enter_dashboard_edit(page, "Edit dashboard")
                     modal, editor = await open_card_editor(page, card_edit)
+                    await editor.get_by_role("tab", name="補水參數", exact=True).click()
                     params = editor.locator(f"{CARD_TAG}-parameters:visible")
                     await expect(params.get_by_role("heading", name="補水參數", exact=True)).to_be_visible()
                     selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
@@ -918,6 +925,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert await read_settings(page, entry) == baseline
 
                     modal, editor = await open_card_editor(page, card_edit)
+                    await editor.get_by_role("tab", name="補水參數", exact=True).click()
                     params = editor.locator(f"{CARD_TAG}-parameters:visible")
                     await expect(params.get_by_role("heading", name="補水參數", exact=True)).to_be_visible()
                     zone_section = params.locator(".zone-settings", has_text=selected_zone["name"]).first

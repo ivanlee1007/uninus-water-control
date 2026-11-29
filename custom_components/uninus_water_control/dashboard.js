@@ -438,6 +438,144 @@ function focusWasLost(root, focused) {
   return focused && !root.activeElement && !focused.isConnected;
 }
 
+
+// ── Native Home Assistant components ────────────────────────────────────────
+// The editor is rendered inside HA's Lovelace editor, where the real ha-*
+// components are registered and used. Outside that context (frontend tests,
+// sandbox previews) the same markup is rendered as semantic fallbacks with
+// identical roles/labels, so both environments stay accessible and correct.
+const nativeCard = () => {
+  if (customElements.get("ha-card")) return element("ha-card");
+  return element("section", "card");
+};
+const nativeSwitch = (checked, labelText) => {
+  if (customElements.get("ha-switch")) {
+    const sw = element("ha-switch");
+    sw.setAttribute("aria-label", labelText);
+    sw.checked = !!checked;
+    return sw;
+  }
+  const sw = element("button", "switch-fallback");
+  sw.type = "button";
+  sw.setAttribute("role", "switch");
+  sw.setAttribute("aria-label", labelText);
+  sw.setAttribute("aria-checked", String(!!checked));
+  sw.classList.toggle("on", !!checked);
+  return sw;
+};
+const wireSwitch = (sw, onChange) => {
+  if (sw.tagName === "HA-SWITCH") {
+    sw.addEventListener("change", () => onChange(sw.checked));
+    return;
+  }
+  sw.addEventListener("click", () => {
+    const on = !sw.classList.contains("on");
+    sw.classList.toggle("on", on);
+    sw.setAttribute("aria-checked", String(on));
+    onChange(on);
+  });
+};
+const nativeSegmented = (options, selected, onChange, ariaLabel) => {
+  const group = element("div", "segmented");
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", ariaLabel);
+  for (const [value, caption] of options) {
+    const btn = element("button");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(value === selected));
+    btn.dataset.value = value;
+    text(btn, caption);
+    btn.addEventListener("click", () => {
+      const currently = group.querySelector("[role=radio][aria-checked=true]");
+      if (currently === btn) return;
+      group.querySelectorAll("[role=radio]").forEach((r) => r.setAttribute("aria-checked", String(r === btn)));
+      onChange(value);
+    });
+    group.append(btn);
+  }
+  return group;
+};
+const nativeButton = (labelText, variant = "") => {
+  const el = element(customElements.get("ha-button") ? "ha-button" : "button");
+  if (el.tagName === "HA-BUTTON") {
+    if (variant === "plain") el.setAttribute("appearance", "plain");
+    else if (variant === "danger") el.setAttribute("variant", "danger");
+  } else if (variant === "primary") {
+    el.classList.add("primary");
+  } else if (variant === "plain") {
+    el.classList.add("ghost");
+  }
+  el.type = "button";
+  text(el, labelText);
+  return el;
+};
+const nativeTabs = (items, activeKey, onChange) => {
+  if (customElements.get("ha-tab-group")) {
+    const group = element("ha-tab-group", "tabbar-native");
+    group.addEventListener("wa-tab-show", (event) => onChange(event.detail?.name ?? event.detail));
+    for (const item of items) {
+      const tab = element("ha-tab-group-tab");
+      tab.slot = "nav";
+      tab.panel = item.key;
+      tab.active = item.key === activeKey;
+      tab.setAttribute("aria-label", item.label);
+      text(tab, item.label);
+      group.append(tab);
+    }
+    return { group, tabs: [...group.children], sync: (key) => {
+      for (const tab of group.children) tab.active = tab.panel === key;
+    } };
+  }
+  const group = element("div", "tabbar");
+  group.setAttribute("role", "tablist");
+  for (const item of items) {
+    const tab = element("button");
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.dataset.tab = item.key;
+    tab.setAttribute("aria-selected", String(item.key === activeKey));
+    text(tab, item.label);
+    tab.addEventListener("click", () => onChange(item.key));
+    group.append(tab);
+  }
+  return { group, tabs: [...group.children], sync: (key) => {
+    for (const tab of group.children) tab.setAttribute("aria-selected", String(tab.dataset.tab === key));
+  } };
+};
+const accordionHeader = (labelText, badgeText, badgeClass) => {
+  const head = element("button");
+  head.type = "button";
+  head.className = "acc-head";
+  head.setAttribute("aria-expanded", "false");
+  const chev = element("span", "chev");
+  chev.setAttribute("aria-hidden", "true");
+  text(chev, "▸");
+  head.append(chev);
+  const title = element("span", "title"); text(title, labelText);
+  head.append(title);
+  if (badgeText) {
+    const badge = element("span", badgeClass ? `count ${badgeClass}` : "count");
+    text(badge, badgeText);
+    head.append(badge);
+  }
+  return head;
+};
+const setPanelState = (accordion, open) => {
+  accordion.classList.toggle("open", open);
+  const head = accordion.querySelector(".acc-head");
+  if (head) head.setAttribute("aria-expanded", String(open));
+};
+const wireAccordion = (accordion, onToggle) => {
+  const head = accordion.querySelector(".acc-head");
+  head.addEventListener("click", () => {
+    const open = !accordion.classList.contains("open");
+    setPanelState(accordion, open);
+    onToggle?.(open);
+  });
+};
+
+
 function moreInfo(node, entityId) {
   if (!entityId) return;
   node.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
@@ -1473,51 +1611,92 @@ function settingsConflict(before, current) {
 
 const EDITOR_CSS = `
   :host { display:block; min-width:0; width:100%; }
-  .settings { container:water-settings / inline-size; color:var(--primary-text-color,#143047); font-size:14px; line-height:1.45; }
+  .settings { container:water-editor / inline-size; color:var(--primary-text-color,#143047); font-size:14px; line-height:1.45; }
   *, *::after, *::before { box-sizing:border-box; }
-  h2,h3,h4,p { margin:0; overflow-wrap:anywhere; }
-  h2 { font-size:1.15rem; }
-  h3 { font-size:1rem; }
-  h4 { font-size:.95rem; }
-  .section,.tank-settings,.shared,.apply-strip { min-width:0; border-radius:12px; padding:12px; display:grid; gap:10px; }
-  .section { background:var(--secondary-background-color,#eef4f9); }
-  .mode-row { display:grid; gap:4px; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#cddce7); border-radius:12px; padding:10px; }
-  .shared,.tank-settings,.apply-strip { background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#cddce7); }
-  .apply-strip { position:sticky; top:0; z-index:1; }
-  /* Stacked mobile actions must not cover fields reached by backward Tab. */
-  @media (max-width:600px) { .apply-strip { position:static; } }
-  .affected { margin:0; padding-inline-start:1.25em; max-height:6em; overflow:auto; overflow-wrap:anywhere; }
-  .editor-content,.zone-settings { display:grid; gap:10px; min-width:0; }
-  ha-entity-picker { display:block; min-width:0; width:100%; }
-  .shared-grid,.policy-grid,.pair { display:grid; gap:8px; min-width:0; grid-template-columns:minmax(0,1fr); }
-  @container water-settings (min-width:420px) {
-    .shared-grid,.policy-grid,.pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  h2,h3,h4,h5,p,ul,ol { margin:0; overflow-wrap:anywhere; }
+  h2 { font-size:17px; font-weight:650; letter-spacing:-.01em; }
+  h3 { font-size:13px; font-weight:700; color:var(--secondary-text-color,#33546d); letter-spacing:.02em; }
+  h4 { font-size:11.5px; font-weight:700; color:var(--secondary-text-color,#5b7286); letter-spacing:.06em; text-transform:uppercase; }
+  .dim,.help,.note,.impact,.affected,.status-line,.info { color:var(--secondary-text-color,#5b7286); font-size:12px; line-height:1.5; }
+  .help { margin-top:2px; }
+  .note { margin:10px 2px 10px; }
+  .tabbar { display:flex; gap:2px; border-bottom:1px solid var(--divider-color,#dce5ec); margin-bottom:12px; position:sticky; top:0; z-index:2; background:var(--card-background-color,#fff); padding-top:2px; overflow-x:auto; }
+  .tabbar [role=tab] { appearance:none; background:transparent; border:none; cursor:pointer; font:inherit; font-size:14px; font-weight:600; color:var(--secondary-text-color,#5b7286); padding:10px 14px; border-bottom:3px solid transparent; margin-bottom:-1px; white-space:nowrap; }
+  .tabbar [role=tab][aria-selected=true] { color:var(--primary-color,#075f92); font-weight:700; border-bottom-color:var(--primary-color,#03a9f4); }
+  .panel-head { margin:0 0 10px; }
+  .tab-pane { display:none; }
+  .tab-pane.active { display:block; }
+  section.card, .ha-card-host { min-width:0; border-radius:14px; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#dce5ec); padding:8px 12px 12px; margin-bottom:12px; }
+  section.card h3 { margin:6px 0 2px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid #edf2f6; }
+  .row:first-of-type { border-top:none; }
+  .row .lbl { font-size:13px; font-weight:650; }
+  .row .hint { font-size:11.5px; color:var(--secondary-text-color,#5b7286); margin-top:2px; line-height:1.45; }
+  .switch-fallback, ha-switch { flex:none; }
+  .switch-fallback { width:44px; height:24px; border-radius:999px; background:#cbd5df; border:none; position:relative; cursor:pointer; padding:0; }
+  .switch-fallback.on, .switch-fallback[aria-checked=true] { background:var(--primary-color,#03a9f4); }
+  .switch-fallback::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; transition:transform .15s; box-shadow:0 1px 3px rgba(0,0,0,.3); }
+  .switch-fallback.on::after, .switch-fallback[aria-checked=true]::after { transform:translateX(20px); }
+  .segmented { display:inline-flex; background:var(--secondary-background-color,#e8edf2); border-radius:10px; padding:3px; gap:3px; }
+  .segmented button[role=radio] { appearance:none; border:none; background:transparent; cursor:pointer; font:inherit; font-size:11.5px; color:var(--secondary-text-color,#5b7286); padding:6px 10px; border-radius:8px; font-weight:600; white-space:nowrap; }
+  .segmented button[aria-checked=true] { background:var(--card-background-color,#fff); color:var(--primary-color,#075f92); box-shadow:0 1px 4px rgba(20,40,55,.12); }
+  .accordion { border:1px solid var(--divider-color,#dce5ec); border-radius:14px; background:var(--card-background-color,#fff); margin-bottom:10px; overflow:hidden; }
+  .accordion .acc-head { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; background:transparent; border:none; cursor:pointer; font:inherit; text-align:left; color:inherit; }
+  .accordion .chev { color:#4e6b7f; transition:transform .18s; font-size:16px; font-weight:700; line-height:1; }
+  .accordion.open .chev { transform:rotate(90deg); }
+  .accordion .title { font-weight:650; font-size:13.5px; }
+  .accordion .count { margin-left:auto; font-size:11px; color:var(--secondary-text-color,#5b7286); background:var(--secondary-background-color,#f1f5f8); padding:2px 8px; border-radius:999px; white-space:nowrap; }
+  .accordion .count.all { background:#e3f3e5; color:#1e7a34; }
+  .accordion .acc-body { display:none; border-top:1px solid #edf2f6; padding:6px 12px 12px; }
+  .accordion.open .acc-body { display:block; }
+  .chk-row { display:flex; align-items:center; gap:10px; padding:7px 0; font-size:13px; }
+  .chk-row + .chk-row { border-top:1px dashed #eef3f7; }
+  input[type=checkbox] { width:19px; height:19px; accent-color:var(--primary-color,#075f92); cursor:pointer; flex:none; margin:0; }
+  .tank-tag { font-size:10.5px; color:var(--secondary-text-color,#5b7286); background:var(--secondary-background-color,#f1f5f8); padding:1px 7px; border-radius:6px; white-space:nowrap; }
+  .zone-check { display:flex; align-items:center; gap:9px; padding:8px 0 4px; font-size:12.5px; font-weight:600; }
+  input, select { font:inherit; color:inherit; min-width:0; width:100%; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--primary-background-color,#fff); padding:8px 9px; }
+  input:focus-visible, select:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:1px; border-color:var(--primary-color,#03a9f4); }
+  fieldset.pair-frame { border:1px solid var(--divider-color,#dce5ec); border-radius:10px; padding:9px 10px 10px; margin:9px 0 0; min-width:0; }
+  fieldset.pair-frame legend { font-size:11px; color:var(--secondary-text-color,#5b7286); text-transform:uppercase; letter-spacing:.05em; padding:0 4px; }
+  .pair-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
+  .pair-grid label { display:grid; gap:3px; font-size:11.5px; color:var(--secondary-text-color,#5b7286); }
+  .pair-grid input { text-align:right; }
+  .draft-hint { font-size:11.5px; color:var(--secondary-text-color,#5b7286); margin-top:7px; line-height:1.4; }
+  .tanks-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:12px 0 3px; padding-top:12px; border-top:1px solid #edf2f6; }
+  .tanks-head h4 { text-transform:none; letter-spacing:0; font-size:11.5px; }
+  .tank-row { display:flex; align-items:center; gap:10px; padding:7px 0; }
+  .tank-row + .tank-row { border-top:1px solid #eef3f7; }
+  .tank-row > span:first-child { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+  .tank-row input { width:86px; flex:none; text-align:right; }
+  .tank-row .unit { flex:none; font-size:12px; color:var(--secondary-text-color,#5b7286); }
+  .apply-strip { position:sticky; bottom:0; z-index:3; display:grid; gap:8px; padding:11px 12px; border-top:1px solid var(--divider-color,#dce5ec); background:var(--card-background-color,#fff); }
+  .apply-strip .info, .apply-strip .impact { margin:0; }
+  .apply-strip .affected { margin:0; padding-inline-start:1.25em; max-height:4.5em; overflow:auto; }
+  .apply-strip .result { font-size:12px; color:var(--secondary-text-color,#5b7286); }
+  .actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  button { cursor:pointer; font:inherit; font-size:13px; font-weight:600; padding:9px 13px; border-radius:10px; background:var(--secondary-background-color,#f1f5f8); color:var(--ink,#143047); border:1px solid var(--divider-color,#cddce7); }
+  button:hover:not(:disabled) { border-color:var(--primary-color,#03a9f4); }
+  button:disabled { cursor:not-allowed; opacity:.55; }
+  button.ghost { background:transparent; border-color:transparent; color:var(--secondary-text-color,#5b7286); padding-inline:8px; }
+  button.ghost:hover:not(:disabled) { border-color:transparent; background:var(--secondary-background-color,#f1f5f8); color:var(--primary-text-color,#143047); }
+  button.primary, a.primary, ha-button.primary { background:var(--primary-color,#075f92); border-color:transparent; color:var(--text-primary-color,#fff); }
+  button.primary:hover:not(:disabled), ha-button.primary:hover { background:#083f5e; }
+  .current-values { border-top:1px solid var(--divider-color,#dce5ec); padding:12px; display:grid; gap:7px; background:var(--secondary-background-color,#f1f5f8); }
+  .current-values h2 { font-size:13.5px; }
+  .current-values h3 { margin-top:8px; }
+  .current-values h4 { margin-top:6px; }
+  .current-values p { font-size:12.5px; line-height:1.5; }
+  .current-values .tank-summary { font-size:12.5px; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#dce5ec); border-radius:8px; padding:8px 10px; }
+  .status-line { min-height:0; }
+  @container water-editor (max-width:520px) {
+    .segmented { width:100%; }
+    .segmented button[role=radio] { flex:1; }
+    .pair-grid { grid-template-columns:minmax(0,1fr); }
   }
-  fieldset { min-inline-size:0; margin:0; padding:8px; border:1px solid var(--divider-color,#cddce7); border-radius:8px; }
-  fieldset > :not(legend) + * { margin-top:7px; }
-  legend { max-inline-size:100%; overflow-wrap:anywhere; padding-inline:4px; font-weight:600; }
-  label { display:grid; gap:4px; min-width:0; }
-  input,select,button { font:inherit; color:inherit; }
-  input,select { width:100%; min-width:0; border:1px solid var(--divider-color,#aabcc9); border-radius:6px;
-    background:var(--primary-background-color,#fff); padding:8px; }
-  .dim { color:var(--secondary-text-color,#4f6477); }
-  .actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-  button { cursor:pointer; padding:8px 12px; color:var(--primary-text-color,#143047);
-    background:var(--secondary-background-color,#eef4f9); border:1px solid var(--divider-color,#aabcc9); border-radius:8px; }
-  .apply { background:var(--primary-color,#075f92); color:var(--text-primary-color,#fff); border-color:transparent; font-weight:650; }
-  button:disabled { cursor:not-allowed; background:var(--secondary-background-color,#eef4f9); color:var(--disabled-text-color,#4f6477); }
-  :focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:2px; }
-  a { color:var(--link-text-color,#075f92); overflow-wrap:anywhere; }
   [hidden] { display:none !important; }
+  .actions { position:static; }
 `;
 
-function labeledControl(labelText, node) {
-  const label = element("label");
-  const caption = element("span");
-  text(caption, labelText);
-  label.append(caption, node);
-  return label;
-}
 
 function settingsNumber(value, options = {}) {
   const input = element("input");
@@ -1537,24 +1716,29 @@ function readNumber(input) {
 
 function zonePairFields(kind, baseline) {
   const { label, fields, describe } = POLICY[kind];
-  const frame = element("fieldset");
+  const frame = element("fieldset", "pair-frame");
   const legend = element("legend");
   text(legend, label);
   frame.append(legend);
-  const saved = element("p", "dim");
+  const saved = element("p", "hint-line");
   text(saved, `目前套用：${baseline ? describe(baseline) : "未設定"}`);
   frame.append(saved);
-  const pair = element("div", "pair");
+  const pair = element("div", "pair-grid");
   const inputs = fields.map((name, index) => {
     const input = settingsNumber(baseline?.[index], { integer: kind === "alarm" && index === 1 });
-    pair.append(labeledControl(name, input));
+    const wrap = element("label");
+    const caption = element("span");
+    text(caption, name);
+    wrap.append(caption, input);
+    pair.append(wrap);
     return input;
   });
   frame.append(pair);
-  const draft = element("p", "dim");
+  const draft = element("p", "draft-hint");
   frame.append(draft);
   return { frame, pair, inputs, draft };
 }
+
 
 function draftPair(kind, { inputs, legacyText }, baseline) {
   // An unchanged binary64 value from an existing source is not a new write.
@@ -1632,6 +1816,10 @@ class UninusWaterParametersPanel extends HTMLElement {
     css.textContent = EDITOR_CSS;
     const shell = element("div", "settings editor-content");
     shell.lang = "zh-Hant";
+    const currentValues = element("section", "current-values");
+    currentValues.setAttribute("aria-label", "整合目前設定（唯讀）");
+    currentValues.hidden = true;
+    this.#currentValues = currentValues;
     this.#content = element("div", "editor-content");
     const onDraft = () => {
       if (this.#status.textContent === APPLIED) text(this.#status, "");
@@ -1643,34 +1831,35 @@ class UninusWaterParametersPanel extends HTMLElement {
     this.#content.addEventListener("focusin", (event) => {
       if (event.target instanceof HTMLElement) event.target.scrollIntoView({ block: "nearest" });
     });
-    const footer = element("div", "apply-strip");
-    const info = element("p");
+    // Sticky action strip sits at the bottom of the panel and never covers the fields.
+    const applyStrip = element("div", "apply-strip");
+    const info = element("p", "info");
     text(info, "門檻於區域層級共用，顯示量程可每桶調整。儲存會影響所有顯示這些區域的卡片，不會操作設備或啟用自動補水。");
-    this.#impact = element("p", "dim");
+    this.#impact = element("p", "impact");
     this.#impactList = element("ul", "affected dim");
     this.#impactList.setAttribute("aria-label", "受影響區域與設定差異");
     this.#impactList.hidden = true;
-    this.#status = element("p");
+    this.#status = element("p", "status-line");
     this.#status.setAttribute("role", "status");
     const actions = element("div", "actions");
-    this.#apply = button("apply");
-    text(this.#apply, "儲存共用參數");
+    this.#apply = nativeButton("儲存共用參數", "primary");
     this.#apply.disabled = true;
     this.#apply.addEventListener("click", (event) => { if (event.isTrusted) void this.#save(); });
-    this.#reload = button();
-    text(this.#reload, "重新讀取（捨棄草稿）");
+    this.#reload = nativeButton("重新讀取（捨棄草稿）", "plain");
     this.#reload.hidden = true;
     this.#reload.addEventListener("click", (event) => { if (event.isTrusted) void this.#load(true); });
-    this.#review = button();
-    text(this.#review, "讀取目前設定（保留草稿）");
+    this.#review = nativeButton("讀取目前設定（保留草稿）", "plain");
     this.#review.hidden = true;
     this.#review.addEventListener("click", (event) => { if (event.isTrusted) void this.#load(false, true); });
-    this.#currentValues = element("section", "section");
-    this.#currentValues.setAttribute("aria-label", "整合目前設定（唯讀）");
-    this.#currentValues.hidden = true;
     actions.append(this.#apply, this.#review, this.#reload);
-    footer.append(info, this.#impact, this.#impactList, this.#status, actions);
-    shell.append(footer, this.#currentValues, this.#content);
+    applyStrip.append(info, this.#impact, this.#impactList, actions, this.#status);
+    const head = element("div", "panel-head");
+    const title = element("h2");
+    text(title, "補水參數");
+    const help = element("p", "help");
+    text(help, "門檻於區域層級共用；顯示量程可每桶調整。設備與安全設定請使用原生整合設定。");
+    head.append(title, help);
+    shell.append(this.#currentValues, head, this.#content, applyStrip);
     root.append(css, shell);
   }
 
@@ -1850,7 +2039,7 @@ class UninusWaterParametersPanel extends HTMLElement {
       current.append(line(`補水門檻（共用）：${settingsPairText("refill", zone.refill)}`));
       current.append(line(`低液位告警（共用）：${settingsPairText("alarm", zone.alarm)}`));
       for (const [ti, tank] of zone.tanks.entries()) {
-        const summary = element("div", "tank-settings");
+        const summary = element("div", "tank-summary");
         summary.append(line(`第 ${ti + 1} 桶 · ${tank.name}`, "h4"),
           line(`水位顯示量程：${tank.scale_max_m === null ? "未設定" : `${tank.scale_max_m} m`}`));
         current.append(summary);
@@ -1860,48 +2049,54 @@ class UninusWaterParametersPanel extends HTMLElement {
   }
 
   #mountSettings(snapshot) {
-    const section = element("section", "section");
-    const title = element("h2");
-    text(title, "補水參數");
-    const help = element("p", "dim");
-    text(help, "門檻於區域層級共用；顯示量程可每桶調整。設備與安全設定請使用原生整合設定。");
-    section.append(title, help);
+    const zones = element("div", "zones");
     const zonesMap = new Map();
     const tanksMap = new Map();
     for (const [zoneIndex, zone] of snapshot.zones.entries()) {
-      const group = element("section", "zone-settings");
-      const head = element("h3");
-      text(head, `${zone.name} · ${zone.tanks.length} 桶`);
-      group.append(head);
+      const hasShared = Boolean(zone.refill || zone.alarm);
+      const accordion = element("section", "accordion zone-settings");
+      accordion.dataset.zoneId = zone.id;
+      const head = accordionHeader(zone.name, `${zone.tanks.length} 桶 · ${hasShared ? "共用門檻" : "未設定"}`, hasShared ? "all" : "");
+      const body = element("div", "acc-body");
+      const zoneHint = element("p", "hint-line");
+      text(zoneHint, "各區共用：補水門檻與低液位告警規則。");
+      body.append(zoneHint);
       const inputs = {};
       for (const kind of policyKinds) {
         const input = zonePairFields(kind, zone[kind]);
         inputs[kind] = input;
-        group.append(input.frame);
+        body.append(input.frame);
       }
-      zonesMap.set(zone.id, { inputs, zoneName: zone.name, tankCount: zone.tanks.length, zoneIndex });
+      const zonesHead = element("div", "tanks-head");
+      const zonesHeadTitle = element("h4");
+      text(zonesHeadTitle, "顯示量程（每桶）");
+      zonesHead.append(zonesHeadTitle);
+      body.append(zonesHead);
       for (const [index, tank] of zone.tanks.entries()) {
-        const row = element("section", "tank-settings");
+        const row = element("div", "tank-row");
         row.dataset.tankId = tank.id;
-        const tankName = element("h4");
+        const tankName = element("span", "tank-name");
         const label = zone.tanks.filter(({ name }) => name === tank.name).length > 1 ? `${tank.name}（第 ${index + 1} 桶）` : tank.name;
         text(tankName, label);
-        tankName.id = `tank-${tank.id}`;
-        row.setAttribute("aria-labelledby", tankName.id);
+        const scaleWrap = element("label", "tank-scale");
         const scale = settingsNumber(tank.scale_max_m);
-        const savedScale = element("p", "dim");
-        text(savedScale, tank.scale_max_m === null ? `目前套用：${NO_SCALE}` : `目前套用：${scaleText(tank.scale_max_m)}`);
-        const scaleNote = element("p", "dim");
-        text(scaleNote, "留空則不顯示填水比例；量程是水位高度，不是容量，也不改變門檻。");
-        row.append(tankName, labeledControl("水位顯示量程上限（m）", scale), savedScale, scaleNote);
-        group.append(row);
+        scale.setAttribute("aria-label", "水位顯示量程上限（m）");
+        const unit = element("span", "unit");
+        text(unit, "m");
+        scaleWrap.append(scale, unit);
+        row.append(tankName, scaleWrap);
+        body.append(row);
         tanksMap.set(tank.id, { scale, savedScaleText: scale.value, label, zoneName: zone.name, zoneIndex });
       }
-      section.append(group);
+      accordion.append(head, body);
+      setPanelState(accordion, zoneIndex === 0);
+      wireAccordion(accordion);
+      zones.append(accordion);
+      zonesMap.set(zone.id, { inputs, zoneName: zone.name, tankCount: zone.tanks.length, zoneIndex });
     }
     this.#snapshot = snapshot;
     this.#fields = { zones: zonesMap, tanks: tanksMap };
-    this.#content.replaceChildren(section);
+    this.#content.replaceChildren(zones);
     this.#updateDraft();
   }
 
@@ -2022,6 +2217,7 @@ class UninusWaterParametersPanel extends HTMLElement {
   }
 }
 
+
 function displayConfig(config) {
   if (config?.type !== `custom:${TAG}`) throw new Error(`Expected custom:${TAG}`);
   for (const key of ["zone_ids", "tank_ids"]) {
@@ -2039,27 +2235,45 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #hass;
   #config;
   #content;
+  #paneParams;
   #params;
   #paramsConfigured = false;
   #signature;
+  #activeTab = "display";
+  #tabs;
+  #openZones = new Map();
 
   constructor() {
     super();
     const root = this.attachShadow({ mode: "open" });
-    const css = element("style"); css.textContent = EDITOR_CSS;
-    this.#content = element("section", "settings section");
+    const css = element("style");
+    css.textContent = EDITOR_CSS;
+    const shell = element("div", "settings editor-content");
+    shell.lang = "zh-Hant";
+    this.#tabs = nativeTabs([
+      { key: "display", label: "顯示與配置" },
+      { key: "params", label: "補水參數" },
+    ], "display", (key) => this.#showTab(key));
+    const displayPane = element("div", "tab-pane active");
+    displayPane.dataset.tabKey = "display";
+    this.#content = displayPane;
+    const paramsPane = element("div", "tab-pane");
+    paramsPane.dataset.tabKey = "params";
+    this.#paneParams = paramsPane;
     this.#params = element(`${TAG}-parameters`);
-    const shell = element("div", "settings");
-    shell.append(this.#content, this.#params);
+    paramsPane.append(this.#params);
+    shell.append(this.#tabs.group, displayPane, paramsPane);
     root.append(css, shell);
   }
 
   setConfig(config) {
     this.#config = displayConfig(config);
     this.#signature = undefined;
+    this.#openZones = new Map();
     if (!this.#paramsConfigured) { this.#params.setConfig({ type: `custom:${TAG}` }); this.#paramsConfigured = true; }
     this.#render();
   }
+
   set hass(value) { this.#hass = value; this.#params.hass = value; this.#render(); }
   connectedCallback() { this.#render(); }
 
@@ -2068,65 +2282,113 @@ class UninusWaterDashboardEditor extends HTMLElement {
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: structuredClone(this.#config) }, bubbles: true, composed: true }));
   }
 
+  #showTab(key) {
+    if (key === this.#activeTab) return;
+    this.#activeTab = key;
+    this.#tabs.sync(key);
+    for (const pane of [this.#content, this.#paneParams]) pane.classList.toggle("active", pane.dataset.tabKey === key);
+  }
+
   #render() {
     if (!this.#config) return;
     const zones = zonesFrom(this.#hass?.states ?? {});
     const signature = JSON.stringify([zones, this.#config]);
     if (signature === this.#signature) return;
     this.#signature = signature;
-    const heading = element("h2"); text(heading, "本卡顯示設定");
-    const help = element("p", "dim"); text(help, "未選區域或水桶代表顯示全部可讀項目。本卡僅改顯示；門檻與顯示量程請使用下面的「補水參數」區，設備與安全設定請使用整合設定。");
-    const checkbox = (label, checked, change) => {
-      const input = element("input"); input.type = "checkbox"; input.checked = checked;
-      input.addEventListener("change", () => change(input.checked));
-      return labeledControl(label, input);
-    };
-    const details = checkbox("顯示詳細狀態", this.#config.show_details, value => this.#change("show_details", value));
-    // Card-local display mode: thin (default, full card) or dense (compact table).
-    // Pure card setting: it never writes integration settings or physical devices.
-    const modeSelect = element("select");
-    modeSelect.setAttribute("aria-label", "卡片顯示模式");
-    modeSelect.dataset.modeField = "display_mode";
-    for (const [value, caption, helpText] of [
-      ["thin", "細型卡片（B 模式）", "水位表與詳細狀態，適合獨立檢視"],
-      ["dense", "濃縮運行面板（C 模式）", "緊密多欄、高掃描率，適合密集監看"],
-    ]) {
-      const option = element("option");
-      option.value = value;
-      text(option, caption);
-      option.title = helpText;
-      modeSelect.append(option);
-    }
-    modeSelect.value = this.#config.display_mode;
-    modeSelect.addEventListener("change", () => {
-      const mode = modeSelect.value === "dense" ? "dense" : "thin";
-      if (mode === this.#config.display_mode) return;
-      this.#change("display_mode", mode);
-    });
-    const modeNote = element("p", "dim");
-    text(modeNote, "只影響本卡片的呈現，不改整合設定或任何控制。");
-    const modeControl = element("div", "mode-row");
-    modeControl.append(labeledControl("顯示模式", modeSelect), modeNote);
-    const fields = [heading, help, details, modeControl];
-    for (const [key, title, items] of [
-      ["zone_ids", "顯示區域", zones],
-      ["tank_ids", "顯示水桶", zones.flatMap(zone => zone.tanks.map(tank => ({ ...tank, name: `${zone.name} · ${tank.name}` })))],
-    ]) {
-      const group = element("fieldset"); const legend = element("legend"); text(legend, title); group.append(legend);
-      for (const item of items) group.append(checkbox(item.name, this.#config[key].includes(item.id), checked => {
-        const ids = this.#config[key].filter(id => id !== item.id);
-        if (checked) ids.push(item.id);
-        this.#change(key, ids);
-      }));
-      // Retain offline selections without silently deleting saved card config.
-      for (const id of this.#config[key].filter(id => !items.some(item => item.id === id))) {
-        group.append(checkbox(`目前無法讀取 · ${id}`, true, checked => { if (!checked) this.#change(key, this.#config[key].filter(value => value !== id)); }));
+    this.#renderDisplay(zones);
+  }
+
+  #renderDisplay(zones) {
+    const displayCard = nativeCard();
+    displayCard.classList.add("settings");
+    const heading = element("h3");
+    text(heading, "展示");
+    const detailsRow = element("div", "row");
+    const detailsLabel = element("p", "lbl");
+    text(detailsLabel, "顯示詳細狀態");
+    detailsRow.append(detailsLabel);
+    const detailsSwitch = nativeSwitch(this.#config.show_details, "顯示詳細狀態");
+    wireSwitch(detailsSwitch, (checked) => this.#change("show_details", checked));
+    detailsRow.append(detailsSwitch);
+    const modeRow = element("div", "row");
+    const modeLabels = element("div");
+    const modeLabel = element("p", "lbl");
+    text(modeLabel, "顯示模式");
+    const modeHint = element("p", "hint");
+    text(modeHint, "只影響本卡片的呈現，不改整合設定或任何控制。");
+    modeLabels.append(modeLabel, modeHint);
+    modeRow.append(modeLabels);
+    const modeControl = nativeSegmented([
+      ["thin", "細型卡片（B 模式）"],
+      ["dense", "濃縮運行面板（C 模式）"],
+    ], this.#config.display_mode, (mode) => this.#change("display_mode", mode), "卡片顯示模式");
+    modeRow.append(modeControl);
+    displayCard.append(heading, detailsRow, modeRow);
+
+    const note = element("p", "note");
+    text(note, "未選區域或水桶代表顯示全部可讀項目。本卡僅改顯示；門檻與顯示量程請使用「補水參數」分頁；設備與安全設定請使用整合設定。");
+
+    const rangeCard = nativeCard();
+    const rangeTitle = element("h3");
+    text(rangeTitle, "顯示範圍");
+    rangeCard.append(rangeTitle);
+    for (const [zi, zone] of zones.entries()) {
+      const zonesSelected = this.#config.zone_ids.length > 0;
+      const zoneSelected = this.#config.zone_ids.includes(zone.id);
+      const tankCount = zone.tanks.length;
+      const badge = zoneSelected ? `${tankCount} 桶 · 已顯示` : zonesSelected ? `${tankCount} 桶 · 已隱藏` : `${tankCount} 桶 · 全部顯示`;
+      const accordion = element("section", "accordion zone-accordion");
+      accordion.dataset.zoneId = zone.id;
+      const head = accordionHeader(zone.name, badge, zoneSelected || !zonesSelected ? "all" : "");
+      const body = element("div", "acc-body");
+      const zoneCheck = element("label", "zone-check");
+      const zoneBox = element("input");
+      zoneBox.type = "checkbox";
+      zoneBox.checked = zoneSelected;
+      zoneBox.addEventListener("change", () => {
+        const ids = this.#config.zone_ids.filter(id => id !== zone.id);
+        if (zoneBox.checked) ids.push(zone.id);
+        this.#change("zone_ids", ids);
+      });
+      const zoneCheckLabel = element("span");
+      text(zoneCheckLabel, zone.name);
+      zoneCheck.append(zoneBox, zoneCheckLabel);
+      body.append(zoneCheck);
+      for (const tank of zone.tanks) {
+        const row = element("label", "chk-row");
+        const box = element("input");
+        box.type = "checkbox";
+        box.setAttribute("aria-label", `${zone.name} · ${tank.name}`);
+        box.checked = this.#config.tank_ids.includes(tank.id);
+        box.addEventListener("change", () => {
+          const ids = this.#config.tank_ids.filter(id => id !== tank.id);
+          if (box.checked) ids.push(tank.id);
+          this.#change("tank_ids", ids);
+        });
+        const rowName = element("span", "tank-name");
+        text(rowName, tank.name);
+        const tag = element("span", "tank-tag");
+        text(tag, zone.name);
+        row.append(box, rowName, tag);
+        body.append(row);
       }
-      fields.push(group);
+      accordion.append(head, body);
+      const open = this.#openZones.get(zone.id) ?? (zi === 0);
+      setPanelState(accordion, open);
+      wireAccordion(accordion, (state) => this.#openZones.set(zone.id, state));
+      rangeCard.append(accordion);
     }
-    this.#content.replaceChildren(...fields);
+    for (const id of this.#config.zone_ids.filter(id => !zones.some(zone => zone.id === id))) {
+      const offline = element("p", "hint-line");
+      text(offline, `目前無法讀取 · ${id}`);
+      rangeCard.append(offline);
+    }
+    this.#content.replaceChildren(displayCard, note, rangeCard);
   }
 }
+
+if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
+
 
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
 if (!customElements.get(`${TAG}-parameters`)) customElements.define(`${TAG}-parameters`, UninusWaterParametersPanel);

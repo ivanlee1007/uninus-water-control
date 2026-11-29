@@ -17,10 +17,12 @@ def test_lovelace_editor_emits_display_config_and_mounts_parameters(browser_page
     }""")
     # Display settings emit config-changed only; the parameters panel
     # is mounted inside the form but has no unsaved draft yet.
+    page.get_by_role('tab', name='補水參數', exact=True).click()
     assert page.get_by_role('button', name='儲存共用參數', exact=True).count() == 1
     assert page.evaluate("wire.every(m => !m.type.endsWith('/config_save'))")
-    page.get_by_role('checkbox', name='顯示詳細狀態', exact=True).check()
-    page.get_by_role('checkbox', name='Water zone', exact=True).check()
+    page.get_by_role('tab', name='顯示與配置', exact=True).click()
+    page.get_by_role('switch', name='顯示詳細狀態', exact=True).click()
+    page.get_by_role('checkbox', name='Water zone', exact=True).check(force=True)
     events = page.evaluate("activity.events.filter(e => e[0] === 'config-changed')")
     assert events[-1][1]['config'] == {'type': 'custom:uninus-water-dashboard', 'show_details': True,
                                      'zone_ids': ['0' * 31 + '1'], 'tank_ids': [], 'display_mode': 'thin'}

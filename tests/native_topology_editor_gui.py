@@ -171,8 +171,8 @@ async def run(root, entry_id):
                 await expect(display.get_by_role('button', name='編輯區域與水桶', exact=True)).to_have_count(0)
                 # The display section has no operational/topology writer (the
                 # parameters panel is mounted separately and is exercised below).
-                await expect(display.locator('section.settings').get_by_role('spinbutton')).to_have_count(0)
-                await display.get_by_role('checkbox', name='顯示詳細狀態', exact=True).check()
+                await expect(display.locator('.settings').get_by_role('spinbutton')).to_have_count(0)
+                await display.get_by_role('switch', name='顯示詳細狀態', exact=True).click()
                 assert not writes and image.read_bytes() == before
                 await modal.get_by_role('button', name='Cancel', exact=True).press('Enter')
                 await expect(modal).to_have_count(0)
@@ -309,6 +309,7 @@ async def same_name_replacement(page, entry_id, image, registry, hass, source, p
 async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes):
     await enter_dashboard_edit(page, 'Edit dashboard')
     modal, editor = await gui.open_card_editor(page, 'Edit')
+    await editor.get_by_role('tab', name='補水參數', exact=True).click()
     quick = editor.locator(f'{gui.CARD_TAG}-parameters:visible')
     await expect(quick.get_by_role('heading', name='補水參數', exact=True)).to_be_visible()
     draft = quick.locator(f'[data-tank-id="{tank_id}"]').get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
