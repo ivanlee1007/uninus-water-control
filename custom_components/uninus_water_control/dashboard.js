@@ -97,7 +97,7 @@ const STYLE = `
   .zone-head { margin:2px 2px 10px; gap:10px; }
   .zone-head h2 { color:var(--ink); font-size:16.5px; }
   .zone-head .dim { color:var(--muted); margin-top:3px; }
-  .tanks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:12px; }
+  .tanks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; }
   .tank {
     background:var(--card); border:1px solid var(--line); border-radius:15px; padding:13px 14px 14px; min-width:0;
     box-shadow:0 1px 3px rgba(20,40,55,.06),0 8px 24px rgba(20,40,55,.035);

@@ -555,7 +555,7 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await native_add_tank(hass, entry, 6)
             await expect(tiles).to_have_count(6)
             geometry = []
-            for width in (260, 380, 530, 740, 1020, 1280):
+            for width in (260, 380, 530, 900, 1020, 1280):
                 await shell.evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
                 positions = await tiles.evaluate_all("list => list.map(el => {const r=el.getBoundingClientRect(); return [r.x,r.y,r.width,r.right]})")
                 first = sum(abs(x[1] - positions[0][1]) < 1 for x in positions)
@@ -934,8 +934,8 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
             await offline.set_content(reference.read_text(encoding="utf-8"))
             await offline.locator(".host").evaluate("el => { el.hidden = true; }")
         responsive = {}
-        for name, vw, width, rows in (("desktop", 1316, 1060, 3), ("desktop-1030", 1286, 1030, 3),
-                                      ("desktop-984", 1240, 984, 3), ("mobile", 390, 390, 1)):
+        for name, vw, width, rows in (("desktop", 1316, 1060, 4), ("desktop-1030", 1286, 1030, 4),
+                                      ("desktop-984", 1240, 984, 4), ("mobile", 390, 390, 1)):
             await page.set_viewport_size({"width": vw, "height": 1050 if vw > 390 else 844})
             actual = await shell.locator(".shell").evaluate(MEASURE)
             assert actual["width"] == width, (name, actual)

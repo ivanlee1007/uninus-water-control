@@ -131,7 +131,7 @@ def test_native_card_contract_and_container_geometry(browser_page):
             assert geometry["tiles"][columns]["y"] >= first["y"] + first["height"]
         evidence.append(geometry)
 
-    for width, columns in ((300, 1), (344, 1), (512, 1), (692, 2)):
+    for width, columns in ((300, 1), (344, 1), (512, 2), (692, 2)):
         measure(width, columns)
         if evidence_dir and width in (300, 692):
             page.locator("#area").screenshot(path=Path(evidence_dir) / f"shell-light-{width}.png")
@@ -140,7 +140,7 @@ def test_native_card_contract_and_container_geometry(browser_page):
     }""")
     page.locator(".tank").nth(5).wait_for()
     measure(690, 2)
-    measure(740, 2)
+    measure(740, 3)
     if evidence_dir:
         directory = Path(evidence_dir)
         page.locator("#area").screenshot(path=directory / "shell-dark-740.png")
@@ -198,7 +198,7 @@ def test_reference_inventory_fits_three_tanks_per_zone_at_desktop_width(browser_
         document.querySelector('#area').append(card);
     }""")
     page.locator(".tank").last.wait_for()
-    for width, expected in ((984, 3), (1030, 3), (1060, 3), (390, 1)):
+    for width, expected in ((984, 4), (1030, 4), (1060, 4), (390, 1)):
         rows = page.evaluate("""width => {
             document.querySelector('#area').style.width = `${width}px`;
             return [...card.shadowRoot.querySelectorAll('.zone')].map(zone => {
