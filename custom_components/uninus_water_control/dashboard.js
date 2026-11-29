@@ -49,6 +49,8 @@ const STYLE = `
   :host { display:block; min-width:0; }
   .shell {
     container: water-console / inline-size; padding:14px; border-radius:16px;
+    border:1px solid var(--line);
+    box-shadow:0 14px 35px rgba(20,40,55,.16);
     --bg:#F4F6FA; --card:#FFFFFF; --tint:#F6F9FC; --ink:#202735; --muted:#8591A6; --muted-line:#6b7a8d;
     --line:#DCE3EF; --panel:#EDF1F7; --panel-line:#E6EBF3;
     --accent:#00AEEF; --accent-deep:#0097d8; --cyan-bg:#DDF6FD; --good:#086352; --good-bg:#D9F4ED;
@@ -57,6 +59,7 @@ const STYLE = `
     background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,'Microsoft JhengHei',sans-serif;
   }
   .shell[data-dark] {
+    box-shadow:0 14px 35px rgba(0,0,0,.45);
     --bg:#17232e; --card:#243442; --tint:#1d2b38; --ink:#e3eff9; --muted:#b5c7d8; --muted-line:#a3b7c9;
     --line:#496173; --panel:#233648; --panel-line:#39566e;
     --accent:#15638d; --accent-deep:#0d4770; --cyan-bg:#25435c; --good:#b3efdc; --good-bg:#274c47;
