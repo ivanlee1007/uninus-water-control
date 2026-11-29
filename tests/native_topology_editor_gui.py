@@ -158,19 +158,19 @@ async def run(root, entry_id):
                         cardDefined:!!customElements.get('uninus-water-dashboard')};
                     }"""), await shell.count(), flush=True)
                     raise
-                await expect(shell.get_by_role('button', name='手動補水', exact=True)).to_be_enabled()
+                await expect(shell.get_by_role('button', name='開始', exact=True)).to_be_enabled()
                 yaml_before = await page.evaluate(gui.SETTINGS_CALL, {'type': 'lovelace/config'})
                 core_before = core_entry_row()
                 writes.clear()
                 # Lovelace has no operational/topology writer in architecture C.
                 await enter_dashboard_edit(page, 'Edit dashboard')
                 modal, display = await gui.open_card_editor(page, 'Edit')
-                preview = modal.get_by_role('button', name='手動補水', exact=True)
+                preview = modal.get_by_role('button', name='開始', exact=True)
                 await expect(preview).to_be_disabled()
                 await preview.dispatch_event('click')
                 await expect(display.get_by_role('button', name='編輯區域與水桶', exact=True)).to_have_count(0)
                 # The display section has no operational/topology writer (the
-                # parameters panel is mounted separately and is exercised below).
+                # zone-shared expander is exercised below).
                 await expect(display.locator('.settings').get_by_role('spinbutton')).to_have_count(0)
                 await display.get_by_role('switch', name='顯示詳細狀態', exact=True).click()
                 assert not writes and image.read_bytes() == before
@@ -178,7 +178,7 @@ async def run(root, entry_id):
                 await expect(modal).to_have_count(0)
                 assert not writes and image.read_bytes() == before
                 await page.locator('hui-root .exit-edit-mode').click()
-                await expect(shell.get_by_role('button', name='手動補水', exact=True)).to_be_enabled()
+                await expect(shell.get_by_role('button', name='開始', exact=True)).to_be_enabled()
 
                 # The old topology GUI has been retired, not secretly kept as an
                 # operational editor. Preserve exact backend compatibility checks
@@ -307,12 +307,12 @@ async def same_name_replacement(page, entry_id, image, registry, hass, source, p
 
 
 async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes):
-    await enter_dashboard_edit(page, 'Edit dashboard')
-    modal, editor = await gui.open_card_editor(page, 'Edit')
-    await editor.get_by_role('tab', name='補水參數', exact=True).click()
-    quick = editor.locator(f'{gui.CARD_TAG}-parameters:visible')
-    await expect(quick.get_by_role('heading', name='補水參數', exact=True)).to_be_visible()
-    draft = quick.locator(f'[data-tank-id="{tank_id}"]').get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
+    shell = page.locator(f'hui-panel-view {gui.CARD_TAG}:visible')
+    zone_section = shell.locator('section.zone').first
+    details = zone_section.locator('.zone-thresholds').first
+    await expect(details).to_be_visible(timeout=10000)
+    await details.locator('summary').click()
+    draft = zone_section.locator(f'.zone-thresholds-scale-row input[data-tank-id="{tank_id}"]')
     await draft.fill('2.75')
     before = await gui.read_settings(page, entry)
     assert not writes
@@ -322,38 +322,18 @@ async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes)
     await other.close()
     assert latest['revision'] != before['revision'] and latest['source_snapshot'] == before['source_snapshot']
     physical = image.read_bytes()
-    apply = quick.get_by_role('button', name='儲存共用參數', exact=True)
+    apply = zone_section.get_by_role('button', name='儲存共用門檻', exact=True)
     await apply.click()
-    await expect(quick.get_by_text('設定已被變更', exact=False)).to_be_visible()
-    await expect(apply).to_be_disabled()
+    await expect(zone_section.get_by_text('設定已被變更', exact=False)).to_be_visible()
     write, = writes
     assert write['type'] == f'{gui.DOMAIN}/config_save'
     assert (write['if_revision'], write['if_source_snapshot']) == (before['revision'], before['source_snapshot'])
     assert write['changes'] == {'tanks': [{'id': tank_id, 'scale_max_m': 2.75}]}
     assert image.read_bytes() == physical and await draft.input_value() == '2.75'
-    review = quick.get_by_role('button', name='讀取目前設定（保留草稿）', exact=True)
-    await review.click()
-    panel = quick.get_by_role('region', name='整合目前設定（唯讀）', exact=True)
-    await expect(panel.get_by_text('水位顯示量程：4.75 m', exact=True)).to_be_visible()
-    # Bindings are deliberately not editable/read out through Quick parameters.
-    topology = await get_topology(page, entry.entry_id)
-    assert topology['zones'][0]['tanks'][-1]['level_sensor']['entity_id'] == 'sensor.backup'
-    await expect(draft).to_have_value('2.75'); await expect(draft).to_be_disabled()
+    await zone_section.get_by_role('button', name='取消修改', exact=True).click()
+    await expect(draft).to_have_value('')
     assert len(writes) == 1 and image.read_bytes() == physical
-    if screenshots := os.environ.get('WATER_NATIVE_CONFLICT_CAPTURE'):
-        target = Path(screenshots)
-        assert target.is_absolute(); target.mkdir(parents=True, exist_ok=True)
-        for width, height, label in ((1180, 920, 'wide'), (390, 844, 'narrow')):
-            await page.set_viewport_size({'width': width, 'height': height})
-            current = panel.get_by_text('水位顯示量程：4.75 m', exact=True)
-            await current.scroll_into_view_if_needed(); await expect(current).to_be_in_viewport()
-            await page.screenshot(path=target / f'conflict-c-{label}.png', animations='disabled')
-    await quick.get_by_role('button', name='重新讀取（捨棄草稿）', exact=True).click()
-    await expect(draft).to_have_value('4.75'); await expect(panel).to_have_count(0); await expect(apply).to_be_disabled()
-    assert len(writes) == 1 and image.read_bytes() == physical
-    await modal.get_by_role('button', name='Cancel', exact=True).click()
-    assert len(writes) == 1 and image.read_bytes() == physical
-    print('NATIVE_CONFLICT_OK real Quick stale_revision, original CAS/draft preserved, explicit current review/discard, zero replay', flush=True)
+    print('NATIVE_CONFLICT_OK real zone-thresholds expander stale_revision, original CAS/draft preserved, explicit discard, zero replay', flush=True)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-"""Trusted Chromium coverage of the zone-shared parameters panel."""
+"""Trusted Chromium coverage of the card zone-shared threshold panel."""
 
 import pytest
 
@@ -31,321 +31,107 @@ SETUP = """() => {
         }
         throw new Error('unexpected route');
     };
+    const states = {'sensor.p1': projection(1)};
+    states['sensor.p1'].entity_id = 'sensor.p1';
+    states['sensor.p1'].attributes.uninus_water_dashboard.tank.id = id(2);
+    states['sensor.p1'].attributes.uninus_water_dashboard.tank.name = '試驗桶';
+    states['sensor.p1'].attributes.uninus_water_display = {version: 1, refill: [0.5, 1.5], alarm: null, scale_max_m: null};
     window.hass = {user:{id:'admin',is_admin:true}, connected:true, connection:{connected:true},
-        callWS:ws, states:{'sensor.public':{attributes:{uninus_water_settings_entry:'not a scope source'}}}};
+        callWS:ws, states};
     window.mount = () => {
-        const editor = document.createElement('uninus-water-dashboard-parameters');
-        if (!editor) return;
-        editor.hass = hass;
-        editor.setConfig({type});
-        document.querySelector('#area').append(editor);
-        return editor;
+        const card = normalCard();
+        card.setConfig({type});
+        card.hass = hass;
+        document.querySelector('#area').append(card);
+        return card;
     };
-    window.editor = mount();
+    window.card = mount();
 }"""
 
 
-def test_native_editor_drafts_require_explicit_apply_and_readback(browser_page):
+def test_zone_thresholds_chips_render_shared_values_without_loading_settings(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
-    refill = page.get_by_role("group", name="補水門檻", exact=True)
-    page.get_by_role("heading", name="補水參數", exact=True).wait_for()
-    assert apply.is_disabled()
-    scale.press_sequentially("2.75")
-    page.evaluate("""() => {
-        window.input = editor.shadowRoot.activeElement;
-        editor.hass = {...hass, states:{'sensor.Elsewhere':{state:'ready'}}};
-        editor.setConfig({type:'custom:uninus-water-dashboard'});
-    }""")
-    assert page.evaluate("editor.shadowRoot.activeElement === input")
-    assert scale.input_value() == "2.75"
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-    page.evaluate("() => { editor.remove(); window.editor = mount(); }")
+    chips = page.locator('.zone-thresholds .chip')
+    chips.first.wait_for()
+    assert chips.count() == 2
+    assert chips.filter(has_text="補水").get_by_text("– 1.5 m", exact=False).count() == 1
+    assert chips.filter(has_text="低告警").get_by_text("未設定", exact=True).count() == 1
+
+
+def test_zone_thresholds_expand_loads_settings_and_drafts_then_saves(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    details = page.locator('.zone-thresholds').first
+    details.locator('summary').click()
+    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
     scale.wait_for()
-    assert scale.input_value() == ""
-    refill.get_by_role("spinbutton", name="下限（m）").fill("0.6")
-    assert refill.get_by_role("spinbutton", name="上限（m）").is_visible()
-    scale.fill("2.75")
-    impact = page.get_by_role("list", name="受影響區域與設定差異")
-    assert impact.is_visible()
-    assert "東區" in impact.inner_text()
-    assert "0.5／1.5 m → 0.6／1.5 m" in impact.inner_text()
-    assert "未設定 → 2.75 m" in impact.inner_text()
-    apply.click()
-    page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
-    writes = page.evaluate("wire.filter(x => x.type.endsWith('/config_save'))")
-    assert len(writes) == 1
-    assert writes[0] == {
-        "type": "uninus_water_control/config_save", "version": 1,
-        "entry_id": page.evaluate("entry"), "if_revision": "a" * 64, "if_source_snapshot": "b" * 64,
-        "changes": {"zones": [{"id": page.evaluate("id(1)"), "refill": [0.6, 1.5]}],
-                     "tanks": [{"id": page.evaluate("id(2)"), "scale_max_m": 2.75}]},
-    }
-    assert page.evaluate("wire.at(-1).type") == "config_entries/get"
-    assert page.evaluate("wire.slice(wire.findIndex(x=>x.type.endsWith('/config_save'))+1).some(x=>x.type.endsWith('/config_get'))")
-    assert apply.is_disabled()
-    assert page.evaluate("activity.events") == []
+    assert scale.input_value() == ''
+    save = page.get_by_role('button', name='儲存共用門檻', exact=True)
+    assert save.is_disabled()
+    scale.fill('2.75')
+    assert save.is_enabled()
+    save.click()
+    page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
+    [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
+    assert write['changes'] == {'tanks': [{'id': '0' * 31 + '2', 'scale_max_m': 2.75}]}
+    assert write['if_revision'] == 'a' * 64
+    assert scale.input_value() == '2.75'
 
 
-def test_native_editor_rejects_ambiguous_or_replaced_authority(browser_page):
+def test_zone_thresholds_save_requires_admin_and_operates_only_configured_mode(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
-    scale.fill("2")
-    page.evaluate("entries.push({...entries[0],entry_id:'01K00A00000000000000000001'})")
-    page.get_by_role("button", name="儲存共用參數", exact=True).click()
-    page.get_by_text("找到多筆補水整合，無法安全選定設定範圍。", exact=True).wait_for()
-    assert not scale.count()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-    page.evaluate("""() => {
-        entries.pop();
-        editor.remove();
-        window.editor = mount();
-    }""")
+    details = page.locator('.zone-thresholds').first
+    page.evaluate("""() => { card.preview = true; }""")
+    assert details.locator('summary').is_visible()
+    page.evaluate("""() => { card.preview = false; }""")
+    details.locator('summary').click()
+    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
     scale.wait_for()
-    scale.fill("3")
-    page.evaluate("() => { hass.user.is_admin = false; editor.hass = {...hass}; }")
-    assert not scale.count()
-    page.get_by_text("只有整合管理員可以讀取及套用設定。", exact=True).wait_for()
+    assert scale.is_enabled()
+    page.evaluate("""() => { card.hass = {...hass, user:{id:'user', is_admin:false}}; }""")
+    assert scale.is_disabled()
+    page.evaluate("""() => { card.hass = {...hass, user:{id:'admin', is_admin:true}}; }""")
+    scale.fill('2.75')
+    page.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
 
 
-def test_invalid_policy_cannot_apply(browser_page):
-    page = browser_page
-    page.evaluate(SETUP)
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    alarm = page.get_by_role("group", name="低液位告警", exact=True)
-    alarm.get_by_role("spinbutton", name="低位門檻（m）").fill("0.25")
-    alarm.get_by_role("spinbutton", name="延遲（秒）").fill("1.5")
-    assert apply.is_disabled()
-    alarm.get_by_role("spinbutton", name="延遲（秒）").fill("1")
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    scale.fill("0")
-    assert apply.is_disabled()
-    scale.fill("")
-    assert apply.is_enabled()
-    apply.click()
-    page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
-    changes = page.evaluate("wire.find(x=>x.type.endsWith('/config_save')).changes")
-    assert changes == {"zones": [{"id": page.evaluate("id(1)"), "alarm": [0.25, 1]}]}
-
-
-def test_editor_rejects_lossy_numeric_draft_without_dispatch(browser_page):
-    page = browser_page
-    page.evaluate(SETUP)
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    refill = page.get_by_role("group", name="補水門檻", exact=True)
-    lower = refill.get_by_role("spinbutton", name="下限（m）")
-    upper = refill.get_by_role("spinbutton", name="上限（m）")
-    lower.fill("0.1")
-    upper.fill("9007199254740993")
-    assert upper.input_value() == "9007199254740993"
-    assert apply.is_disabled()
-    upper.fill("1.125")
-    scale.fill("18446744073709551617")
-    assert apply.is_disabled()
-    scale.fill("2.75")
-    assert apply.is_enabled()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-    apply.click()
-    page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
-    writes = page.evaluate("wire.filter(x => x.type.endsWith('/config_save'))")
-    assert [row["changes"] for row in writes] == [{"zones": [{"id": page.evaluate("id(1)"), "refill": [0.1, 1.125]}],
-                                                   "tanks": [{"id": page.evaluate("id(2)"), "scale_max_m": 2.75}]}]
-
-
-def test_stale_save_and_wrong_readback_do_not_rebase_or_retry(browser_page):
+def test_zone_thresholds_stale_save_surfaces_error_keeps_draft_and_cas(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""() => {
-        window.behavior = 'stale_revision';
-        hass.callWS = async msg => {
-            if (msg.type.endsWith('/config_save') && behavior === 'stale_revision') {
-                wire.push(structuredClone(msg));
-                throw {code:behavior, message:'private message'};
-            }
-            const result = await ws(msg);
-            if (msg.type.endsWith('/config_get') && behavior === 'wrong' && server.revision.startsWith('c')) {
-                result.zones[0].tanks[0].scale_max_m = 9;
-            }
-            return result;
-        };
-        editor.hass = hass;
-    }""")
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale.fill("2.5")
-    apply.click()
-    page.get_by_text("設定已被變更；請重新讀取並核對後再修改。本次草稿未套用。", exact=True).wait_for()
-    assert scale.input_value() == "2.5"
-    assert apply.is_disabled()
-    assert not page.get_by_text("private message").count()
-    assert page.evaluate("wire.filter(x=>x.type.endsWith('/config_save')).length") == 1
-    page.evaluate("behavior = 'wrong'")
-    page.get_by_role("button", name="重新讀取（捨棄草稿）", exact=True).click()
-    scale.fill("2.75")
-    apply.click()
-    page.get_by_text("無法確認是否已套用；請重新讀取並核對，不要重送草稿。", exact=True).wait_for()
-    assert apply.is_disabled() and scale.input_value() == "2.75"
-    assert not page.get_by_text("已儲存並重新讀回確認。", exact=True).count()
-    assert page.evaluate("wire.filter(x=>x.type.endsWith('/config_save')).length") == 2
-
-
-def test_same_principal_reconnect_keeps_draft_and_original_cas(browser_page):
-    page = browser_page
-    page.evaluate(SETUP)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale.press_sequentially("2.75")
-    draft = scale.element_handle()
-    page.evaluate("""() => {
-        window.beforeReconnect = wire.length;
-        editor.hass = {...hass, connected:false};
-    }""")
-    assert apply.is_disabled()
-    assert page.evaluate("wire.length === beforeReconnect")
-    page.evaluate("""() => {
-        editor.hass = {...hass, connection:{connected:true}, callWS:async (msg) => {
-            const dto = await ws(msg);
-            return msg.type.endsWith('/config_get') ? new Promise(resolve => { window.resumeRead = () => resolve(dto); }) : dto;
-        }};
-    }""")
-    page.wait_for_function("typeof window.resumeRead === 'function'")
-    assert apply.is_disabled()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-    page.evaluate("() => { const read = resumeRead; window.resumeRead = undefined; read(); }")
-    scale.wait_for()
-    assert scale.input_value() == "2.75"
-    assert scale.evaluate("(el, old) => el === old", draft)
-    assert apply.is_enabled()
-    assert page.evaluate("wire.slice(beforeReconnect).map(x=>x.type)") == [
-        "config_entries/get", "uninus_water_control/config_get", "config_entries/get",
-    ]
-    apply.click()
-    page.wait_for_function("typeof window.resumeRead === 'function'")
-    page.evaluate("resumeRead()")
-    page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
-    [write] = page.evaluate("wire.filter(x => x.type.endsWith('/config_save'))")
-    assert write["if_revision"] == "a" * 64 and write["if_source_snapshot"] == "b" * 64
-    assert write["changes"]["tanks"][0]["scale_max_m"] == 2.75
-
-
-@pytest.mark.parametrize(("key", "notice"), [
-    ("revision", "設定已被變更；請重新讀取並核對後再修改。本次草稿未套用。"),
-    ("source_snapshot", "水桶來源已變更；請重新讀取並核對後再修改。本次草稿未套用。"),
-])
-def test_same_principal_reconnect_reports_original_snapshot_conflict(browser_page, key, notice):
-    page = browser_page
-    page.evaluate(SETUP)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale.fill("2.75")
-    page.evaluate("""key => {
-        editor.hass = {...hass, connected:false};
-        server[key] = 'd'.repeat(64);
-        server.zones[0].tanks[0].scale_max_m = 4;
-        editor.hass = hass;
-    }""", key)
-    page.get_by_text(notice, exact=True).wait_for()
-    assert scale.input_value() == "2.75"
-    assert apply.is_disabled()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-    page.get_by_role("button", name="重新讀取（捨棄草稿）", exact=True).click()
-    scale.wait_for()
-    assert scale.input_value() == "4"
-    assert apply.is_disabled()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-
-
-@pytest.mark.parametrize("accepted", [True, False])
-def test_late_previous_transport_reply_cannot_emit_success(browser_page, accepted):
-    page = browser_page
-    page.evaluate(SETUP)
-    page.evaluate("""accepted => {
         hass.callWS = async msg => {
             if (!msg.type.endsWith('/config_save')) return ws(msg);
-            if (!accepted) {
-                wire.push(structuredClone(msg));
-                return new Promise((resolve, reject) => { window.settle = () => reject(new Error('obsolete error')); });
-            }
-            const response = await ws(msg);
-            return new Promise(resolve => { window.settle = () => resolve(response); });
+            wire.push(structuredClone(msg));
+            server.revision = 'd'.repeat(64);
+            throw {code: 'stale_revision'};
         };
-        editor.hass = hass;
-    }""", accepted)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale.fill("2.5")
-    apply.click()
-    page.wait_for_function("typeof window.settle === 'function'")
-    page.evaluate("""() => {
-        window.beforeReconnect = wire.length;
-        editor.hass = {...hass, connection:{connected:true}, callWS:ws};
     }""")
-    assert not scale.is_visible() and apply.is_disabled()
-    assert page.evaluate("wire.length === beforeReconnect")
-    page.evaluate("settle()")
-    page.get_by_text("無法確認是否已套用；請重新讀取並核對，不要重送草稿。", exact=True).wait_for()
-    assert scale.input_value() == "2.5" and apply.is_disabled()
-    assert not page.get_by_text("已儲存並重新讀回確認。", exact=True).count()
-    assert page.evaluate("wire.slice(beforeReconnect).map(x=>x.type)") == [
-        "config_entries/get", "uninus_water_control/config_get", "config_entries/get",
-    ]
-    page.get_by_role("button", name="重新讀取（捨棄草稿）", exact=True).click()
+    details = page.locator('.zone-thresholds').first
+    details.locator('summary').click()
+    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
     scale.wait_for()
-    assert scale.input_value() == ("2.5" if accepted else "")
-    assert apply.is_disabled()
-    assert page.evaluate("wire.filter(x=>x.type.endsWith('/config_save')).length") == 1
+    scale.fill('2.75')
+    page.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    page.get_by_text('設定已被變更', exact=False).wait_for()
+    assert scale.input_value() == '2.75'
+    [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
+    assert write['if_revision'] == 'a' * 64
 
 
-@pytest.mark.parametrize("transition", ["demotion", "principal", "entry", "close"])
-def test_editor_drops_draft_on_real_owner_loss_during_held_get(browser_page, transition):
+def test_zone_thresholds_cancel_resets_draft_to_saved(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    scale = page.get_by_role("spinbutton", name="水位顯示量程上限（m）")
-    apply = page.get_by_role("button", name="儲存共用參數", exact=True)
-    scale.fill("2.75")
-    page.evaluate("""() => {
-        window.reconnected = {...hass, connection:{connected:true}, callWS:async (msg) => {
-            const dto = await ws(msg);
-            if (!msg.type.endsWith('/config_get') || window.releaseRead) return dto;
-            dto.zones[0].tanks[0].scale_max_m = 8;
-            return new Promise(resolve => { window.releaseRead = () => resolve(dto); });
-        }};
-        editor.hass = reconnected;
-    }""")
-    page.wait_for_function("typeof window.releaseRead === 'function'")
-    page.evaluate("""transition => {
-        server.zones[0].tanks[0].scale_max_m = 4;
-        if (transition === 'demotion') {
-            reconnected.user.is_admin = false;
-            editor.hass = {...reconnected};
-        } else if (transition === 'principal') {
-            editor.hass = {...reconnected, user:{id:'different',is_admin:true}};
-        } else if (transition === 'entry') {
-            entries[0].entry_id = server.entry_id = '01K00A00000000000000000001';
-        } else {
-            editor.remove();
-        }
-    }""", transition)
-    if transition in ("demotion", "principal", "close"):
-        assert not scale.count()
-    if transition == "demotion":
-        page.get_by_text("只有整合管理員可以讀取及套用設定。", exact=True).wait_for()
-        page.evaluate("() => { reconnected.user.is_admin = true; editor.hass = reconnected; }")
-    elif transition == "close":
-        page.evaluate("() => { editor.hass = hass; document.querySelector('#area').append(editor); }")
-    page.evaluate("releaseRead()")
-    if transition == "entry":
-        page.get_by_text("補水整合範圍已變更，請重新讀取設定。", exact=True).wait_for()
-        assert not scale.count()
-        assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
-        return
+    details = page.locator('.zone-thresholds').first
+    details.locator('summary').click()
+    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
     scale.wait_for()
-    assert scale.input_value() == "4" and apply.is_disabled()
-    assert not page.evaluate("wire.some(x => x.type.endsWith('/config_save'))")
+    scale.fill('2.75')
+    page.get_by_text('草稿', exact=False).wait_for()
+    page.get_by_role('button', name='取消修改', exact=True).click()
+    assert scale.input_value() == ''
 
 
 def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):

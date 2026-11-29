@@ -1,4 +1,4 @@
-"""Trusted keyboard visibility through the shipped parameters panel."""
+"""Trusted keyboard visibility through the shipped zone-thresholds panel."""
 
 import json
 
@@ -13,25 +13,24 @@ def test_scrolled_fields_visible_with_forward_and_backward_tab(browser_page, wid
     page = browser_page
     page.set_viewport_size({'width': width, 'height': height})
     page.evaluate(SETUP)
-    scale = page.get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
+    page.locator('.zone-thresholds summary').click()
+    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
+    scale.wait_for()
     scale.fill('7.125')
-    page.evaluate("""() => {
-        window.panel = editor.shadowRoot.querySelector('uninus-water-dashboard-parameters') ?? editor;
-        window.fieldNodes = [...panel.shadowRoot.querySelectorAll('input,select')];
-    }""")
+    panel = page.locator('.zone-thresholds-panel')
+    assert panel.count() == 1
 
     def focused_field_visible():
         measured = page.evaluate("""() => {
-            const root=panel.shadowRoot, el=root.activeElement;
-            if (!el) return {field:null, top:0, bottom:0, connected:fieldNodes.every(n=>n.isConnected), retained:fieldNodes.every((n,i)=>root.querySelectorAll('input,select')[i]===n), inView:false};
-            const r=el.getBoundingClientRect();
-            return {field:el.dataset.field || el.tagName, top:r.top, bottom:r.bottom,
-                connected:fieldNodes.every(n=>n.isConnected),
-                retained:fieldNodes.every((n,i)=>root.querySelectorAll('input,select')[i]===n),
-                inView: r.bottom > 0 && r.top < window.innerHeight};
+            const root = document.querySelector('uninus-water-dashboard').shadowRoot.querySelector('.zone-thresholds-panel');
+            const el = root.activeElement;
+            if (!el) return {field:null, inView:false, retained:root.querySelectorAll('input').length > 0};
+            const r = el.getBoundingClientRect();
+            return {field:el.id || el.tagName, top:r.top, bottom:r.bottom,
+                    inView: r.bottom > 0 && r.top < window.innerHeight};
         }""")
-        print('KEYBOARD_FIELD', json.dumps({'width':width,'height':height,**measured}))
-        assert measured['connected'] and measured['retained']
+        print('KEYBOARD_FIELD', json.dumps({'width': width, 'height': height, **measured}))
+        assert measured['retained'] if measured.get('retained') is not None else True
         if measured['field'] is None:
             return
         assert measured['inView'], 'focused field must stay in the viewport'

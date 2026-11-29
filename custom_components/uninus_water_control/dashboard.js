@@ -38,6 +38,8 @@ const REFILL_LABEL = {
 };
 const refillText = ([low, high]) => `補水門檻　${low}／${high} m`;
 const alarmText = ([low, seconds]) => `低液位告警　≤ ${low} m · ${seconds} 秒`;
+const chipRefillText = ([low, high]) => `${low} – ${high} m`;
+const chipAlarmText = ([low, seconds]) => `≤ ${low} m · ${seconds} 秒`;
 const scaleText = (max) => `水位量程：0–${max} m`;
 const NO_SCALE = "未設定水位量程";
 const UNAVAILABLE = "液位讀值不可用";
@@ -75,13 +77,12 @@ const STYLE = `
   button:not(:disabled):hover { border-color:var(--accent); }
   button:disabled { cursor:not-allowed; color:#8fa0b0; background:#F0F4F8; border:1px solid #E2E8EF; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
-  .flex,.policy,.readout { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
-  .pagehead { margin-bottom:6px; letter-spacing:-.005em; }
-  .pagehead h1 { font-size:25px; }
+  .flex,.readout { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
+  .pagehead { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:12px; letter-spacing:-.005em; }
+  .pagehead .brand { margin:0 0 5px; font-size:10px; font-weight:800; letter-spacing:.18em; color:var(--cyan-deep); text-transform:uppercase; }
+  .pagehead h1 { font-size:23px; line-height:1.2; font-weight:800; letter-spacing:-.01em; }
+  .pagehead .sub { font-size:12px; color:var(--muted); margin-top:4px; }
   .dim { color:var(--muted); font-size:12px; letter-spacing:0; }
-  .policy { display:flex; align-items:center; gap:8px; padding:2px 2px 12px; }
-  .policy b { color:var(--muted-line); font-weight:600; overflow-wrap:anywhere; }
-  .policy span { color:var(--line); }
   .pill { font-size:11px; line-height:1.3; font-weight:700; padding:3px 10px; border-radius:999px;
     background:var(--neutral-bg); color:var(--neutral); overflow-wrap:anywhere; white-space:nowrap; }
   .pill.good { background:var(--good-bg); color:var(--good); }
@@ -127,16 +128,40 @@ const STYLE = `
   .dropicon svg { width:17px; height:21px; }
   .dropicon svg path { stroke:#202735; stroke-width:1.4; stroke-linejoin:round; fill:#08B4EE; }
   .tank .flex { align-items:center; }
-  .thresholds { display:grid; gap:6px; padding:9px 11px; border-radius:9px; margin-bottom:9px;
-    background:var(--panel); font-size:11.5px; line-height:1.35; color:var(--muted-line); }
-  .thresholds .line { display:flex; justify-content:space-between; gap:10px; }
-  .thresholds .key { color:#6b7a8d; letter-spacing:.02em; font-size:1em; font-weight:650; flex:none; }
-  .thresholds .value { font-variant-numeric:tabular-nums; color:#3c4a5c; font-weight:700; overflow-wrap:anywhere; text-align:right; }
-  .thresholds .line[hidden] { display:none; }
   .global-pill { font-size:.82rem; font-weight:750; padding:5px 12px; border-radius:999px; white-space:nowrap;
     background:var(--good-bg); color:var(--good); margin-left:auto; }
   .global-pill[data-state="alarm"] { background:var(--high-bg); color:var(--high); }
   .global-pill[data-state="running"] { background:var(--cyan-bg); color:#0097d8; }
+  .zone-thresholds { margin:0 2px 10px; border:1px solid var(--line); border-radius:12px; background:#FAFCFE; overflow:hidden; }
+  .zone-thresholds > summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; list-style:none; cursor:pointer; padding:9px 12px; user-select:none; }
+  .zone-thresholds > summary::-webkit-details-marker { display:none; }
+  .zone-thresholds > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:12px; }
+  .zone-thresholds > summary .summary-label { font-size:10.5px; font-weight:750; letter-spacing:.06em; color:#8a94a6; text-transform:uppercase; }
+  .chip { font-size:11.5px; font-weight:650; color:#3c4a5c; background:var(--panel); border:1px solid var(--panel-border); border-radius:999px; padding:3px 11px; white-space:nowrap; }
+  .chip .chip-k { color:#6b7a8d; font-weight:650; margin-right:5px; }
+  .zone-thresholds > summary .caret { margin-left:auto; transition:transform .18s ease; color:var(--muted); flex:none; }
+  .zone-thresholds[open] > summary .caret { transform:rotate(180deg); }
+  .zone-thresholds-panel { padding:4px 12px 13px; border-top:1px solid var(--panel-border); }
+  .zone-thresholds-sliders { display:grid; gap:2px; }
+  .zone-thresholds-row { display:grid; grid-template-columns:86px minmax(0,1fr) 74px; align-items:center; gap:10px; margin:8px 0; }
+  .zone-thresholds-row label { font-size:12px; color:var(--muted-line); font-weight:650; white-space:nowrap; }
+  .zone-thresholds-row input[type=range] { padding:0; min-height:30px; accent-color:var(--accent); width:100%; border:0; background:transparent; cursor:pointer; }
+  .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+  .zone-thresholds-help { font-size:11px; color:var(--muted); margin:6px 2px 0; line-height:1.5; }
+  .zone-thresholds-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:11px; flex-wrap:wrap; }
+  .zone-thresholds-notice { font-size:11px; color:var(--muted); margin-right:auto; line-height:1.4; }
+  .zone-thresholds-actions button { min-height:32px; font-size:12px; font-weight:700; padding:5px 13px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--ink); }
+  .zone-thresholds-actions button.save { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .zone-thresholds-actions button:disabled { opacity:.5; cursor:not-allowed; }
+  .zone-thresholds-scales { margin-top:12px; padding-top:10px; border-top:1px dashed var(--panel-border); }
+  .zone-thresholds-scales h3 { font-size:11.5px; font-weight:700; color:var(--muted-line); letter-spacing:.05em; text-transform:uppercase; margin:0 0 6px 2px; }
+  .zone-thresholds-scale-row { display:grid; grid-template-columns:minmax(0,1fr) 86px 12px; align-items:center; gap:9px; margin:5px 0; }
+  .zone-thresholds-scale-row span { min-width:0; overflow-wrap:anywhere; font-size:12.5px; font-weight:650; color:var(--ink); }
+  .zone-thresholds-scale-row input { width:100%; font:inherit; font-size:13px; padding:5px 8px; text-align:right; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
+  .zone-thresholds-scale-row input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; border-color:var(--accent); }
+  .zone-thresholds-scale-row em { font-size:12px; color:var(--muted); font-style:normal; text-align:left; }
+  .zone-thresholds.hidden { display:none !important; }
+
   .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
   .info span { overflow-wrap:anywhere; }
   .commands { display:grid; }
@@ -178,13 +203,12 @@ const STYLE = `
   .shell[data-mode="dense"] .readout { margin:3px 0 6px; gap:8px; }
   .shell[data-mode="dense"] .relation { font-size:.72rem; margin-top:3px; }
   .shell[data-mode="dense"] .info { display:none; }
-  .shell[data-mode="dense"] .thresholds { display:none; }
+  .shell[data-mode="dense"] .zone-thresholds { margin-bottom:6px; }
   .shell[data-mode="dense"] .action-slot { gap:5px; }
   .shell[data-mode="dense"] .commands button { min-height:32px; font-size:.72rem; }
   .shell[data-mode="dense"] .dropicon { display:none; }
   .shell[data-mode="dense"] .pill { font-size:.68rem; padding:2px 9px; }
   .shell[data-mode="dense"] .global-pill { font-size:.68rem; padding:2px 9px; }
-  .shell[data-mode="dense"] .policy { padding-bottom:8px; }
   .shell[data-mode="dense"] .zone-head { margin:1px 2px 7px; }
   .shell[data-mode="dense"] .zone-head h2 { font-size:14px; }
   .shell[data-mode="dense"] .zone-head .dim { font-size:11px; }
@@ -195,8 +219,7 @@ const STYLE = `
     button { font-size:13px; }
     .vessel { width:32px; height:66px; }
     .reading { font-size:22px; }
-    .thresholds { font-size:10.5px; padding:7px 9px; }
-    .policy { gap:6px 12px; padding-inline:2px; }
+    .zone-thresholds-panel { padding:3px 10px 11px; }
     .tank .pill { font-size:10px; }
     .tank h3 { font-size:13px; }
     .tank .flex { justify-content:flex-start; }
@@ -227,10 +250,6 @@ function displayFrom(entity, state) {
   };
 }
 
-function uniformPair(displays, kind) {
-  const first = displays[0]?.[kind];
-  return first && displays.every((display) => display[kind]?.[0] === first[0] && display[kind][1] === first[1]) ? first : undefined;
-}
 
 // Home Assistant DistanceConverter units, expressed as exact decimal factors.
 const METRE_FACTORS = new Map([
@@ -512,39 +531,6 @@ const nativeButton = (labelText, variant = "") => {
   text(el, labelText);
   return el;
 };
-const nativeTabs = (items, activeKey, onChange) => {
-  if (customElements.get("ha-tab-group")) {
-    const group = element("ha-tab-group", "tabbar-native");
-    group.addEventListener("wa-tab-show", (event) => onChange(event.detail?.name ?? event.detail));
-    for (const item of items) {
-      const tab = element("ha-tab-group-tab");
-      tab.slot = "nav";
-      tab.panel = item.key;
-      tab.active = item.key === activeKey;
-      tab.setAttribute("aria-label", item.label);
-      text(tab, item.label);
-      group.append(tab);
-    }
-    return { group, tabs: [...group.children], sync: (key) => {
-      for (const tab of group.children) tab.active = tab.panel === key;
-    } };
-  }
-  const group = element("div", "tabbar");
-  group.setAttribute("role", "tablist");
-  for (const item of items) {
-    const tab = element("button");
-    tab.type = "button";
-    tab.setAttribute("role", "tab");
-    tab.dataset.tab = item.key;
-    tab.setAttribute("aria-selected", String(item.key === activeKey));
-    text(tab, item.label);
-    tab.addEventListener("click", () => onChange(item.key));
-    group.append(tab);
-  }
-  return { group, tabs: [...group.children], sync: (key) => {
-    for (const tab of group.children) tab.setAttribute("aria-selected", String(tab.dataset.tab === key));
-  } };
-};
 const accordionHeader = (labelText, badgeText, badgeClass) => {
   const head = element("button");
   head.type = "button";
@@ -626,12 +612,14 @@ class UninusWaterDashboard extends HTMLElement {
     style.textContent = STYLE;
     this.#shell = element("div", "shell");
     this.#shell.lang = "zh-Hant";
-    const head = element("header", "pagehead flex");
+    const head = element("header", "pagehead");
     const heading = element("div");
+    const brand = element("p", "brand");
+    text(brand, "UNiNUS / WATER CONTROL");
     const title = element("h1");
-    const count = element("p", "dim");
+    const count = element("p", "sub");
     text(title, "補水控制");
-    heading.append(title, count);
+    heading.append(brand, title, count);
     const globalPill = element("span", "global-pill");
     globalPill.dataset.state = "normal";
     globalPill.hidden = true;
@@ -640,14 +628,8 @@ class UninusWaterDashboard extends HTMLElement {
     this.#layout = element("div", "zones");
     this.#notice = element("div", "notice");
     this.#notice.setAttribute("role", "status");
-    const summary = element("div", "policy");
-    const refill = element("b");
-    const separator = element("span", "dim");
-    text(separator, "·");
-    const alarm = element("b");
-    summary.append(refill, separator, alarm);
-    this.#shell.append(summary, this.#notice, this.#layout);
-    this.#overview = { count, summary, refill, alarm };
+    this.#shell.append(this.#notice, this.#layout);
+    this.#overview = { count };
     this.#global = globalPill;
     root.append(style, this.#shell);
   }
@@ -929,6 +911,421 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
+  // --- Zone-shared threshold editing (card primary edit surface) ---
+  #zoneTokenMatches(epoch) {
+    return epoch === this.#sessionEpoch;
+  }
+
+  #zoneAuthorized() {
+    const hass = this.#hass;
+    return authorizedEditor([hass?.user?.id, hass?.user?.is_admin, hass?.user?.is_active])
+      && readyTransport([hass?.connection, hass?.connection?.connected, hass?.connected, hass?.callWS]);
+  }
+
+  #discoverZoneEntry(callWS, epoch) {
+    return callWS({ type: "config_entries/get", domain: DOMAIN }).then((rows) => {
+      if (epoch !== this.#sessionEpoch) throw settingsError("scope_changed");
+      if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
+        throw settingsError("entry_not_loaded");
+      }
+      if (rows.length > 1) throw settingsError("ambiguous_entry");
+      if (!rows.length || rows[0].state !== "loaded") throw settingsError("entry_not_loaded");
+      return rows[0].entry_id;
+    });
+  }
+
+  #readZoneSettings(callWS, epoch, entry) {
+    return callWS({ type: `${DOMAIN}/config_get`, version: 1, entry_id: entry }).then((value) => {
+      if (epoch !== this.#sessionEpoch) throw settingsError("scope_changed");
+      return readSettingsDto(value, entry);
+    });
+  }
+
+  #ensureDraft(state) {
+    if (!state.draft) state.draft = { refill: undefined, alarm: undefined, scales: {} };
+    return state.draft;
+  }
+
+  #readScaleInput(input) {
+    if (input.value === "") return null;
+    const v = Number(input.value);
+    return Number.isFinite(v) && v > 0 ? v : NaN;
+  }
+
+  #updateRefillDraft(state, kind) {
+    const draft = this.#ensureDraft(state);
+    if (draft.refill === undefined) {
+      const live = state.live?.refill ?? state.saved?.refill;
+      draft.refill = live ? [live[0], live[1]] : [parseFloat(state.sliders[0].input.value), parseFloat(state.sliders[1].input.value)];
+    }
+    if (kind === "min") draft.refill[0] = parseFloat(state.sliders[0].input.value);
+    else draft.refill[1] = parseFloat(state.sliders[1].input.value);
+  }
+
+  #updateAlarmDraft(state, kind) {
+    const draft = this.#ensureDraft(state);
+    if (draft.alarm === undefined) {
+      const live = state.live?.alarm ?? state.saved?.alarm;
+      draft.alarm = live ? [live[0], live[1]] : [0, 1];
+    }
+    if (kind === "min") draft.alarm[0] = parseFloat(state.sliders[2].input.value);
+    else draft.alarm[1] = Math.max(1, Math.round(parseFloat(state.sliders[3].input.value)));
+  }
+
+  #zoneDraftIsDirty(state) {
+    const saved = state.saved, draft = state.draft;
+    if (!saved || !draft) return false;
+    if (draft.refill !== undefined && !sameJson(draft.refill, saved.refill)) return true;
+    if (draft.alarm !== undefined && !sameJson(draft.alarm, saved.alarm)) return true;
+    for (const [id, value] of Object.entries(draft.scales)) {
+      if (saved.scales[id] !== value) return true;
+    }
+    return false;
+  }
+
+  #zoneDraftIsValid(state, draft) {
+    if (draft.refill !== undefined && !validPair("refill", draft.refill)) return false;
+    if (draft.alarm !== undefined && !validPair("alarm", draft.alarm)) return false;
+    for (const value of Object.values(draft.scales)) {
+      if (Number.isNaN(value)) return false;
+      if (value !== null && !writableNumber(value)) return false;
+    }
+    return true;
+  }
+
+  #syncZoneThresholds(state) {
+    const saved = state.saved, draft = state.draft;
+    const refillShow = draft?.refill ?? state.live?.refill ?? saved?.refill;
+    const alarmShow = draft?.alarm ?? state.live?.alarm ?? saved?.alarm;
+    text(state.chipRefillValue, refillShow ? chipRefillText(refillShow) : "未設定");
+    text(state.chipAlarmValue, alarmShow ? chipAlarmText(alarmShow) : "未設定");
+    text(state.summaryLabel, this.#zoneDraftIsDirty(state) ? "共用門檻（草稿）" : "共用門檻");
+    if (refillShow) {
+      state.sliders[0].output.textContent = `${refillShow[0].toFixed(2)} m`;
+      state.sliders[1].output.textContent = `${refillShow[1].toFixed(2)} m`;
+    } else {
+      state.sliders[0].output.textContent = "— m";
+      state.sliders[1].output.textContent = "— m";
+    }
+    if (alarmShow) {
+      state.sliders[2].output.textContent = `${alarmShow[0].toFixed(2)} m`;
+      state.sliders[3].output.textContent = `${Math.round(alarmShow[1])} s`;
+    } else {
+      state.sliders[2].output.textContent = "— m";
+      state.sliders[3].output.textContent = "— s";
+    }
+  }
+
+  #applyZoneValues(state, force) {
+    if (state.draft && !force) return;
+    const saved = state.saved;
+    if (!saved) return;
+    state.sliders[0].input.value = String(saved.refill ? saved.refill[0] : 0);
+    state.sliders[1].input.value = String(saved.refill ? saved.refill[1] : 0);
+    state.sliders[2].input.value = String(saved.alarm ? saved.alarm[0] : 0);
+    state.sliders[3].input.value = String(saved.alarm ? saved.alarm[1] : 1);
+    for (const row of state.scales) {
+      const value = saved.scales[row.tankId];
+      row.input.value = value === null || value === undefined ? "" : String(value);
+    }
+    this.#syncZoneThresholds(state);
+  }
+
+  #zoneEditing(state, draft) {
+    return !state.saving && this.#zoneAuthorized() && this.#operationView() && !!state.saved;
+  }
+
+  #zoneSaveEnabled(state) {
+    if (!state.saved || !state.draft || state.saving) return false;
+    if (!this.#zoneAuthorized() || !this.#operationView()) return false;
+    return this.#zoneDraftIsDirty(state) && this.#zoneDraftIsValid(state, state.draft);
+  }
+
+  #renderZoneThresholdsControls(state) {
+    const editing = this.#zoneEditing(state, state.draft);
+    for (const s of state.sliders) s.input.disabled = !editing;
+    for (const row of state.scales) row.input.disabled = !editing;
+    const enabled = this.#zoneSaveEnabled(state);
+    state.save.disabled = !enabled;
+    state.cancel.disabled = !enabled;
+    const draft = state.draft;
+    if (editing && draft && !this.#zoneDraftIsValid(state, draft)) {
+      state.notice.textContent = "請輸入有效的下限/上限與正整數延遲。";
+    } else if (!draft && !state.saving && state.notice.textContent === "請輸入有效的下限/上限與正整數延遲。") {
+      state.notice.textContent = state.loadError ?? "";
+    } else if (!editing && !state.saved && !state.saving && !state.loadError) {
+      state.notice.textContent = "無法讀取共用設定。";
+    }
+    this.#syncZoneThresholds(state);
+  }
+
+  async #loadZoneThresholds(state) {
+    if (state.loading || state.saved) return;
+    if (!this.#zoneAuthorized() || !this.#operationView()) {
+      text(state.notice, "只有管理員可以調整門檻。");
+      this.#renderZoneThresholdsControls(state);
+      return;
+    }
+    state.loading = true;
+    text(state.notice, "正在讀取…");
+    this.#renderZoneThresholdsControls(state);
+    const epoch = this.#sessionEpoch;
+    try {
+      const hass = this.#hass;
+      const callWS = hass.callWS.bind(hass);
+      const entry = await this.#discoverZoneEntry(callWS, epoch);
+      if (!this.#zoneTokenMatches(epoch)) return;
+      const dto = await this.#readZoneSettings(callWS, epoch, entry);
+      if (!this.#zoneTokenMatches(epoch)) return;
+      const savedZone = dto.zones.find((z) => z.id === state.zoneId);
+      if (!savedZone) throw settingsError("entry_not_loaded");
+      state.loadError = undefined;
+      state.saved = {
+        revision: dto.revision,
+        source_snapshot: dto.source_snapshot,
+        entry_id: dto.entry_id,
+        refill: savedZone.refill,
+        alarm: savedZone.alarm,
+        scales: Object.fromEntries(savedZone.tanks.map((t) => [t.id, t.scale_max_m])),
+      };
+      text(state.notice, "");
+      this.#applyZoneValues(state, true);
+    } catch (error) {
+      const code = error?.code;
+      state.loadError = code && SETTINGS_MESSAGES[code] ? SETTINGS_MESSAGES[code] : "無法讀取共用設定；請重新讀取。";
+      text(state.notice, state.loadError);
+      state.saved = null;
+      this.#applyZoneValues(state, true);
+    } finally {
+      state.loading = false;
+      this.#renderZoneThresholdsControls(state);
+    }
+  }
+
+  async #saveZoneThresholds(state) {
+    if (state.saving || !state.draft || !this.#zoneAuthorized() || !this.#operationView()) return;
+    const draft = state.draft;
+    const saved = state.saved;
+    if (!saved) return;
+    if (!this.#zoneDraftIsValid(state, draft) || !this.#zoneDraftIsDirty(state)) {
+      this.#renderZoneThresholdsControls(state);
+      return;
+    }
+    state.saving = true;
+    text(state.notice, "正在套用並讀回共用門檻…");
+    this.#renderZoneThresholdsControls(state);
+    const epoch = this.#sessionEpoch;
+    try {
+      const hass = this.#hass;
+      const callWS = hass.callWS.bind(hass);
+      const entry = await this.#discoverZoneEntry(callWS, epoch);
+      if (!this.#zoneTokenMatches(epoch)) return;
+      const changes = {};
+      const zoneChanges = {};
+      if (draft.refill !== undefined) zoneChanges.refill = draft.refill;
+      if (draft.alarm !== undefined) zoneChanges.alarm = draft.alarm;
+      if (Object.keys(zoneChanges).length) changes.zones = [{ id: state.zoneId, ...zoneChanges }];
+      const tankRows = [];
+      for (const [tankId, value] of Object.entries(draft.scales)) {
+        tankRows.push({ id: tankId, scale_max_m: value });
+      }
+      if (tankRows.length) changes.tanks = tankRows;
+      if (!changes.zones && !changes.tanks) {
+        text(state.notice, "沒有變更。");
+        this.#renderZoneThresholdsControls(state);
+        return;
+      }
+      const result = await callWS({ type: `${DOMAIN}/config_save`, version: 1, entry_id: entry,
+        if_revision: saved.revision, if_source_snapshot: saved.source_snapshot, changes });
+      if (!this.#zoneTokenMatches(epoch)) return;
+      const savedDto = readSettingsDto(result, entry);
+      const savedZone = savedDto.zones.find((z) => z.id === state.zoneId);
+      const readback = await this.#readZoneSettings(callWS, epoch, entry);
+      if (!this.#zoneTokenMatches(epoch)) return;
+      const readZone = readback.zones.find((z) => z.id === state.zoneId);
+      if (!savedZone || !readZone || savedDto.revision === saved.revision ||
+          !sameJson(savedZone.refill, readZone.refill) || !sameJson(savedZone.alarm, readZone.alarm) ||
+          !sameJson(savedZone.tanks, readZone.tanks)) {
+        throw settingsError("readback_required");
+      }
+      state.saved = {
+        revision: savedDto.revision,
+        source_snapshot: savedDto.source_snapshot,
+        entry_id: savedDto.entry_id,
+        refill: savedZone.refill,
+        alarm: savedZone.alarm,
+        scales: Object.fromEntries(savedZone.tanks.map((t) => [t.id, t.scale_max_m])),
+      };
+      state.draft = null;
+      text(state.notice, "已儲存並重新讀回確認。");
+      this.#applyZoneValues(state, true);
+    } catch (error) {
+      const code = error?.code;
+      text(state.notice, code && SETTINGS_MESSAGES[code] ? SETTINGS_MESSAGES[code] : "無法確認是否已套用；請重新讀取並核對。");
+      this.#renderZoneThresholdsControls(state);
+    } finally {
+      state.saving = false;
+      this.#renderZoneThresholdsControls(state);
+    }
+  }
+
+  #zoneCancelDraft(state) {
+    state.draft = null;
+    text(state.notice, "")
+    this.#applyZoneValues(state, true);
+    this.#renderZoneThresholdsControls(state);
+  }
+
+  #createZoneThresholds(zone, section, grid) {
+    const details = element("details", "zone-thresholds");
+    const summary = element("summary");
+    summary.setAttribute("aria-label", "共用門檻，展開或收折");
+    const summaryLabel = element("span", "summary-label");
+    text(summaryLabel, "共用門檻");
+    const chipRefill = element("span", "chip");
+    const chipRefillKey = element("span", "chip-k");
+    text(chipRefillKey, "補水");
+    const chipRefillValue = element("span");
+    chipRefill.append(chipRefillKey, chipRefillValue);
+    const chipAlarm = element("span", "chip");
+    const chipAlarmKey = element("span", "chip-k");
+    text(chipAlarmKey, "低告警");
+    const chipAlarmValue = element("span");
+    chipAlarm.append(chipAlarmKey, chipAlarmValue);
+    const caret = element("span", "caret");
+    caret.setAttribute("aria-hidden", "true");
+    text(caret, "▾");
+    summary.append(summaryLabel, chipRefill, chipAlarm, caret);
+    const panel = element("div", "zone-thresholds-panel");
+    const sliders = element("div", "zone-thresholds-sliders");
+    const makeSlider = (key, label, min, max, step) => {
+      const input = element("input");
+      input.type = "range";
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.id = `zt-${zone.id}-${key}`;
+      input.setAttribute("aria-label", `${zone.name} · ${label}`);
+      const row = element("div", "zone-thresholds-row");
+      const labelEl = element("label");
+      labelEl.htmlFor = input.id;
+      text(labelEl, label);
+      const output = element("output");
+      output.htmlFor = input.id;
+      row.append(labelEl, input, output);
+      sliders.append(row);
+      return { input, output };
+    };
+    const refillMin = makeSlider("refill-min", "補水下限", 0, 5, 0.05);
+    const refillMax = makeSlider("refill-max", "補水上限", 0, 5, 0.05);
+    const alarmMin = makeSlider("alarm-min", "低告警門檻", 0, 1.5, 0.05);
+    const alarmDelay = makeSlider("alarm-delay", "延遲", 1, 60, 1);
+    const scalesSec = element("div", "zone-thresholds-scales");
+    const scalesTitle = element("h3");
+    text(scalesTitle, "顯示量程（每桶）");
+    scalesSec.append(scalesTitle);
+    const scales = [];
+    const onDraftChanged = (event) => {
+      const target = event?.target;
+      if (!target) return;
+      const sliders = state.sliders;
+      if (target === sliders[0].input) this.#updateRefillDraft(state, "min");
+      else if (target === sliders[1].input) this.#updateRefillDraft(state, "max");
+      else if (target === sliders[2].input) this.#updateAlarmDraft(state, "min");
+      else if (target === sliders[3].input) this.#updateAlarmDraft(state, "delay");
+      else if (target.dataset?.tankId) {
+        const draft = this.#ensureDraft(state);
+        draft.scales[target.dataset.tankId] = this.#readScaleInput(target);
+      }
+      this.#renderZoneThresholdsControls(state);
+    };
+    const mkScaleRow = (tank) => {
+      const row = element("div", "zone-thresholds-scale-row");
+      const name = element("span");
+      text(name, tank.name);
+      const input = element("input");
+      input.type = "number";
+      input.step = "any";
+      input.min = "0";
+      input.autocomplete = "off";
+      input.placeholder = "未設定";
+      input.setAttribute("aria-label", `${tank.name} 水位顯示量程上限（m）`);
+      input.dataset.tankId = tank.id;
+      const unit = element("em");
+      text(unit, "m");
+      row.append(name, input, unit);
+      input.addEventListener("input", onDraftChanged);
+      scalesSec.append(row);
+      return { tankId: tank.id, tankName: tank.name, input };
+    };
+    for (const tank of zone.tanks) scales.push(mkScaleRow(tank));
+    const help = element("p", "zone-thresholds-help");
+    text(help, "每區共用；儲存後重新讀回。有效告警規則改變才重設連續計時，不會立即開關補水或告警。");
+    const actions = element("div", "zone-thresholds-actions");
+    const notice = element("span", "zone-thresholds-notice");
+    notice.setAttribute("role", "status");
+    const cancel = element("button");
+    cancel.type = "button";
+    text(cancel, "取消修改");
+    const save = element("button", "save");
+    save.type = "button";
+    text(save, "儲存共用門檻");
+    actions.append(notice, cancel, save);
+    panel.append(sliders, scalesSec, help, actions);
+    details.append(summary, panel);
+    section.insertBefore(details, grid);
+
+    const state = {
+      zoneId: zone.id,
+      details, summaryLabel,
+      chipRefillValue, chipAlarmValue,
+      sliders: [refillMin, refillMax, alarmMin, alarmDelay],
+      scales,
+      scaleSec: scalesSec,
+      notice, cancel, save,
+      loading: false,
+      saving: false,
+      saved: null,
+      draft: null,
+    };
+
+    for (const s of state.sliders) s.input.addEventListener("input", onDraftChanged);
+    for (const row of state.scales) row.input.addEventListener("input", onDraftChanged);
+    cancel.addEventListener("click", () => this.#zoneCancelDraft(state));
+    save.addEventListener("click", () => void this.#saveZoneThresholds(state));
+    details.addEventListener("toggle", () => {
+      if (details.open && !state.saved) void this.#loadZoneThresholds(state);
+      this.#renderZoneThresholdsControls(state);
+    });
+
+    // Keep the per-tank scale rows in sync with the tanks present (add/remove/rename).
+    const resyncScales = (liveZone) => {
+      const live = new Map((liveZone ?? zone).tanks.map((tank) => [tank.id, tank.name]));
+      for (const row of [...state.scales]) {
+        if (!live.has(row.tankId) || !row.input.isConnected) {
+          row.input.closest(".zone-thresholds-scale-row")?.remove();
+          state.scales = state.scales.filter((r) => r !== row);
+        }
+      }
+      for (const [tankId, name] of live) {
+        const existing = state.scales.find((row) => row.tankId === tankId);
+        if (existing) {
+          // refresh the display name and keep the input value
+          const nameEl = existing.input.closest(".zone-thresholds-scale-row")?.querySelector("span");
+          if (nameEl) nameEl.textContent = name;
+          continue;
+        }
+        const row = mkScaleRow({ id: tankId, name });
+        state.scales.push(row);
+      }
+      const order = new Map((liveZone ?? zone).tanks.map((tank, index) => [tank.id, index]));
+      state.scales.sort((a, b) => (order.get(a.tankId) ?? 0) - (order.get(b.tankId) ?? 0));
+    };
+    // NOTE: resyncScales runs per render even without tank changes; it is cheap
+    // and keeps the panel structurally correct across inventory edits.
+    return { state, resyncScales };
+  }
+
   #newPanel(tankId, role, slot) {
     const host = element("div", "action-slot");
     host.dataset.manualRole = role;
@@ -1054,21 +1451,6 @@ class UninusWaterDashboard extends HTMLElement {
     readout.append(reading);
     measurement.append(vessel, readout);
     const rangeMessage = element("p", "dim range-warning");
-    const thresholds = element("div", "thresholds");
-    const thresholdRefill = element("div", "line");
-    const thresholdAlarm = element("div", "line");
-    function lineOf(node, keyText) {
-      const key = element("span", "key");
-      text(key, keyText);
-      const value = element("span", "value");
-      node.append(key, value);
-      thresholds.append(node);
-      return value;
-    }
-    const thresholdsValues = {
-      refill: lineOf(thresholdRefill, "補水門檻"),
-      alarm: lineOf(thresholdAlarm, "低告警"),
-    };
     const info = element("div", "info");
     const commands = element("div", "commands");
     const diagnostics = element("div", "diagnostics");
@@ -1087,11 +1469,11 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, thresholds, info, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, info, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, zoneLabel, pill, dropicon, readout, vessel, water, value, unit, relation,
-      range, rangeMessage, thresholdsValues, previewRows };
+      range, rangeMessage, previewRows };
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
@@ -1143,6 +1525,9 @@ class UninusWaterDashboard extends HTMLElement {
         head.append(group, pill);
         section.append(head, grid);
         current = { section, heading, count, pill, grid, tiles: new Map() };
+        const zt = this.#createZoneThresholds(zone, section, grid);
+        current.thresholds = zt.state;
+        current.thresholds.resyncScales = zt.resyncScales;
       }
       text(current.heading, zone.name);
       text(current.count, `${zone.tanks.length} 桶`);
@@ -1171,8 +1556,6 @@ class UninusWaterDashboard extends HTMLElement {
         slot.relation.dataset.tone = /告警|↓ 達|↓ 低/.test(relationText_) ? "alarm"
           : /門檻/.test(relationText_) ? "limit"
           : /不可用|無法取得|未設定/.test(relationText_) ? "unknown" : "normal";
-        text(slot.thresholdsValues.refill, display.refill ? `${display.refill[0]}／${display.refill[1]} m` : "補水門檻未設定");
-        text(slot.thresholdsValues.alarm, display.alarm ? `≤ ${display.alarm[0]} m · ${display.alarm[1]} 秒` : "低液位告警未設定");
         const alarmOn = low === "on";
         slot.host.toggleAttribute("data-low-level-active", alarmOn);
         if (alarmOn) this.#globalAlarmCount += 1;
@@ -1226,7 +1609,7 @@ class UninusWaterDashboard extends HTMLElement {
       const { tankId, role } = interlock.flight;
       if (!nextPanels.get(tankId)?.has(role)) interlock.sawActivity = false;
     }
-    const { count, summary, refill, alarm } = this.#overview;
+    const { count } = this.#overview;
     text(count, `${zones.length} 區 · ${displays.size} 桶 · 水位單位 m`);
     const global = this.#global;
     if (global) {
@@ -1244,12 +1627,16 @@ class UninusWaterDashboard extends HTMLElement {
       }
       global.hidden = !zones.length;
     }
-    const all = [...displays.values()];
-    const waterPolicy = uniformPair(all, "refill");
-    const alarmPolicy = uniformPair(all, "alarm");
-    text(refill, waterPolicy ? refillText(waterPolicy) : all.some((d) => d.refill) ? "各桶補水門檻不同" : "補水門檻未設定");
-    text(alarm, alarmPolicy ? alarmText(alarmPolicy) : all.some((d) => d.alarm) ? "各桶低液位告警設定不同" : "低液位告警未設定");
-    summary.hidden = !zones.length;
+    for (const [, current] of nextZones) {
+      if (!current.thresholds) continue;
+      const zone = zones.find((z) => z.id === current.thresholds.zoneId);
+      if (zone) {
+        const first = displays.get(zone.tanks[0]?.id);
+        current.thresholds.live = first ? { refill: first.refill, alarm: first.alarm } : undefined;
+      }
+      current.thresholds.resyncScales?.(zone);
+      this.#renderZoneThresholdsControls(current.thresholds);
+    }
     const pending = this.#confirmation?.panel;
     if (pending && nextPanels.get(pending.tankId)?.get(pending.role) !== pending) this.#closeConfirmation();
   }
@@ -1269,7 +1656,6 @@ const matchesId = (value, pattern) => typeof value === "string" && pattern.test(
 const validScale = (value) => value === null || (Number.isFinite(value) && value > 0);
 const settingsPairText = (kind, pair) => !pair ? "未設定" : kind === "refill" ?
   `${pair[0]}／${pair[1]} m` : `≤ ${pair[0]} m · ${pair[1]} 秒`;
-const APPLIED = "已儲存並重新讀回確認。";
 
 const MAX_ALARM_DELAY = 2147483647;
 
@@ -1329,12 +1715,6 @@ const EDITOR_CSS = `
   .dim,.help,.note,.impact,.affected,.status-line,.info { color:var(--secondary-text-color,#5b7286); font-size:12px; line-height:1.5; }
   .help { margin-top:2px; }
   .note { margin:10px 2px 10px; }
-  .tabbar { display:flex; gap:2px; border-bottom:1px solid var(--divider-color,#dce5ec); margin-bottom:12px; position:sticky; top:0; z-index:2; background:var(--card-background-color,#fff); padding-top:2px; overflow-x:auto; }
-  .tabbar [role=tab] { appearance:none; background:transparent; border:none; cursor:pointer; font:inherit; font-size:14px; font-weight:600; color:var(--secondary-text-color,#5b7286); padding:10px 14px; border-bottom:3px solid transparent; margin-bottom:-1px; white-space:nowrap; }
-  .tabbar [role=tab][aria-selected=true] { color:var(--primary-color,#075f92); font-weight:700; border-bottom-color:var(--primary-color,#03a9f4); }
-  .panel-head { margin:0 0 10px; }
-  .tab-pane { display:none; }
-  .tab-pane.active { display:block; }
   section.card, .ha-card-host { min-width:0; border-radius:14px; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#dce5ec); padding:8px 12px 12px; margin-bottom:12px; }
   section.card h3 { margin:6px 0 2px; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid #edf2f6; }
@@ -1374,23 +1754,6 @@ const EDITOR_CSS = `
   .zone-check { display:flex; align-items:center; gap:9px; padding:8px 0 4px; font-size:12.5px; font-weight:600; }
   input, select { font:inherit; color:inherit; min-width:0; width:100%; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--primary-background-color,#fff); padding:8px 9px; }
   input:focus-visible, select:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:1px; border-color:var(--primary-color,#03a9f4); }
-  fieldset.pair-frame { border:1px solid var(--divider-color,#dce5ec); border-radius:10px; padding:9px 10px 10px; margin:9px 0 0; min-width:0; }
-  fieldset.pair-frame legend { font-size:11px; color:var(--secondary-text-color,#5b7286); text-transform:uppercase; letter-spacing:.05em; padding:0 4px; }
-  .pair-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
-  .pair-grid label { display:grid; gap:3px; font-size:11.5px; color:var(--secondary-text-color,#5b7286); }
-  .pair-grid input { text-align:right; }
-  .draft-hint { font-size:11.5px; color:var(--secondary-text-color,#5b7286); margin-top:7px; line-height:1.4; }
-  .tanks-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:12px 0 3px; padding-top:12px; border-top:1px solid #edf2f6; }
-  .tanks-head h4 { text-transform:none; letter-spacing:0; font-size:11.5px; }
-  .tank-row { display:flex; align-items:center; gap:10px; padding:7px 0; }
-  .tank-row + .tank-row { border-top:1px solid #eef3f7; }
-  .tank-row > span:first-child { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; font-size:13px; }
-  .tank-row input { width:86px; flex:none; text-align:right; }
-  .tank-row .unit { flex:none; font-size:12px; color:var(--secondary-text-color,#5b7286); }
-  .apply-strip { position:sticky; bottom:0; z-index:3; display:grid; gap:8px; padding:11px 12px; border-top:1px solid var(--divider-color,#dce5ec); background:var(--card-background-color,#fff); }
-  .apply-strip .info, .apply-strip .impact { margin:0; }
-  .apply-strip .affected { margin:0; padding-inline-start:1.25em; max-height:4.5em; overflow:auto; }
-  .apply-strip .result { font-size:12px; color:var(--secondary-text-color,#5b7286); }
   .actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   button { cursor:pointer; font:inherit; font-size:13px; font-weight:600; padding:9px 13px; border-radius:10px; background:var(--secondary-background-color,#f1f5f8); color:var(--ink,#143047); border:1px solid var(--divider-color,#cddce7); }
   button:hover:not(:disabled) { border-color:var(--primary-color,#03a9f4); }
@@ -1399,72 +1762,13 @@ const EDITOR_CSS = `
   button.ghost:hover:not(:disabled) { border-color:transparent; background:var(--secondary-background-color,#f1f5f8); color:var(--primary-text-color,#143047); }
   button.primary, a.primary, ha-button.primary { background:var(--primary-color,#075f92); border-color:transparent; color:var(--text-primary-color,#fff); }
   button.primary:hover:not(:disabled), ha-button.primary:hover { background:#083f5e; }
-  .current-values { border-top:1px solid var(--divider-color,#dce5ec); padding:12px; display:grid; gap:7px; background:var(--secondary-background-color,#f1f5f8); }
-  .current-values h2 { font-size:13.5px; }
-  .current-values h3 { margin-top:8px; }
-  .current-values h4 { margin-top:6px; }
-  .current-values p { font-size:12.5px; line-height:1.5; }
-  .current-values .tank-summary { font-size:12.5px; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#dce5ec); border-radius:8px; padding:8px 10px; }
-  .status-line { min-height:0; }
   @container water-editor (max-width:520px) {
     .segmented { width:100%; }
     .segmented button[role=radio] { flex:1; }
-    .pair-grid { grid-template-columns:minmax(0,1fr); }
   }
   [hidden] { display:none !important; }
   .actions { position:static; }
 `;
-
-function settingsNumber(value, options = {}) {
-  const input = element("input");
-  input.type = "number";
-  input.step = options.integer ? "1" : "any";
-  if (options.integer) {
-    input.min = "1";
-    input.max = String(MAX_ALARM_DELAY);
-  }
-  input.value = value ?? "";
-  return input;
-}
-
-function readNumber(input) {
-  return input.validity.badInput ? NaN : input.value === "" ? null : input.valueAsNumber;
-}
-
-function zonePairFields(kind, baseline) {
-  const { label, fields, describe } = POLICY[kind];
-  const frame = element("fieldset", "pair-frame");
-  const legend = element("legend");
-  text(legend, label);
-  frame.append(legend);
-  const saved = element("p", "hint-line");
-  text(saved, `目前套用：${baseline ? describe(baseline) : "未設定"}`);
-  frame.append(saved);
-  const pair = element("div", "pair-grid");
-  const inputs = fields.map((name, index) => {
-    const input = settingsNumber(baseline?.[index], { integer: kind === "alarm" && index === 1 });
-    const wrap = element("label");
-    const caption = element("span");
-    text(caption, name);
-    wrap.append(caption, input);
-    pair.append(wrap);
-    return input;
-  });
-  frame.append(pair);
-  const draft = element("p", "draft-hint");
-  frame.append(draft);
-  return { frame, pair, inputs, draft };
-}
-
-function draftPair(kind, { inputs, legacyText }, baseline) {
-  // An unchanged binary64 value from an existing source is not a new write.
-  if (legacyText?.every((value, index) => value === inputs[index].value && !inputs[index].validity.badInput)) {
-    return { pair: baseline, valid: true };
-  }
-  const values = inputs.map(readNumber);
-  const pair = values.every((value) => value === null) ? null : values;
-  return { pair, valid: writablePair(kind, pair) };
-}
 
 const SETTINGS_MESSAGES = {
   ambiguous_entry: "找到多筆補水整合，無法安全選定設定範圍。",
@@ -1485,16 +1789,6 @@ const SETTINGS_MESSAGES = {
   removal_confirmation_required: "移除範圍未獲確認。本次草稿未套用。",
 };
 
-function editorPrincipal(hass) {
-  return [hass?.user?.id, hass?.user?.is_admin, hass?.user?.is_active];
-}
-
-function editorTransport(hass) {
-  return [hass?.connection, hass?.connection?.connected, hass?.connected, hass?.callWS];
-}
-
-const sameContext = (a, b) => a.every((part, index) => part === b[index]);
-
 function authorizedEditor([id, admin, active]) {
   // Native current_user need not expose is_active; Core rechecks the principal.
   return typeof id === "string" && !!id && admin === true && active !== false;
@@ -1502,435 +1796,6 @@ function authorizedEditor([id, admin, active]) {
 
 function readyTransport([connection, socketReady, connected, callWS]) {
   return !!connection && socketReady !== false && connected === true && typeof callWS === "function";
-}
-
-class UninusWaterParametersPanel extends HTMLElement {
-  #hass;
-  #principal = [];
-  #transport = [];
-  #configured = false;
-  #epoch = 0;
-  #flight;
-  #needsRead = true;
-  #problem;
-  #snapshot;
-  #fields;
-  #content;
-  #status;
-  #impact;
-  #impactList;
-  #reload;
-  #review;
-  #conflict;
-  #currentValues;
-  #apply;
-
-  constructor() {
-    super();
-    const root = this.attachShadow({ mode: "open" });
-    const css = element("style");
-    css.textContent = EDITOR_CSS;
-    const shell = element("div", "settings editor-content");
-    shell.lang = "zh-Hant";
-    const currentValues = element("section", "current-values");
-    currentValues.setAttribute("aria-label", "整合目前設定（唯讀）");
-    currentValues.hidden = true;
-    this.#currentValues = currentValues;
-    this.#content = element("div", "editor-content");
-    const onDraft = () => {
-      if (this.#status.textContent === APPLIED) text(this.#status, "");
-      this.#updateDraft();
-    };
-    this.#content.addEventListener("input", onDraft);
-    this.#content.addEventListener("change", onDraft);
-    // Keep the focused field in view while tabbing through the panel.
-    this.#content.addEventListener("focusin", (event) => {
-      if (event.target instanceof HTMLElement) event.target.scrollIntoView({ block: "nearest" });
-    });
-    // Sticky action strip sits at the bottom of the panel and never covers the fields.
-    const applyStrip = element("div", "apply-strip");
-    const info = element("p", "info");
-    text(info, "門檻於區域層級共用，顯示量程可每桶調整。儲存會影響所有顯示這些區域的卡片，不會操作設備或啟用自動補水。");
-    this.#impact = element("p", "impact");
-    this.#impactList = element("ul", "affected dim");
-    this.#impactList.setAttribute("aria-label", "受影響區域與設定差異");
-    this.#impactList.hidden = true;
-    this.#status = element("p", "status-line");
-    this.#status.setAttribute("role", "status");
-    const actions = element("div", "actions");
-    this.#apply = nativeButton("儲存共用參數", "primary");
-    this.#apply.disabled = true;
-    this.#apply.addEventListener("click", (event) => { if (event.isTrusted) void this.#save(); });
-    this.#reload = nativeButton("重新讀取（捨棄草稿）", "plain");
-    this.#reload.hidden = true;
-    this.#reload.addEventListener("click", (event) => { if (event.isTrusted) void this.#load(true); });
-    this.#review = nativeButton("讀取目前設定（保留草稿）", "plain");
-    this.#review.hidden = true;
-    this.#review.addEventListener("click", (event) => { if (event.isTrusted) void this.#load(false, true); });
-    actions.append(this.#apply, this.#review, this.#reload);
-    applyStrip.append(info, this.#impact, this.#impactList, actions, this.#status);
-    const head = element("div", "panel-head");
-    const title = element("h2");
-    text(title, "補水參數");
-    const help = element("p", "help");
-    text(help, "門檻於區域層級共用；顯示量程可每桶調整。設備與安全設定請使用原生整合設定。");
-    head.append(title, help);
-    shell.append(this.#currentValues, head, this.#content, applyStrip);
-    root.append(css, shell);
-  }
-
-  setConfig(config) {
-    if (config?.type !== `custom:${TAG}`) throw new Error(`Expected custom:${TAG}`);
-    if (this.#configured) return;
-    this.#configured = true;
-    ++this.#epoch;
-    this.#needsRead = true;
-    this.#purge();
-    this.#start();
-  }
-
-  set hass(value) {
-    this.#hass = value;
-    const principal = editorPrincipal(value);
-    const transport = editorTransport(value);
-    const changedPrincipal = !sameContext(principal, this.#principal);
-    if (!changedPrincipal && sameContext(transport, this.#transport)) return;
-    this.#principal = principal;
-    this.#transport = transport;
-    ++this.#epoch;
-    this.#needsRead = true;
-    this.#clearCurrentValues();
-    if (changedPrincipal) this.#purge();
-    else if (this.#flight?.sent && this.#snapshot === this.#flight.baseline) {
-      this.#problem = SETTINGS_MESSAGES.readback_required;
-    }
-    this.#updateDraft();
-    this.#start();
-  }
-
-  connectedCallback() { this.#start(); }
-
-  disconnectedCallback() {
-    ++this.#epoch;
-    this.#needsRead = true;
-    this.#hass = undefined;
-    this.#principal = [];
-    this.#transport = [];
-    this.#purge();
-    text(this.#status, "");
-  }
-
-  #start() {
-    if (!this.isConnected || !this.#configured) return;
-    const authorized = authorizedEditor(this.#principal);
-    this.#reload.hidden = !authorized || !readyTransport(this.#transport);
-    if (this.#reload.hidden) {
-      text(this.#status, !this.#hass?.user ? "正在等待 Home Assistant 連線…" : !authorized ? SETTINGS_MESSAGES.unauthorized :
-        "連線中斷，無法讀取設定。");
-      return;
-    }
-    if (this.#needsRead && !this.#flight) void this.#load();
-  }
-
-  #purge() {
-    this.#problem = undefined;
-    this.#conflict = undefined;
-    this.#snapshot = undefined;
-    this.#fields = undefined;
-    this.#clearCurrentValues();
-    this.#content.replaceChildren();
-    this.#updateDraft();
-  }
-
-  #current(epoch) {
-    return epoch === this.#epoch && this.isConnected && this.#configured &&
-      authorizedEditor(this.#principal) && readyTransport(this.#transport) &&
-      sameContext(editorPrincipal(this.#hass), this.#principal) && sameContext(editorTransport(this.#hass), this.#transport);
-  }
-
-  async #discover(callWS, epoch, requireLoaded = true) {
-    const rows = await callWS({ type: "config_entries/get", domain: DOMAIN });
-    if (!this.#current(epoch)) throw settingsError("scope_changed");
-    if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
-      throw settingsError("entry_not_loaded");
-    }
-    if (rows.length > 1) throw settingsError("ambiguous_entry");
-    if (!rows.length || (requireLoaded && rows[0].state !== "loaded")) throw settingsError("entry_not_loaded");
-    return rows[0].entry_id;
-  }
-
-  async #read(callWS, epoch, entry) {
-    if (!this.#current(epoch)) throw settingsError("scope_changed");
-    const value = await callWS({ type: `${DOMAIN}/config_get`, version: 1, entry_id: entry });
-    if (!this.#current(epoch) || await this.#discover(callWS, epoch) !== entry) throw settingsError("scope_changed");
-    return readSettingsDto(value, entry);
-  }
-
-  #issue(error, epoch, write) {
-    if (!this.#current(epoch)) return;
-    const code = error?.code;
-    if (["unauthorized", "entry_not_loaded", "ambiguous_entry", "scope_changed"].includes(code)) this.#purge();
-    if (code === "unauthorized") this.#reload.hidden = true;
-    const definitive = ["stale_revision", "stale_source", "unauthorized", "entry_not_loaded", "settings_unavailable",
-      "protected_topology", "binding_conflict", "removal_confirmation_required", "topology_not_enrolled",
-      "topology_restart_required", "topology_recovery_required"].includes(code);
-    const message = write?.sent && !definitive ? SETTINGS_MESSAGES.readback_required :
-      Object.hasOwn(SETTINGS_MESSAGES, code) ? SETTINGS_MESSAGES[code] : "無法讀取或套用整合設定，請重新讀取後核對。";
-    const stale = code === "stale_revision" || code === "stale_source";
-    if ((write || stale) && this.#snapshot) this.#problem = message;
-    if (stale && this.#snapshot) this.#conflict = {};
-    text(this.#status, message);
-  }
-
-  #finish(flight, epoch) {
-    if (this.#flight !== flight) return;
-    this.#flight = undefined;
-    this.#updateDraft();
-    if (epoch !== this.#epoch) this.#start();
-  }
-
-  async #load(discard = false, review = false) {
-    const epoch = this.#epoch;
-    if (!this.#current(epoch) || this.#flight || this.#reload.hidden || review && !this.#conflict) return;
-    const flight = this.#flight = {};
-    const callWS = this.#transport[3].bind(this.#hass);
-    if (!review) this.#needsRead = true;
-    const draft = this.#draft();
-    if (discard || (!this.#problem && draft?.valid && !draft.dirty)) this.#purge();
-    this.#clearCurrentValues();
-    this.#updateDraft();
-    text(this.#status, "正在讀取整合設定…");
-    try {
-      const entry = await this.#discover(callWS, epoch);
-      if (!this.#current(epoch)) return;
-      if (this.#snapshot && this.#snapshot.entry_id !== entry) {
-        if (review) throw settingsError("scope_changed");
-        this.#purge();
-      }
-      const snapshot = await this.#read(callWS, epoch, entry);
-      if (!this.#current(epoch)) return;
-      const baseline = this.#snapshot;
-      this.#needsRead = false;
-      if (!baseline) {
-        this.#mountSettings(snapshot);
-      } else {
-        const code = settingsConflict(baseline, snapshot);
-        if (!this.#problem && code) {
-          this.#conflict = {};
-          this.#problem = SETTINGS_MESSAGES[code];
-        }
-        if (this.#conflict) this.#showCurrentValues(snapshot);
-      }
-      text(this.#status, this.#problem ?? "");
-    } catch (error) {
-      this.#issue(error, epoch);
-      if (this.#current(epoch) && this.#conflict && this.#status.textContent !== this.#problem) {
-        text(this.#status, `${this.#problem} ${this.#status.textContent}`);
-      }
-    } finally {
-      this.#finish(flight, epoch);
-    }
-  }
-
-  #clearCurrentValues() {
-    this.#currentValues.hidden = true;
-    this.#currentValues.replaceChildren();
-  }
-
-  #showCurrentValues(settings) {
-    const line = (copy, tag = "p") => {
-      const node = element(tag);
-      text(node, copy);
-      return node;
-    };
-    const current = this.#currentValues;
-    current.replaceChildren(line("整合目前設定（唯讀）", "h2"),
-      line("原草稿保留在下方，不能直接重送。核對後請捨棄草稿，再重新輸入參數。"));
-    const original = this.#snapshot;
-    if (original.revision !== settings.revision && original.source_snapshot !== settings.source_snapshot) {
-      current.append(line("設定版本與水桶來源都已變更。"));
-    }
-    for (const [zi, zone] of settings.zones.entries()) {
-      current.append(line(`第 ${zi + 1} 區 · ${zone.name}（共 ${zone.tanks.length} 桶）`, "h3"));
-      current.append(line(`補水門檻（共用）：${settingsPairText("refill", zone.refill)}`));
-      current.append(line(`低液位告警（共用）：${settingsPairText("alarm", zone.alarm)}`));
-      for (const [ti, tank] of zone.tanks.entries()) {
-        const summary = element("div", "tank-summary");
-        summary.append(line(`第 ${ti + 1} 桶 · ${tank.name}`, "h4"),
-          line(`水位顯示量程：${tank.scale_max_m === null ? "未設定" : `${tank.scale_max_m} m`}`));
-        current.append(summary);
-      }
-    }
-    current.hidden = false;
-  }
-
-  #mountSettings(snapshot) {
-    const zones = element("div", "zones");
-    const zonesMap = new Map();
-    const tanksMap = new Map();
-    for (const [zoneIndex, zone] of snapshot.zones.entries()) {
-      const hasShared = Boolean(zone.refill || zone.alarm);
-      const accordion = element("section", "accordion zone-settings");
-      accordion.dataset.zoneId = zone.id;
-      const head = accordionHeader(zone.name, `${zone.tanks.length} 桶 · ${hasShared ? "共用門檻" : "未設定"}`, hasShared ? "all" : "");
-      const body = element("div", "acc-body");
-      const zoneHint = element("p", "hint-line");
-      text(zoneHint, "各區共用：補水門檻與低液位告警規則。");
-      body.append(zoneHint);
-      const inputs = {};
-      for (const kind of policyKinds) {
-        const input = zonePairFields(kind, zone[kind]);
-        inputs[kind] = input;
-        body.append(input.frame);
-      }
-      const zonesHead = element("div", "tanks-head");
-      const zonesHeadTitle = element("h4");
-      text(zonesHeadTitle, "顯示量程（每桶）");
-      zonesHead.append(zonesHeadTitle);
-      body.append(zonesHead);
-      for (const [index, tank] of zone.tanks.entries()) {
-        const row = element("div", "tank-row");
-        row.dataset.tankId = tank.id;
-        const tankName = element("span", "tank-name");
-        const label = zone.tanks.filter(({ name }) => name === tank.name).length > 1 ? `${tank.name}（第 ${index + 1} 桶）` : tank.name;
-        text(tankName, label);
-        const scaleWrap = element("label", "tank-scale");
-        const scale = settingsNumber(tank.scale_max_m);
-        scale.setAttribute("aria-label", "水位顯示量程上限（m）");
-        const unit = element("span", "unit");
-        text(unit, "m");
-        scaleWrap.append(scale, unit);
-        row.append(tankName, scaleWrap);
-        body.append(row);
-        tanksMap.set(tank.id, { scale, savedScaleText: scale.value, label, zoneName: zone.name, zoneIndex });
-      }
-      accordion.append(head, body);
-      setPanelState(accordion, zoneIndex === 0);
-      wireAccordion(accordion);
-      zones.append(accordion);
-      zonesMap.set(zone.id, { inputs, zoneName: zone.name, tankCount: zone.tanks.length, zoneIndex });
-    }
-    this.#snapshot = snapshot;
-    this.#fields = { zones: zonesMap, tanks: tanksMap };
-    this.#content.replaceChildren(zones);
-    this.#updateDraft();
-  }
-
-  #draft() {
-    const snapshot = this.#snapshot;
-    const fields = this.#fields;
-    if (!snapshot || !fields) return;
-    const expected = structuredClone(snapshot);
-    let valid = true;
-    const uses = { refill: 0, alarm: 0 };
-    const affected = [];
-    const rows = [];
-    const zoneChanges = [];
-    snapshot.zones.forEach((zone, zi) => {
-      const field = fields.zones.get(zone.id);
-      if (!field) return;
-      const next = expected.zones[zi];
-      const zoneRow = { id: zone.id };
-      const differences = [];
-      for (const kind of policyKinds) {
-        const input = field.inputs[kind];
-        if (!input) continue;
-        const { pair, valid: pairValid } = draftPair(kind, input, zone[kind]);
-        valid &&= pairValid;
-        const effective = pair;
-        const hint = !pairValid ? "請輸入完整且有效的門檻。" : effective ? POLICY[kind].describe(effective) : "未設定";
-        text(input.draft, `草稿預覽：${hint}`);
-        if (pairValid && !samePair(pair, zone[kind])) {
-          zoneRow[kind] = pair;
-          differences.push(`${POLICY[kind].label}：${settingsPairText(kind, zone[kind])} → ${settingsPairText(kind, pair)}`);
-        }
-        next[kind] = pair;
-        if (effective) uses[kind] += zone.tanks.length;
-      }
-      if (Object.keys(zoneRow).length > 1) zoneChanges.push(zoneRow);
-      zone.tanks.forEach((tank, ti) => {
-        const tfield = fields.tanks.get(tank.id);
-        if (!tfield) return;
-        const tnext = expected.zones[zi].tanks[ti];
-        const row = { id: tank.id };
-        const unchangedScale = tfield.scale.value === tfield.savedScaleText && !tfield.scale.validity.badInput;
-        const max = unchangedScale ? tank.scale_max_m : readNumber(tfield.scale);
-        const scaleValid = unchangedScale || (validScale(max) && (max === null || writableNumber(max)));
-        valid &&= scaleValid;
-        if (scaleValid && max !== tank.scale_max_m) {
-          row.scale_max_m = max;
-          const depth = (value) => value === null ? "未設定" : `${value} m`;
-          differences.push(`${tank.name} 量程：${depth(tank.scale_max_m)} → ${depth(max)}`);
-        }
-        tnext.scale_max_m = scaleValid ? max : tank.scale_max_m;
-        if (Object.keys(row).length > 1) rows.push(row);
-      });
-      if (differences.length) affected.push(`${zone.name}：${differences.join("；")}`);
-    });
-    const changes = {};
-    if (zoneChanges.length) changes.zones = zoneChanges;
-    if (rows.length) changes.tanks = rows;
-    return { valid, changes, expected, uses, affected, dirty: Object.keys(changes).length !== 0 };
-  }
-
-  #updateDraft() {
-    const draft = this.#draft();
-    const waiting = !!this.#flight || this.#needsRead;
-    this.#content.hidden = this.#needsRead;
-    this.#apply.disabled = waiting || !!this.#problem || !draft?.valid || !draft.dirty;
-    this.#reload.disabled = !!this.#flight;
-    this.#review.hidden = !this.#conflict || this.#reload.hidden || !this.#current(this.#epoch);
-    this.#review.disabled = !!this.#flight;
-    for (const control of this.#content.querySelectorAll("input,select")) {
-      const disabled = waiting || !!this.#conflict;
-      if (control.disabled !== disabled) control.disabled = disabled;
-    }
-    text(this.#impact, draft && !this.#needsRead ? `參數影響 ${draft.uses.refill} 桶（共 ${draft.uses.refill + draft.uses.alarm} 桶門檻設定）· 共 ${draft.affected.length} 個區域${draft.valid ? "" : " · 請填寫有效欄位"}` : "");
-    const affected = this.#needsRead ? [] : draft?.affected ?? [];
-    this.#impactList.hidden = !affected.length;
-    const items = [...this.#impactList.children];
-    if (items.length !== affected.length || items.some((item, index) => item.textContent !== affected[index])) {
-      this.#impactList.replaceChildren(...affected.map((description) => {
-        const item = element("li");
-        text(item, description);
-        return item;
-      }));
-    }
-  }
-
-  async #save() {
-    const epoch = this.#epoch;
-    if (!this.#current(epoch) || this.#flight || this.#needsRead || this.#problem) return;
-    const baseline = this.#snapshot;
-    const draft = this.#draft();
-    if (!draft?.valid || !draft.dirty) return;
-    const flight = this.#flight = { baseline, sent: false };
-    const callWS = this.#transport[3].bind(this.#hass);
-    this.#updateDraft();
-    text(this.#status, "正在套用並讀回整合設定…");
-    try {
-      const entry = await this.#discover(callWS, epoch);
-      if (!this.#current(epoch)) return;
-      if (entry !== baseline.entry_id) throw settingsError("scope_changed");
-      flight.sent = true;
-      const result = await callWS({ type: `${DOMAIN}/config_save`, version: 1, entry_id: entry,
-        if_revision: baseline.revision, if_source_snapshot: baseline.source_snapshot, changes: draft.changes });
-      if (!this.#current(epoch)) return;
-      const saved = readSettingsDto(result, entry);
-      const readback = await this.#read(callWS, epoch, entry);
-      if (!this.#current(epoch)) return;
-      draft.expected.revision = saved.revision;
-      if (saved.revision === baseline.revision || !sameJson(saved, draft.expected) || !sameJson(readback, saved)) {
-        throw settingsError("readback_required");
-      }
-      this.#mountSettings(readback);
-      text(this.#status, APPLIED);
-    } catch (error) {
-      this.#issue(error, epoch, flight);
-    } finally {
-      this.#finish(flight, epoch);
-    }
-  }
 }
 
 function displayConfig(config) {
@@ -1950,12 +1815,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #hass;
   #config;
   #content;
-  #paneParams;
-  #params;
-  #paramsConfigured = false;
   #signature;
-  #activeTab = "display";
-  #tabs;
   #openZones = new Map();
 
   constructor() {
@@ -1965,19 +1825,9 @@ class UninusWaterDashboardEditor extends HTMLElement {
     css.textContent = EDITOR_CSS;
     const shell = element("div", "settings editor-content");
     shell.lang = "zh-Hant";
-    this.#tabs = nativeTabs([
-      { key: "display", label: "顯示與配置" },
-      { key: "params", label: "補水參數" },
-    ], "display", (key) => this.#showTab(key));
-    const displayPane = element("div", "tab-pane active");
-    displayPane.dataset.tabKey = "display";
+    const displayPane = element("div", "display-pane");
     this.#content = displayPane;
-    const paramsPane = element("div", "tab-pane");
-    paramsPane.dataset.tabKey = "params";
-    this.#paneParams = paramsPane;
-    this.#params = element(`${TAG}-parameters`);
-    paramsPane.append(this.#params);
-    shell.append(this.#tabs.group, displayPane, paramsPane);
+    shell.append(displayPane);
     root.append(css, shell);
   }
 
@@ -1985,23 +1835,15 @@ class UninusWaterDashboardEditor extends HTMLElement {
     this.#config = displayConfig(config);
     this.#signature = undefined;
     this.#openZones = new Map();
-    if (!this.#paramsConfigured) { this.#params.setConfig({ type: `custom:${TAG}` }); this.#paramsConfigured = true; }
     this.#render();
   }
 
-  set hass(value) { this.#hass = value; this.#params.hass = value; this.#render(); }
+  set hass(value) { this.#hass = value; this.#render(); }
   connectedCallback() { this.#render(); }
 
   #change(key, value) {
     this.#config = { ...this.#config, [key]: value };
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: structuredClone(this.#config) }, bubbles: true, composed: true }));
-  }
-
-  #showTab(key) {
-    if (key === this.#activeTab) return;
-    this.#activeTab = key;
-    this.#tabs.sync(key);
-    for (const pane of [this.#content, this.#paneParams]) pane.classList.toggle("active", pane.dataset.tabKey === key);
   }
 
   #render() {
@@ -2043,7 +1885,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     displayCard.append(heading, detailsRow, modeRow);
 
     const note = element("p", "note");
-    text(note, "未選區域或水桶代表顯示全部可讀項目。本卡僅改顯示；門檻與顯示量程請使用「補水參數」分頁；設備與安全設定請使用整合設定。");
+    text(note, "未選區域或水桶代表顯示全部可讀項目。本卡僅改顯示；門檻與顯示量程請在卡片各區「共用門檻」分頁調整；設備與安全設定請使用整合設定。");
 
     const rangeCard = nativeCard();
     const rangeTitle = element("h3");
@@ -2148,7 +1990,6 @@ class UninusWaterDashboardEditor extends HTMLElement {
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
 
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
-if (!customElements.get(`${TAG}-parameters`)) customElements.define(`${TAG}-parameters`, UninusWaterParametersPanel);
 if (!customElements.get(TAG)) customElements.define(TAG, UninusWaterDashboard);
 const picker = window.customCards ??= [];
 if (!picker.some((card) => card.type === TAG)) {

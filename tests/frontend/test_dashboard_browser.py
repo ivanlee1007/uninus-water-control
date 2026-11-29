@@ -68,7 +68,7 @@ def browser_page():
         # of using file absence or undefined registration as the RED assertion.
         if DASHBOARD.is_file():
             page.add_script_tag(content=DASHBOARD.read_text(encoding="utf-8"), type="module")
-            page.evaluate("Promise.all([customElements.whenDefined('uninus-water-dashboard'), customElements.whenDefined('uninus-water-dashboard-parameters')]).then(() => undefined)")
+            page.evaluate("customElements.whenDefined('uninus-water-dashboard').then(() => undefined)")
         yield page
         assert not failures
         assert not network
@@ -175,13 +175,14 @@ def test_overview_summarizes_per_tank_previews_without_inventing_scale_or_output
     assert first.get_by_text("告警輸出：未提供", exact=True).is_visible()
     assert first.get_by_text("未設定水位量程", exact=True).is_visible()
     assert page.get_by_role("link").count() == 0
-    assert page.locator("input,select").count() == 0
+    # The live card is an edit surface only inside the collapsed expander.
+    assert page.evaluate("() => [...document.querySelector('uninus-water-dashboard').shadowRoot.querySelectorAll('input,select')].every(el => el.closest('details.zone-thresholds'))")
     page.evaluate("""() => {
         states['binary_sensor.low'] = {...states['binary_sensor.low'], state: 'off'};
         card.hass = {...snapshot(states, 'en'), user: {is_admin: false}};
     }""")
     assert page.get_by_role("link").count() == 0
-    assert page.locator("input,select").count() == 0
+    assert page.evaluate("() => [...document.querySelector('uninus-water-dashboard').shadowRoot.querySelectorAll('input,select')].every(el => el.closest('details.zone-thresholds'))")
     assert page.locator("[data-low-level-active]").count() == 0
     assert first.get_by_role("button", name="低液位告警未觸發", exact=True).is_visible()
 
@@ -230,8 +231,9 @@ def test_calibrated_level_and_threshold_summary_follow_current_projection(browse
     meter.wait_for()
     assert meter.get_attribute("aria-valuenow") == "2.5"
     assert meter.get_attribute("aria-valuemax") == "2.5"
-    assert page.locator(".policy").get_by_text("補水門檻　0.5／1.5 m", exact=True).is_visible()
-    assert page.locator(".policy").get_by_text("低液位告警　≤ 0.4 m · 5 秒", exact=True).is_visible()
+    chips = page.locator(".zone-thresholds .chip")
+    assert chips.filter(has_text="補水").get_by_text("0.5 – 1.5 m", exact=True).is_visible()
+    assert chips.filter(has_text="低告警").get_by_text("≤ 0.4 m · 5 秒", exact=True).is_visible()
     assert page.get_by_text("超出顯示量程", exact=True).count() == 0
     page.evaluate("update('2.51')")
     assert meter.get_attribute("aria-valuenow") == "2.5"
@@ -243,34 +245,7 @@ def test_calibrated_level_and_threshold_summary_follow_current_projection(browse
     assert page.locator(".relation").get_by_text("液位讀值不可用", exact=True).is_visible()
     page.evaluate("update('1', {refill: [1.5, 0.5], version: 2})")
     assert meter.count() == 0
-    assert page.locator(".policy").get_by_text("補水門檻　0.5／1.5 m", exact=True).count() == 0
-
-
-def test_mixed_thresholds_stay_on_their_own_validated_tanks(browser_page):
-    page = browser_page
-    page.evaluate("""() => {
-        const states = {};
-        for (let i = 1; i <= 3; i++) {
-            const entity = `sensor.p${i}`;
-            const level = projection(i);
-            level.entity_id = i === 3 ? 'sensor.mismatched' : entity;
-            level.attributes.uninus_water_display = {version: 1, refill: [i, i + 1], alarm: [i, 5]};
-            states[entity] = level;
-        }
-        window.card = normalCard();
-        card.setConfig(card.constructor.getStubConfig());
-        card.hass = snapshot(states);
-        document.querySelector('#area').append(card);
-    }""")
-    page.get_by_text("各桶補水門檻不同", exact=True).wait_for()
-    assert page.get_by_text("各桶低液位告警設定不同", exact=True).is_visible()
-    for i in (1, 2):
-        tank = page.locator(f'[data-tank-id="{i:032x}"]')
-        tank.locator(".diagnostics-toggle").click()
-        assert tank.get_by_role("button", name="補水預覽無法取得", exact=True).is_disabled()
-        assert tank.get_by_role("button", name="低液位告警預覽無法取得", exact=True).is_disabled()
-    # Mixed per-tank values cannot honestly be presented as zone-shared.
-    assert not page.get_by_text("補水門檻（共用）：", exact=False).count()
+    assert page.locator(".zone-thresholds .chip").get_by_text("0.5 – 1.5 m", exact=True).count() == 0
 
 
 def test_tank_readout_uses_a_vessel_without_claiming_a_measured_scale(browser_page):

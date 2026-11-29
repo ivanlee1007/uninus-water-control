@@ -13,7 +13,7 @@ def test_display_selection_cancel_does_not_enroll_or_add_a_tank(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""() => {
-      editor.remove(); wire.length=0;
+      card.remove(); wire.length=0;
       editor = customElements.get('uninus-water-dashboard').getConfigElement();
       const state = projection(2,1,0);
       editor.hass={...hass,states:{'sensor.p2':state}};
@@ -33,10 +33,11 @@ def test_display_selection_cancel_does_not_enroll_or_add_a_tank(browser_page):
     assert page.evaluate('server.zones[0].tanks.length') == 1
 
 
-def test_no_public_topology_mutator_or_binding_picker_in_quick_panel(browser_page):
+def test_no_public_topology_mutator_or_binding_picker_in_zone_thresholds(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    page.get_by_role('spinbutton', name='水位顯示量程上限（m）').wait_for()
+    page.locator('.zone-thresholds summary').click()
+    page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）').wait_for()
     assert page.get_by_role('textbox', name='水桶名稱', exact=True).count() == 0
     assert page.get_by_role('button', name='移除區域', exact=True).count() == 0
     assert page.locator('ha-entity-picker,ha-selector').count() == 0
@@ -51,14 +52,16 @@ def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, co
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""code => {
-      editor.remove();
+      card.remove();
       hass.callWS=async msg=>{
         if (!msg.type.endsWith('/config_get')) return ws(msg);
         wire.push(msg); throw {code};
       };
-      editor=mount();
+      card = mount();
     }""", code)
+    page.locator('.zone-thresholds summary').click()
     page.get_by_text(status, exact=False).wait_for()
-    assert page.get_by_role('spinbutton').count() == 0
-    assert page.get_by_role('button', name='儲存共用參數', exact=True).is_disabled()
+    assert page.get_by_role('spinbutton').count() == 1
+    assert page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）').is_disabled()
+    assert page.get_by_role('button', name='儲存共用門檻', exact=True).is_disabled()
     assert page.evaluate("!wire.some(x => x.type.endsWith('_save') || x.type.includes('/topology_'))")
