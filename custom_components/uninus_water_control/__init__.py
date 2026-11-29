@@ -8,7 +8,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 
-from . import alarm_history
 from .config_api import register
 from .inventory import DOMAIN, inventory
 from .manual import ACTIONS, ROLES, ManualController
@@ -21,7 +20,6 @@ PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Expose the single public module when Core has an HTTP server."""
     register(hass)
-    alarm_history.register(hass)
     if hass.http is not None:
         from aiohttp import web
         from homeassistant.helpers.http import HomeAssistantView
@@ -99,14 +97,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     platforms = [*PLATFORMS, Platform.BUTTON] if entry.runtime_data.roles else PLATFORMS
     await hass.config_entries.async_forward_entry_setups(entry, platforms)
     entry.runtime_data.activate()
-    alarm_history.attach(hass, entry, entry.runtime_data)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the sensors and their source listeners before pruning stale rows."""
     runtime = entry.runtime_data
-    alarm_history.detach(hass, runtime)
     if not await runtime.async_close():
         # Core has already entered UNLOAD_IN_PROGRESS and a false result is
         # terminal (FAILED_UNLOAD). Keep the old owner for late OFF cleanup.

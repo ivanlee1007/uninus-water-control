@@ -16,7 +16,6 @@ const ACTIONS = ["start", "stop", "reset"];
 const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
 const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
-const VIEWS = { overview: "操作總覽", parameters: "補水參數", devices: "區域與水桶" };
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
 const ACTION_LABEL = {
   refill: { start: "手動補水", stop: "停止補水", reset: "清除故障" },
@@ -64,20 +63,18 @@ const STYLE = `
   h1 { font-size:25px; line-height:1.17; }
   h2 { font-size:17px; }
   h3 { font-size:15px; }
-  button,.options-link {
+  button {
     font:inherit; color:var(--ink); min-width:0; min-height:44px; padding:5px 11px;
     background:var(--card); border:1px solid var(--line); border-radius:9px;
     font-weight:700; cursor:pointer;
   }
-  button:not(:disabled):hover,.options-link:hover { border-color:var(--accent); }
+  button:not(:disabled):hover { border-color:var(--accent); }
   button:disabled { cursor:not-allowed; color:var(--muted); background:var(--tint); border-style:dashed; }
   :focus-visible { outline:2px solid var(--low); outline-offset:2px; }
   .flex,.policy,.readout { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
   .pagehead { margin-bottom:10px; }
-  .tabs { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:8px 0; }
-  .tabs button[aria-pressed=true],.options-link { background:var(--accent); border-color:var(--accent); color:white; }
   .dim { color:var(--muted); font-size:12px; }
-  .policy,.zone,.formbox { background:var(--card); border:1px solid var(--line); border-radius:13px; padding:10px; }
+  .policy,.zone { background:var(--card); border:1px solid var(--line); border-radius:13px; padding:10px; }
   .policy { justify-content:flex-start; gap:8px 16px; margin-bottom:10px; }
   .policy b { overflow-wrap:anywhere; }
   .pill { font-size:12px; line-height:1.3; font-weight:750; padding:4px 7px; border-radius:999px;
@@ -86,18 +83,13 @@ const STYLE = `
   .pill.high,.commands .stop:not(:disabled) { background:var(--high-bg); color:var(--high); }
   .pill.wait { background:var(--wait-bg); color:var(--wait); }
   .notice { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:8px 10px; }
-  .zones,.editor-split { display:grid; gap:10px; align-items:start; }
-  .alarm-history { margin-top:12px; }
-  .alarm-history-controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .alarm-history select { max-width:100%; color:var(--primary-text-color); background:var(--card-background-color); }
-  .alarm-history ol { padding-inline-start:1.5em; }
-  .alarm-history li { margin-block:4px; overflow-wrap:anywhere; }
+  .zones { display:grid; gap:10px; align-items:start; }
   .zones { grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
   .zone-head { margin-bottom:8px; }
   .tanks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:7px; }
   .tank { background:var(--tint); border:1px solid var(--line); border-radius:10px; padding:8px; min-width:0; }
   .tank .flex { gap:4px; }
-  h2,h3,.settings-row,.diagnostics,.manual-dialog { overflow-wrap:anywhere; }
+  h2,h3,.diagnostics,.manual-dialog { overflow-wrap:anywhere; }
   .readout { justify-content:flex-start; flex-wrap:nowrap; align-items:center; gap:9px; margin:9px 0; }
   .level {
     flex:1; display:block; min-width:0; text-align:start; padding:0;
@@ -150,10 +142,6 @@ const STYLE = `
   }
   .manual-dialog p { margin:4px 0; }
   .manual-dialog-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:4px; }
-  .formbox { display:grid; gap:10px; }
-  .editor-zone,.settings-row { border-top:1px solid var(--line); padding-top:8px; }
-  .editor-zone { display:grid; gap:8px; }
-  .options-link { display:inline-flex; align-items:center; text-decoration:none; }
   /* Dense mode: compact, high-scannability layout (card-local, never touches config). */
   .shell[data-mode="dense"] { padding:10px 10px 12px; border-radius:12px; }
   .shell[data-mode="dense"] .zones { grid-template-columns:1fr; gap:10px; margin-top:10px; }
@@ -190,9 +178,6 @@ const STYLE = `
     .tank h3 { font-size:14px; }
     .tank .flex { justify-content:flex-start; }
   }
-  @container water-console (min-width:750px) {
-    .editor-split { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  }
 `;
 
 function text(node, value) {
@@ -222,7 +207,6 @@ function uniformPair(displays, kind) {
   const first = displays[0]?.[kind];
   return first && displays.every((display) => display[kind]?.[0] === first[0] && display[kind][1] === first[1]) ? first : undefined;
 }
-
 
 // Home Assistant DistanceConverter units, expressed as exact decimal factors.
 const METRE_FACTORS = new Map([
@@ -427,17 +411,11 @@ function arrange(parent, children, focused) {
   }
 }
 
-
 function button(className) {
   const node = element("button", className);
   node.type = "button";
   return node;
 }
-
-function focusWasLost(root, focused) {
-  return focused && !root.activeElement && !focused.isConnected;
-}
-
 
 // ── Native Home Assistant components ────────────────────────────────────────
 // The editor is rendered inside HA's Lovelace editor, where the real ha-*
@@ -575,7 +553,6 @@ const wireAccordion = (accordion, onToggle) => {
   });
 };
 
-
 function moreInfo(node, entityId) {
   if (!entityId) return;
   node.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
@@ -595,36 +572,6 @@ const stopObservation = (binding) => binding?.status && binding.buttons.stop
 const settledOff = (status) => status && (status.phase === "idle" || status.phase === "fault") &&
   status.requested === "off" && status.actual === "off" && !status.pending_on && !status.pending_off;
 
-const ALARM_HISTORY_COMMAND = "uninus_water_control/alarm_history_get";
-const HISTORY_STATUS = {
-  no_binding: "未設定告警輸出",
-  unavailable: "沒有可驗證的告警輸出歷史",
-  no_events: "已驗證的涵蓋期間內沒有開關變化",
-  ok: "已驗證的告警輸出變化",
-};
-
-function validHistoryDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value)) return false;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 23) === value.slice(0, 23);
-}
-
-function validHistory(result) {
-  if (result?.version !== 1 || typeof result.scope !== "string" || !/^[0-9a-f]{32}$/.test(result.scope) ||
-      typeof result.status !== "string" || !Object.hasOwn(HISTORY_STATUS, result.status) || typeof result.limited !== "boolean" ||
-      !Array.isArray(result.events) || result.events.length > 50) return false;
-  const interval = (item) => validHistoryDate(item?.start_utc) && validHistoryDate(item?.end_utc) &&
-    item.start_utc <= item.end_utc;
-  const { window, coverage, events, status, limited } = result;
-  if (!interval(window) || Date.parse(window.end_utc) - Date.parse(window.start_utc) !== 86400000) return false;
-  if (status === "no_binding" || status === "unavailable") return coverage === null && !events.length && !limited;
-  if (!interval(coverage) || coverage.start_utc < window.start_utc || coverage.end_utc > window.end_utc ||
-      (status === "ok") !== (events.length > 0)) return false;
-  return events.every((row, index) => validHistoryDate(row?.at_utc) && ["on", "off"].includes(row.state) &&
-    row.at_utc > coverage.start_utc && row.at_utc <= coverage.end_utc &&
-    (!index || events[index - 1].at_utc > row.at_utc));
-}
-
 class UninusWaterDashboard extends HTMLElement {
   #hass;
   #configured = false;
@@ -639,8 +586,6 @@ class UninusWaterDashboard extends HTMLElement {
   #globalAlarmCount = 0;
   #globalRunningCount = 0;
   #shell;
-  #views = new Map();
-  #view = "overview";
   #zones = new Map();
   #panels = new Map();
   #flights = new Map();
@@ -649,11 +594,6 @@ class UninusWaterDashboard extends HTMLElement {
   #sessionEpoch = 0;
   #confirmation;
   #dialog;
-  #history;
-  #historyContext;
-  #historyEpoch = 0;
-  #historyFlight;
-  #historyDenied;
 
   constructor() {
     super();
@@ -671,22 +611,8 @@ class UninusWaterDashboard extends HTMLElement {
     const globalPill = element("span", "global-pill");
     globalPill.dataset.state = "normal";
     globalPill.hidden = true;
-    const nav = element("nav", "tabs");
-    nav.setAttribute("aria-label", "補水頁面");
-    head.append(heading, globalPill, nav);
+    head.append(heading, globalPill);
     this.#shell.append(head);
-    for (const [key, name] of Object.entries(VIEWS)) {
-      const tab = button();
-      const section = element("section");
-      section.id = key;
-      section.setAttribute("aria-label", name);
-      tab.setAttribute("aria-controls", key);
-      tab.addEventListener("click", () => { this.#showView(key); this.#render(); });
-      text(tab, name);
-      nav.append(tab);
-      this.#shell.append(section);
-      this.#views.set(key, { section, tab });
-    }
     this.#layout = element("div", "zones");
     this.#notice = element("div", "notice");
     this.#notice.setAttribute("role", "status");
@@ -696,49 +622,10 @@ class UninusWaterDashboard extends HTMLElement {
     text(separator, "·");
     const alarm = element("b");
     summary.append(refill, separator, alarm);
-    this.#views.get("overview").section.append(summary, this.#notice, this.#layout);
+    this.#shell.append(summary, this.#notice, this.#layout);
     this.#overview = { count, summary, refill, alarm };
     this.#global = globalPill;
-    for (const [key, titleText, linkText, help] of [
-      ["parameters", "各區共用門檻與顯示量程", null,
-        "此處僅顯示已套用的參數。門檻於區域層級共用，顯示量程可每桶調整；在卡片設定的「補水參數」區編輯，設備與安全設定請使用原生整合設定。門檻預覽不操作設備。"],
-      ["devices", "區域與水桶清單", "前往整合設定：區域與水桶",
-        "此處列出可讀取的水桶與手動控制。若要新增、改名或變更綁定，在整合的「設定」選單選擇對應的區域或水桶操作。"],
-    ]) {
-      const view = this.#views.get(key);
-      const frame = element("div", "formbox");
-      const header = element("header", "flex");
-      const title = element("h2");
-      const description = element("p", "dim");
-      const inventory = element("div", "editor-split");
-      text(title, titleText);
-      text(description, help);
-      header.append(title);
-      const link = linkText ? element("a", "options-link") : null;
-      if (link) {
-        text(link, linkText);
-        link.href = OPTIONS_PATH;
-        link.hidden = true;
-        header.append(link);
-      }
-      frame.append(header, description, inventory);
-      view.section.append(frame);
-      Object.assign(view, { inventory, link, rows: new Map() });
-    }
-    this.#mountHistory(this.#views.get("parameters").section);
-    this.#showView("overview");
     root.append(style, this.#shell);
-  }
-
-  #showView(key) {
-    if (this.#view !== key) this.#closeConfirmation();
-    if (this.#view === "parameters" && key !== this.#view) this.#clearHistory(true);
-    this.#view = key;
-    for (const [id, { section, tab }] of this.#views) {
-      const active = id === key;
-      section.hidden = !active;
-      tab.setAttribute("aria-pressed", active);
-    }
   }
 
   static getStubConfig() {
@@ -769,6 +656,7 @@ class UninusWaterDashboard extends HTMLElement {
     // hui-card supplies both flags, after hass on initial load and in sequence
     // on updates. Unknown/partially supplied flags never authorize equipment.
     return this.#preview === false && this.#editMode === false;
+
   }
 
   #hostModeChanged() {
@@ -820,161 +708,6 @@ class UninusWaterDashboard extends HTMLElement {
   disconnectedCallback() {
     this.#closeConfirmation();
     this.#clearPanelFeedback();
-    this.#clearHistory(true);
-  }
-
-  #mountHistory(parent) {
-    const host = element("section", "formbox alarm-history");
-    host.setAttribute("aria-label", "告警輸出紀錄");
-    const title = element("h2");
-    text(title, "告警輸出紀錄");
-    const controls = element("div", "alarm-history-controls");
-    const label = element("label");
-    text(label, "選擇水桶 ");
-    const select = element("select");
-    select.setAttribute("aria-label", "選擇水桶");
-    label.append(select);
-    const refresh = button("settings-action");
-    text(refresh, "重新整理紀錄");
-    controls.append(label, refresh);
-    const range = element("p", "dim");
-    const summary = element("p");
-    summary.setAttribute("aria-live", "polite");
-    const coverage = element("p", "dim");
-    const list = element("ol");
-    host.append(title, controls, range, summary, coverage, list);
-    host.hidden = true;
-    this.#history = { parent, host, select, refresh, range, summary, coverage, list, targets: new Map() };
-    select.addEventListener("change", () => {
-      const pane = this.#history;
-      if (pane.host.hidden || !pane.targets.has(select.value) || pane.key === select.value) return;
-      this.#clearHistory();
-      pane.key = select.value;
-      this.#paintHistory();
-    });
-    refresh.addEventListener("click", () => void this.#refreshHistory());
-  }
-
-  #clearHistory(reset = false) {
-    this.#historyEpoch++;
-    const pane = this.#history;
-    pane.result = pane.message = undefined;
-    if (reset) {
-      pane.host.hidden = true;
-      pane.host.remove();
-      pane.key = undefined;
-      pane.targets.clear();
-      pane.select.replaceChildren();
-    }
-    this.#paintHistory();
-  }
-
-  #currentHistoryContext() {
-    const hass = this.#hass;
-    return [hass?.user?.id, hass?.user?.is_admin, hass?.user?.is_active,
-      hass?.connection, hass?.connected, hass?.callWS];
-  }
-
-  #canReadHistory() {
-    const hass = this.#hass;
-    return this.isConnected && this.#view === "parameters" && this.#operationView() &&
-      !!hass?.user?.id && hass.user.is_admin === true && hass.user.is_active !== false &&
-      !!hass.connection && hass.connected !== false && typeof hass.callWS === "function";
-  }
-
-  #updateHistory(zones, states) {
-    const context = this.#currentHistoryContext();
-    const pane = this.#history;
-    if (!this.#historyContext || context.some((value, index) => this.#historyContext[index] !== value)) {
-      this.#historyContext = context;
-      this.#historyDenied = undefined;
-      this.#clearHistory(true);
-    }
-    if (!this.#canReadHistory()) {
-      if (!pane.host.hidden) this.#clearHistory(true);
-      return;
-    }
-    const targets = new Map();
-    for (const zone of zones) for (const tank of zone.tanks) {
-      const entry_id = states[tank.entity]?.attributes?.uninus_water_settings_entry;
-      if (typeof entry_id !== "string" || !ENTRY_ID.test(entry_id)) continue;
-      const key = `${entry_id}:${zone.id}:${tank.id}:${tank.entity}`;
-      targets.set(key, { label: `${zone.name} · ${tank.name}`, request: { entry_id, zone_id: zone.id, tank_id: tank.id } });
-    }
-    const sameOptions = targets.size === pane.targets.size && [...targets].every(([key, row], index) =>
-      pane.select.options[index]?.value === key && pane.targets.get(key)?.label === row.label);
-    pane.targets = targets;
-    if (!targets.has(pane.key)) {
-      if (pane.key !== undefined) this.#clearHistory();
-      pane.key = targets.keys().next().value;
-    }
-    if (!sameOptions) pane.select.replaceChildren(...[...targets].map(([key, row]) => {
-      const option = element("option");
-      option.value = key;
-      text(option, row.label);
-      return option;
-    }));
-    if (pane.key && pane.select.value !== pane.key) pane.select.value = pane.key;
-    pane.host.hidden = false;
-    if (!pane.host.parentNode) pane.parent.append(pane.host);
-    this.#paintHistory();
-  }
-
-  #paintHistory() {
-    const pane = this.#history;
-    const { result, key } = pane;
-    const denied = key && this.#historyDenied === key;
-    pane.select.disabled = !key;
-    pane.refresh.disabled = pane.host.hidden || !key || !!this.#historyFlight || !!denied;
-    const utc = (value, precise = false) => `${value.replace("T", " ").slice(0, precise ? -1 : 19)} UTC`;
-    text(pane.range, result ? `查詢：${utc(result.window.start_utc)} 至 ${utc(result.window.end_utc)}。僅表示輸出變化，不代表觸發原因。` :
-      "查詢最近 24 小時，最多 50 筆。僅含已確認的告警輸出變化，不代表觸發原因。");
-    text(pane.summary, result ? HISTORY_STATUS[result.status] : pane.message || (denied ? "沒有權限讀取所選紀錄。" :
-      key ? "選擇水桶並重新整理。" : "沒有可查詢的水桶。"));
-    text(pane.coverage, result?.coverage ?
-      `已驗證涵蓋：${utc(result.coverage.start_utc, true)} 至 ${utc(result.coverage.end_utc, true)}${result.limited ? " · 僅顯示有限的最新紀錄" : ""}` : "");
-    if (pane.rendered === result) return;
-    pane.rendered = result;
-    pane.list.replaceChildren(...(result?.events ?? []).map((row) => {
-      const li = element("li");
-      const time = element("time");
-      time.dateTime = row.at_utc;
-      text(time, utc(row.at_utc, true));
-      li.append(time, row.state === "on" ? " · 開啟" : " · 關閉");
-      return li;
-    }));
-  }
-
-  async #refreshHistory() {
-    const pane = this.#history;
-    const key = pane.key;
-    const target = pane.targets.get(key);
-    if (this.#historyFlight || !this.#canReadHistory() || !target || this.#historyDenied === key) return;
-    const flight = { epoch: this.#historyEpoch, context: this.#currentHistoryContext() };
-    this.#historyFlight = flight;
-    pane.result = undefined;
-    pane.message = "正在查詢紀錄…";
-    this.#paintHistory();
-    const current = () => this.#historyFlight === flight && this.#historyEpoch === flight.epoch &&
-      this.#canReadHistory() && pane.key === key &&
-      this.#currentHistoryContext().every((value, index) => value === flight.context[index]);
-    try {
-      const result = await this.#hass.callWS({ type: ALARM_HISTORY_COMMAND, version: 1, ...target.request });
-      if (current()) {
-        if (validHistory(result)) pane.result = result;
-        else pane.message = "無法確認紀錄格式。";
-      }
-    } catch (err) {
-      if (current()) {
-        if (err?.code === "unauthorized") this.#historyDenied = key;
-        pane.message = err?.code === "unauthorized" ? "沒有權限讀取所選紀錄。" : "無法查詢紀錄，請重新整理。";
-      }
-    } finally {
-      if (this.#historyFlight === flight) {
-        this.#historyFlight = undefined;
-        this.#paintHistory();
-      }
-    }
   }
 
   #clearPanelFeedback() {
@@ -1172,7 +905,6 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
-
   #newPanel(tankId, role, slot) {
     const host = element("div", "action-slot");
     host.dataset.manualRole = role;
@@ -1341,14 +1073,12 @@ class UninusWaterDashboard extends HTMLElement {
     if (!this.isConnected || !this.#configured) return;
     const states = this.#hass?.states;
     this.#shell.toggleAttribute("data-dark", this.#hass?.themes?.darkMode === true);
-    for (const { link } of this.#views.values()) if (link) link.hidden = this.#hass?.user?.is_admin !== true;
     const zones = this.#displayZones(states ?? {});
     this.#globalAlarmCount = 0;
     this.#globalRunningCount = 0;
     this.#notice.hidden = zones.length > 0;
     text(this.#notice, states ? "沒有可顯示的水桶。" : "正在載入總覽卡片…");
     this.#updateCards(zones, states ?? {});
-    this.#updateHistory(zones, states ?? {});
   }
 
   #updateCards(zones, states) {
@@ -1481,69 +1211,7 @@ class UninusWaterDashboard extends HTMLElement {
     summary.hidden = !zones.length;
     const pending = this.#confirmation?.panel;
     if (pending && nextPanels.get(pending.tankId)?.get(pending.role) !== pending) this.#closeConfirmation();
-    if (focusWasLost(this.shadowRoot, focused)) this.#views.get(this.#view).tab.focus({ preventScroll: true });
-    // Hidden tabs retain DOM too: reconcile every inventory against the current
-    // readable snapshot, not only the selected tab.
-    for (const key of ["parameters", "devices"]) {
-      if (key === this.#view || this.#views.get(key).rows.size) this.#updateSettings(key, zones, states, displays, manual);
-    }
   }
-
-  #updateSettings(key, zones, states, displays, manual) {
-    const view = this.#views.get(key);
-    const next = new Map();
-    for (const zone of zones) {
-      let group = view.rows.get(zone.id);
-      if (!group) {
-        const section = element("section", "editor-zone");
-        const title = element("h3");
-        section.append(title);
-        group = { section, title, rows: new Map() };
-      }
-      text(group.title, `${zone.name} · ${zone.tanks.length} 桶`);
-      let shared = null;
-      if (key === "parameters") {
-        const displaysInZone = zone.tanks.map((t) => displays.get(t.id)).filter(Boolean);
-        const sharedRefill = uniformPair(displaysInZone, "refill");
-        const sharedAlarm = uniformPair(displaysInZone, "alarm");
-        shared = element("div", "dim zone-shared");
-        text(shared, `補水門檻（共用）：${sharedRefill ? refillText(sharedRefill) : "未設定"} · 低液位告警（共用）：${sharedAlarm ? alarmText(sharedAlarm) : "未設定"}`);
-      }
-      const rows = new Map();
-      for (const tank of zone.tanks) {
-        let row = group.rows.get(tank.id);
-        if (!row) {
-          const wrapper = element("div", "settings-row");
-          const name = element("strong");
-          const notes = ROLES.concat("level").map(() => element("div", "dim"));
-          wrapper.append(name, ...notes);
-          row = { wrapper, name, notes };
-        }
-        text(row.name, tank.name);
-        if (key === "parameters") {
-          const d = displays.get(tank.id);
-          text(row.notes[0], d?.scale === undefined ? NO_SCALE : scaleText(d?.scale));
-          text(row.notes[1], "每桶顯示量程");
-          text(row.notes[2], "");
-        } else {
-          const roles = manual.get(tank.id);
-          text(row.notes[0], `水位感測：${depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"}`);
-          ROLES.forEach((role, index) => {
-            text(row.notes[index + 1], `${OUTPUT[role]}：${roles?.get(role)?.get("status") ? "有受控按鈕狀態" : "未提供受控按鈕"}`);
-          });
-        }
-        rows.set(tank.id, row);
-      }
-      for (const [id, { wrapper }] of group.rows) if (!rows.has(id)) wrapper.remove();
-      arrange(group.section, [group.title, ...(shared ? [shared] : []), ...[...rows.values()].map(({ wrapper }) => wrapper)]);
-      group.rows = rows;
-      next.set(zone.id, group);
-    }
-    for (const [id, { section }] of view.rows) if (!next.has(id)) section.remove();
-    arrange(view.inventory, [...next.values()].map(({ section }) => section));
-    view.rows = next;
-  }
-
 }
 
 const EDITOR_TAG = `${TAG}-editor`;
@@ -1653,6 +1321,15 @@ const EDITOR_CSS = `
   .chk-row + .chk-row { border-top:1px dashed #eef3f7; }
   input[type=checkbox] { width:19px; height:19px; accent-color:var(--primary-color,#075f92); cursor:pointer; flex:none; margin:0; }
   .tank-tag { font-size:10.5px; color:var(--secondary-text-color,#5b7286); background:var(--secondary-background-color,#f1f5f8); padding:1px 7px; border-radius:6px; white-space:nowrap; }
+  .inv-head h3 { margin:6px 0 2px; text-transform:none; }
+  .options-link { display:inline-flex; align-items:center; width:fit-content; margin:6px 0 8px; padding:4px 2px; font-weight:700; font-size:13px; color:var(--primary-color,#075f92); text-decoration:none; }
+  .options-link:hover { text-decoration:underline; }
+  .inv-zone { border-top:1px dashed #e8eef3; padding:10px 0 2px; }
+  .inv-zone:first-of-type { border-top:none; padding-top:4px; }
+  .inv-zone-head { font-size:12px; font-weight:700; color:var(--secondary-text-color,#33546d); margin-bottom:7px; letter-spacing:.02em; }
+  .inv-tank { border:1px solid var(--divider-color,#dce5ec); border-radius:10px; padding:8px 10px; margin-bottom:8px; background:var(--secondary-background-color,#f8fafc); }
+  .inv-tank-name { font-size:13px; font-weight:650; }
+  .inv-tank .dim { font-size:11.5px; margin-top:3px; }
   .zone-check { display:flex; align-items:center; gap:9px; padding:8px 0 4px; font-size:12.5px; font-weight:600; }
   input, select { font:inherit; color:inherit; min-width:0; width:100%; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--primary-background-color,#fff); padding:8px 9px; }
   input:focus-visible, select:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:1px; border-color:var(--primary-color,#03a9f4); }
@@ -1697,7 +1374,6 @@ const EDITOR_CSS = `
   .actions { position:static; }
 `;
 
-
 function settingsNumber(value, options = {}) {
   const input = element("input");
   input.type = "number";
@@ -1738,7 +1414,6 @@ function zonePairFields(kind, baseline) {
   frame.append(draft);
   return { frame, pair, inputs, draft };
 }
-
 
 function draftPair(kind, { inputs, legacyText }, baseline) {
   // An unchanged binary64 value from an existing source is not a new write.
@@ -2217,7 +1892,6 @@ class UninusWaterParametersPanel extends HTMLElement {
   }
 }
 
-
 function displayConfig(config) {
   if (config?.type !== `custom:${TAG}`) throw new Error(`Expected custom:${TAG}`);
   for (const key of ["zone_ids", "tank_ids"]) {
@@ -2291,14 +1965,16 @@ class UninusWaterDashboardEditor extends HTMLElement {
 
   #render() {
     if (!this.#config) return;
-    const zones = zonesFrom(this.#hass?.states ?? {});
-    const signature = JSON.stringify([zones, this.#config]);
+    const states = this.#hass?.states ?? {};
+    const zones = zonesFrom(states);
+    const manual = manualFrom(states);
+    const signature = JSON.stringify([zones, manual, this.#config]);
     if (signature === this.#signature) return;
     this.#signature = signature;
-    this.#renderDisplay(zones);
+    this.#renderDisplay(zones, states, manual);
   }
 
-  #renderDisplay(zones) {
+  #renderDisplay(zones, states, manual) {
     const displayCard = nativeCard();
     displayCard.classList.add("settings");
     const heading = element("h3");
@@ -2383,12 +2059,52 @@ class UninusWaterDashboardEditor extends HTMLElement {
       text(offline, `目前無法讀取 · ${id}`);
       rangeCard.append(offline);
     }
-    this.#content.replaceChildren(displayCard, note, rangeCard);
+    const inventoryCard = this.#renderInventory(zones, states, manual);
+    this.#content.replaceChildren(displayCard, note, rangeCard, inventoryCard);
+  }
+
+  #renderInventory(zones, states, manual) {
+    const card = nativeCard();
+    const heading = element("h3");
+    text(heading, "區域與水桶清單");
+    const help = element("p", "dim");
+    text(help, "此處列出可讀取的水桶與手動控制。若要新增、改名或變更綁定，在整合的「設定」選單選擇對應的區域或水桶操作。");
+    const headRow = element("div", "inv-head");
+    headRow.append(heading, help);
+    card.append(headRow);
+    const link = element("a", "options-link");
+    text(link, "前往整合設定：區域與水桶");
+    link.href = OPTIONS_PATH;
+    link.hidden = this.#hass?.user?.is_admin !== true;
+    card.append(link);
+    for (const zone of zones) {
+      const zoneSection = element("section", "inv-zone");
+      zoneSection.dataset.zoneId = zone.id;
+      const zoneHead = element("p", "inv-zone-head");
+      text(zoneHead, `${zone.name} · ${zone.tanks.length} 桶`);
+      zoneSection.append(zoneHead);
+      for (const tank of zone.tanks) {
+        const roles = manual.get(tank.id);
+        const row = element("div", "inv-tank");
+        const name = element("p", "inv-tank-name");
+        text(name, tank.name);
+        const read = element("p", "dim");
+        text(read, `水位感測：${depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"}`);
+        row.append(name, read);
+        for (const role of ROLES) {
+          const output = element("p", "dim");
+          text(output, `${OUTPUT[role]}：${roles?.get(role)?.get("status") ? "有受控按鈕狀態" : "未提供受控按鈕"}`);
+          row.append(output);
+        }
+        zoneSection.append(row);
+      }
+      card.append(zoneSection);
+    }
+    return card;
   }
 }
 
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
-
 
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
 if (!customElements.get(`${TAG}-parameters`)) customElements.define(`${TAG}-parameters`, UninusWaterParametersPanel);

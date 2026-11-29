@@ -59,8 +59,6 @@ def test_hidden_inventory_is_purged_on_authority_or_readability_change(browser_p
         };
         update(oldStates); document.querySelector('#area').append(card);
     }""")
-    for name in ['補水參數', '區域與水桶', '操作總覽']:
-        page.get_by_role('button', name=name, exact=True).click()
     assert page.evaluate("card.shadowRoot.textContent.includes('PRIVATE_TANK')")
     page.evaluate("""transition => {
         const currentUser = transition === 'principal' ? {id: 'reader', is_admin: false, is_active: true} :
@@ -69,8 +67,6 @@ def test_hidden_inventory_is_purged_on_authority_or_readability_change(browser_p
         update(next, currentUser);
     }""", transition)
     assert page.evaluate("!card.shadowRoot.textContent.includes('PRIVATE_TANK') && !card.shadowRoot.textContent.includes('PRIVATE_ZONE')")
-    for selector in ['#parameters .settings-row', '#devices .settings-row']:
-        assert page.locator(selector).count() == (1 if transition == 'source_replaced' else 0)
 
 
 def test_normal_telemetry_keeps_nodes_focus_and_hidden_names_current(browser_page):
@@ -83,18 +79,16 @@ def test_normal_telemetry_keeps_nodes_focus_and_hidden_names_current(browser_pag
             user: {id: 'owner', is_admin: true, is_active: true}, callService: service};};
         update(); document.querySelector('#area').append(card);
     }""")
-    for name in ['補水參數', '區域與水桶', '操作總覽']:
-        page.get_by_role('button', name=name, exact=True).click()
     page.locator('.level').focus()
     page.evaluate("""() => {
         window.original = card.shadowRoot.querySelector('.level'); window.blurs = 0;
         original.addEventListener('blur', () => blurs++);
-        window.rows = [...card.shadowRoot.querySelectorAll('.settings-row')];
+        window.rows = [...card.shadowRoot.querySelectorAll('.tank')];
         state.state = '1.5'; state.attributes.uninus_water_dashboard.tank.name = 'RENAMED';
         update(); update(); update();
     }""")
     assert page.evaluate("original === card.shadowRoot.activeElement && blurs === 0")
-    assert page.evaluate("rows.every(row => row.isConnected) && rows.every(row => row.querySelector('strong').textContent === 'RENAMED')")
+    assert page.evaluate("rows.every(row => row.isConnected) && rows.every(row => row.querySelector('h3').textContent === 'RENAMED')")
 
 
 

@@ -47,8 +47,6 @@ URL_PATH = "/uninus_water_control/dashboard.js"
 MANUAL = "uninus_water_manual"
 PREVIEW = "uninus_water_thresholds"
 OUTPUTS = {role: f"switch.browser_{role}" for role in ("refill", "alarm")}
-PASSIVE_ALARM = "switch.browser_passive_history"
-ALARM_HISTORY_GET = f"{DOMAIN}/alarm_history_get"
 
 
 class SyntheticOutputs:
@@ -501,72 +499,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
         observer.stop()
 
 
-async def verify_alarm_history(hass, entry, shell, outputs, wire, replies, screenshot_dir):
-    """Drive the mounted module over real HA WS and actual Recorder ingestion."""
-    rec = get_recorder(hass)
-    assert await asyncio.wait_for(asyncio.shield(rec.async_db_ready), 10)
-    zone, = entry.options.get("zones", entry.data["zones"])
-    target = next(tank for tank in zone["tanks"] if tank.get("alarm_switch") == PASSIVE_ALARM)
-    original_options = entry.options
-    store = Path(entry.runtime_data.settings.store.path)
-    store_before = store.read_bytes() if store.exists() else None
-    service_calls = []
-
-    @callback
-    def observe(event):
-        service_calls.append((event.data["domain"], event.data["service"]))
-
-    unsub = hass.bus.async_listen(EVENT_CALL_SERVICE, observe)
-    try:
-        samples = []
-        for value in ("off", "on", "off"):
-            hass.states.async_set(PASSIVE_ALARM, value)
-            samples.append(hass.states.get(PASSIVE_ALARM).last_changed.isoformat(timespec="microseconds").replace("+00:00", "Z"))
-            await asyncio.sleep(0.01)
-        committed = hass.loop.create_future()
-        rec.queue_task(SynchronizeTask(committed))
-        await asyncio.wait_for(committed, 10)
-        await shell.get_by_role("button", name="補水參數", exact=True).click()
-        panel = shell.get_by_role("region", name="告警輸出紀錄")
-        await expect(panel).to_be_visible()
-        pick = panel.get_by_label("選擇水桶")
-        await pick.select_option(label="育苗區 · 第 2 桶")
-        assert not wire
-        await panel.get_by_role("button", name="重新整理紀錄").click()
-        await expect(panel.get_by_role("listitem")).to_have_count(2)
-        assert len(wire) == 1
-        request = wire[0]
-        assert request == {"id": request["id"], "type": ALARM_HISTORY_GET, "version": 1,
-                           "entry_id": entry.entry_id, "zone_id": zone["id"], "tank_id": target["id"]}
-        reply = replies[request["id"]]
-        assert reply["success"], reply
-        result = reply["result"]
-        assert result["status"] == "ok" and not result["limited"], result
-        assert result["coverage"] == {"start_utc": samples[0], "end_utc": samples[2]}
-        exact = [{"at_utc": samples[2], "state": "off"}, {"at_utc": samples[1], "state": "on"}]
-        assert result["events"] == exact
-        assert await panel.locator("li time").evaluate_all("nodes => nodes.map(el => el.dateTime)") == [row["at_utc"] for row in exact]
-        await expect(panel.get_by_role("listitem").first).to_contain_text("關閉")
-        await expect(panel.get_by_role("listitem").last).to_contain_text("開啟")
-        await expect(panel.get_by_text("已驗證涵蓋：", exact=False)).to_contain_text("UTC")
-        if screenshot_dir:
-            screenshot_dir.mkdir(parents=True, exist_ok=True)
-            await panel.screenshot(path=screenshot_dir / "native-alarm-history.png")
-        await pick.select_option(label="育苗區 · 一號水桶")
-        await expect(panel.locator("time")).to_have_count(0)
-        await panel.get_by_role("button", name="重新整理紀錄").click()
-        await expect(panel.get_by_text("未設定告警輸出", exact=True)).to_be_visible()
-        assert len(wire) == 2 and replies[wire[1]["id"]]["result"]["status"] == "no_binding"
-        assert entry.options is original_options and (store.read_bytes() if store.exists() else None) == store_before
-        assert not service_calls and outputs.calls.empty()
-        print("PASS: native alarm history WS, committed Recorder off/on/off ↔ two UTC rows, other tank no binding, zero service/config effects", flush=True)
-    finally:
-        unsub()
-    await shell.get_by_role("button", name="操作總覽", exact=True).click()
-
-
-async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path | None, login_only: bool, reference: Path | None,
-                      history_only: bool = False) -> None:
+async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path | None, login_only: bool, reference: Path | None) -> None:
     async with async_playwright() as playwright:
         exe = os.environ.get("WATER_CHROMIUM_EXECUTABLE")
         browser = await playwright.chromium.launch(executable_path=exe, headless=True)
@@ -582,35 +515,26 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await context.route("**/*", restrict)
             await context.add_init_script("""
                 window.waterTestUncaught = [];
+                window.waterEditorDialogEvents = [];
                 window.addEventListener('unhandledrejection', e => {
                     const r=e.reason;
                     window.waterTestUncaught.push({code:r?.code, message:r?.message, name:r?.name});
                 });
+                window.addEventListener('show-dialog', e => waterEditorDialogEvents.push(['show',e.detail?.dialogTag,performance.now()]), true);
+                window.addEventListener('dialog-closed', e => waterEditorDialogEvents.push(['close',e.detail?.dialog,performance.now()]), true);
+                window.addEventListener('popstate', e => waterEditorDialogEvents.push(['popstate',e.state?.dialog ?? null,performance.now()]), true);
             """)
             page = await context.new_page()
             calls: list[dict] = []
-            history_wire = []
-            history_replies = {}
 
             def record_frame(payload):
                 if isinstance(payload, str):
                     message = json.loads(payload)
                     if message.get("type") == "call_service":
                         calls.append(message)
-                    if message.get("type") == ALARM_HISTORY_GET:
-                        history_wire.append(message)
-
-            def record_reply(payload):
-                messages = json.loads(payload)
-                ids = {request["id"] for request in history_wire}
-                for message in messages if isinstance(messages, list) else [messages]:
-                    if message.get("id") in ids and message.get("type") == "result":
-                        history_replies[message["id"]] = message
 
             def watch_socket(socket):
                 socket.on("framesent", record_frame)
-                if history_only:
-                    socket.on("framereceived", record_reply)
 
             page.on("websocket", watch_socket)
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -644,10 +568,6 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await expect(shell.get_by_text("1 區 · 5 桶 · 水位單位 m", exact=True)).to_be_visible()
             await expect(shell.get_by_role("meter")).to_have_count(0)
             await expect(readings.first).to_have_attribute("aria-label", "一號水桶 · 1.25 m")
-            if history_only:
-                await verify_alarm_history(hass, entry, shell, outputs, history_wire, history_replies, screenshot_dir)
-                assert not errors and not await page.evaluate("window.waterTestUncaught"), errors
-                return
             await readings.first.click(timeout=8000)
             details = page.locator("ha-more-info-dialog ha-dialog[open]")
             await details.wait_for(state="attached", timeout=10000)
@@ -677,18 +597,19 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             options.set_default_timeout(8000)
             options.on("websocket", lambda ws: ws.on("framesent", record_frame))
             options.on("pageerror", lambda error: errors.append(str(error)))
-            await shell.get_by_role("button", name="補水參數", exact=True).click()
-            await expect(shell.get_by_role("heading", name="各區共用門檻與顯示量程", exact=True)).to_be_visible()
             await expect(shell.get_by_role("link")).to_have_count(0)
-            await shell.get_by_role("button", name="區域與水桶", exact=True).click()
-            await expect(shell.get_by_role("heading", name="區域與水桶清單", exact=True)).to_be_visible()
-            settings = shell.get_by_role("link", name="前往整合設定：區域與水桶", exact=True)
+            await enter_dashboard_edit(page, "Edit dashboard")
+            modal, editor = await open_card_editor(page, "Edit")
+            await expect(editor.get_by_role("heading", name="區域與水桶清單", exact=True)).to_be_visible()
+            settings = editor.get_by_role("link", name="前往整合設定：區域與水桶", exact=True)
             async with context.expect_page() as opened:
                 await settings.click(modifiers=["Control"])
             target = await opened.value
             await expect(target.get_by_role("button", name="Configure", exact=True)).to_be_visible()
             await target.close()
-            await shell.get_by_role("button", name="操作總覽").click()
+            await modal.get_by_role("button", name="Cancel", exact=True).click()
+            await expect(modal).to_have_count(0)
+            await page.locator("hui-root .exit-edit-mode").click()
             await verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir)
             scale_options = await context.new_page()
             scale_options.on("pageerror", lambda error: errors.append(str(error)))
@@ -1028,11 +949,8 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
             await page.screenshot(path=screenshots / "native-more-info-zh-Hant.png")
         await page.keyboard.press("Escape")
         await details.wait_for(state="detached")
-        for name, label in (("parameters", "補水參數"), ("devices", "區域與水桶")):
-            await shell.get_by_role("button", name=label, exact=True).click()
-            if screenshots:
-                await shell.screenshot(path=screenshots / f"native-{name}-zh-Hant.png")
-        await shell.get_by_role("button", name="操作總覽").click()
+        if screenshots:
+            await shell.screenshot(path=screenshots / "native-overview-zh-Hant.png")
         await page.get_by_role("button", name="手動補水", exact=True).nth(2).click()
         await shell.get_by_role("button", name="確認開始", exact=True).click()
         await outputs.expect("refill", "on")
@@ -1110,8 +1028,7 @@ MEASURE = """root => {
 }"""
 
 
-async def main(login_only: bool, screenshots: Path | None, reference: Path | None, editor_only: bool = False,
-               history_only: bool = False) -> None:
+async def main(login_only: bool, screenshots: Path | None, reference: Path | None, editor_only: bool = False) -> None:
     print(f"Core {importlib.metadata.version('homeassistant')}; frontend {importlib.metadata.version('home-assistant-frontend')}")
     with TemporaryDirectory(prefix="water-native-browser-") as temp:
         root = Path(temp)
@@ -1138,25 +1055,20 @@ async def main(login_only: bool, screenshots: Path | None, reference: Path | Non
             assert owner.is_admin
             if not login_only:
                 outputs = SyntheticOutputs(hass)
-                if history_only:
-                    passive = er.async_get(hass).async_get_or_create(
-                        "switch", "browser_probe", "passive_history", suggested_object_id="browser_passive_history",
-                    )
-                    assert passive.entity_id == PASSIVE_ALARM
                 for i in range(1, 11):
                     hass.states.async_set(f"sensor.test_depth_{i}", str(110 + 15 * i), {"unit_of_measurement": "cm"})
                 entry = await native_entry(hass)
                 module = sys.modules[f"custom_components.{DOMAIN}"]
                 assert Path(module.__file__).resolve() == root / "custom_components" / DOMAIN / "__init__.py"
                 for pos in range(2, 6):
-                    await native_add_tank(hass, entry, pos, PASSIVE_ALARM if pos == 2 and history_only else None)
+                    await native_add_tank(hass, entry, pos)
             else:
                 entry = None
             url = f"http://127.0.0.1:{port}"
             if editor_only:
                 await verify_native_editor(hass, entry, outputs, url, screenshots)
             else:
-                await run_browser(hass, entry, outputs, url, screenshots, login_only, reference, history_only)
+                await run_browser(hass, entry, outputs, url, screenshots, login_only, reference)
         finally:
             if outputs:
                 outputs.alarm_on.set()
@@ -1172,18 +1084,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--login-only", action="store_true", help="Check loopback HA frontend boot only")
     mode.add_argument("--editor-only", action="store_true", help="Run only the native Lovelace editor acceptance")
-    mode.add_argument("--history-only", action="store_true", help="Run only the native Recorder alarm history acceptance")
     parser.add_argument("--screenshots", type=Path, help="Explicit destination for optional PNGs")
     parser.add_argument("--reference", type=Path, help="Frozen approved proposal HTML for matched measurements and captures")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("aiohttp.access").disabled = True
-    asyncio.run(main(args.login_only, args.screenshots, args.reference, args.editor_only, args.history_only))
-    if not args.login_only and not args.editor_only and not args.history_only:
-        # Each branch gets virgin state and its own Core/runtime; Recorder
-        # fixtures for history cannot affect the existing operation/editor tests.
-        for mode in ("--editor-only", "--history-only"):
-            command = [sys.executable, "-u", str(Path(__file__).resolve()), mode]
-            if args.screenshots:
-                command += ["--screenshots", str(args.screenshots)]
-            subprocess.run(command, check=True, timeout=180)
+    asyncio.run(main(args.login_only, args.screenshots, args.reference, args.editor_only))
+    if not args.login_only and not args.editor_only:
+        # Each branch gets virgin state and its own Core/runtime.
+        command = [sys.executable, "-u", str(Path(__file__).resolve()), "--editor-only"]
+        if args.screenshots:
+            command += ["--screenshots", str(args.screenshots)]
+        subprocess.run(command, check=True, timeout=180)

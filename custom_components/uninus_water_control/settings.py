@@ -654,8 +654,6 @@ class Settings:
             raise SettingsError("readback_required")
 
     async def _async_use_topology(self, candidate):
-        from . import alarm_history
-
         owner = self.entry.runtime_data
         self.topology = candidate["topology"]
         owner.zones = self.zones
@@ -664,7 +662,6 @@ class Settings:
                 if tank["id"] == owner.tank_id:
                     owner.tank = tank
                     owner.labels.update(zone=zone["name"], tank=tank["name"])
-        alarm_history.reconcile(self.hass, owner)
         await self.async_use(candidate)
 
     async def _async_reconcile_topology(self, authorize):
