@@ -90,44 +90,97 @@ def _pair(kind, value, *, stored=False, local=False):
         # v0.2.0 stored NumberSelector floats. A merge may carry forward that
         # local value, but explicit changes (and all common pairs) stay capped.
         # Keep its representation rather than turning a legacy float into a huge int.
-        if stored and local:
+        if stored:
+            # Legacy zone policy: an existing delay above the int32 cap is kept
+            # with its original binary64 token rather than being turned into a huge int.
             return [_wire_number(lower), _wire_number(upper)]
     _invalid()
 
 
-def _validate(edit, *, stored=False):
-    fields = ("common", "tanks")
-    _fields(edit, fields, fields if stored else ())
-    common = {k: _pair(k, v, stored=stored) for k, v in
-              _fields(edit.get("common", {}), PAIRS, PAIRS if stored else ()).items()}
-    tanks = edit.get("tanks", [])
-    if type(tanks) is not list:
+def _zone_rows(edit_zones, stored):
+    """Validate one per-zone threshold edit list (from a card/native flow edit)."""
+    if type(edit_zones) is not list:
         _invalid()
     result = {}
-    fields = ("id", "scale_max_m", *PAIRS, *(("anchor",) if stored else ()))
-    for row in tanks:
+    for row in edit_zones:
+        _fields(row, ("id", "refill", "alarm"), ("id",))
+        ident = row["id"]
+        if not matches(IDENT, ident) or ident in result:
+            _invalid()
+        target = result[ident] = {"id": ident}
+        for kind in PAIRS:
+            if kind in row:
+                target[kind] = _pair(kind, row[kind], stored=stored)
+    return result
+
+
+def _tank_rows(edit_tanks, stored):
+    """Validate one per-tank scale edit list (id + scale_max_m only)."""
+    if type(edit_tanks) is not list:
+        _invalid()
+    result = {}
+    fields = ("id", "scale_max_m", *(("anchor",) if stored else ()))
+    for row in edit_tanks:
         _fields(row, fields, fields if stored else ("id",))
         ident = row["id"]
         if not matches(IDENT, ident) or ident in result:
             _invalid()
-        target = result[ident] = dict(row)
-        if stored and not matches(TOKEN, row["anchor"]):
-            _invalid()
+        target = result[ident] = {"id": ident}
+        if stored:
+            if not matches(TOKEN, row["anchor"]):
+                _invalid()
+            target["anchor"] = row["anchor"]
         scale = row.get("scale_max_m")
         if scale is not None and not (_number(scale, stored=stored) and scale > 0):
             _invalid()
         if "scale_max_m" in row:
             target["scale_max_m"] = _wire_number(scale)
-        for kind in row.keys() & PAIRS.keys():
-            keys = ("use_common", "local")
-            mode = target[kind] = dict(_fields(row[kind], keys, keys if stored else ()))
-            if "use_common" in mode and type(mode["use_common"]) is not bool:
-                _invalid()
-            if "local" in mode:
-                mode["local"] = _pair(kind, mode["local"], stored=stored, local=True)
-            if stored and mode["use_common"] and common[kind] is None:
-                _invalid()
-    return common, result
+    return result
+
+
+def _validate(edit, *, stored=False):
+    fields = ("zones", "tanks")
+    _fields(edit, fields, fields if stored else ())
+    zones = _zone_rows(edit.get("zones", []), stored)
+    tanks = _tank_rows(edit.get("tanks", []), stored)
+    if stored:
+        for zone in zones.values():
+            for kind in PAIRS:
+                if kind not in zone:
+                    _invalid()
+    return zones, tanks
+
+
+def _migrate_legacy(data):
+    """Discard the old per-tank threshold model and keep only safe topology state."""
+    topology = data.get("topology") or {}
+    scales = topology.get(DISPLAY_SCALES, {}) if type(topology) is dict else {}
+    zones = [{"id": zone["id"], "refill": None, "alarm": None}
+             for zone in topology.get("zones", [])
+             if type(zone) is dict and isinstance(zone.get("id"), str)]
+    tanks = []
+    for zone in topology.get("zones", []):
+        for tank in zone.get("tanks", []):
+            if type(tank) is not dict:
+                continue
+            ident = tank.get("id")
+            if not isinstance(ident, str):
+                continue
+            row = next((row for row in data.get("tanks", []) if isinstance(row, dict) and row.get("id") == ident), None)
+            scale = scales.get(ident)
+            if scale is not None and not (_number(scale, stored=True) and scale > 0):
+                scale = None
+            tanks.append({"id": ident, "anchor": row.get("anchor") if row else None,
+                          "scale_max_m": scale})
+    tanks = [tank for tank in tanks if tank["anchor"]]
+    migrated = dict(data)
+    migrated["zones"] = zones
+    migrated["tanks"] = tanks
+    migrated.pop("common", None)
+    migrated.pop("integrity", None)
+    if "topology" in migrated:
+        migrated["integrity"] = _digest({k: v for k, v in migrated.items() if k != "integrity"})
+    return migrated
 
 
 def _read_disk(path, key, entry_id):
@@ -142,7 +195,13 @@ def _read_disk(path, key, entry_id):
             or envelope["minor_version"] != 1 or envelope.get("key") != key):
         _invalid()
     data = envelope.get("data")
-    fields = ("entry_id", "generation", "common", "tanks")
+    if (type(data) is dict and ("common" in data
+            or any(isinstance(row, dict) and ("use_common" in row or "local" in row)
+                   for row in data.get("tanks", [])))):
+        # Legacy per-tank threshold image: discard it (test data on this deployment)
+        # and keep only the safe topology-backed metadata.
+        data = _migrate_legacy(data)
+    fields = ("entry_id", "generation", "zones", "tanks")
     image_fields = ("topology", "enrollment", "integrity")
     _fields(data, (*fields, *image_fields), fields)
     if data["entry_id"] != entry_id or not matches(IDENT, data["generation"]):
@@ -153,16 +212,34 @@ def _read_disk(path, key, entry_id):
                 or data["integrity"] != _digest({k: v for k, v in data.items() if k != "integrity"})):
             _invalid()
         validate_topology(data["topology"], _pair, _number)
-    common, tanks = _validate({"common": data["common"], "tanks": data["tanks"]}, stored=True)
-    return {**data, "common": common, "tanks": list(tanks.values())}
+    zones, tanks = _validate({"zones": data["zones"], "tanks": data["tanks"]}, stored=True)
+    return {**data, "zones": list(zones.values()), "tanks": list(tanks.values())}
 
 
 def _legacy(scales, tank):
-    saved = tank.get("thresholds", {})
-    return {"scale_max_m": scales.get(tank["id"]), **{
-        kind: {"use_common": False, "local": [saved[k] for k in keys] if all(k in saved for k in keys) else None}
-        for kind, keys in PAIRS.items()
-    }}
+    return {"scale_max_m": scales.get(tank["id"])}
+
+
+def _legacy_zone_policy(tanks):
+    """Derive a zone-shared pair from the legacy per-tank inventory.
+
+    Legacy data is not retroactively unified: a zone is shared only when every
+    tank in it carries the same effective pair; mixed or absent values stay unset.
+    """
+    policy = {}
+    for kind, keys in PAIRS.items():
+        effective = set()
+        for tank in tanks:
+            saved = tank.get("thresholds", {})
+            if all(key in saved for key in keys):
+                effective.add(tuple(saved[key] for key in keys))
+            else:
+                effective.add(None)
+        if len(effective) == 1 and next(iter(effective)) is not None:
+            policy[kind] = list(next(iter(effective)))
+        else:
+            policy[kind] = None
+    return policy
 
 
 def _binding(tank, field):
@@ -281,6 +358,16 @@ class Settings:
         else:
             previous = data
             policies = {row["id"]: row for row in (data or {}).get("tanks", [])}
+            stored = {z["id"]: z for z in (data or {}).get("zones", [])}
+            zones = []
+            for zone in topology["zones"]:
+                row = stored.get(zone["id"])
+                legacy = _legacy_zone_policy(zone["tanks"])
+                zones.append({
+                    "id": zone["id"],
+                    "refill": row["refill"] if row is not None else legacy.get("refill"),
+                    "alarm": row["alarm"] if row is not None else legacy.get("alarm"),
+                })
             rows = []
             for zone in topology["zones"]:
                 for tank in zone["tanks"]:
@@ -289,10 +376,10 @@ class Settings:
                     rows.append({**row, "anchor": anchor} if row and self._row_matches(row, tank, data) else {
                         "id": tank["id"], "anchor": anchor, **self._legacy_policy(tank),
                     })
-            common, tanks = _validate({"common": (data or {}).get("common", dict.fromkeys(PAIRS)),
-                                       "tanks": rows}, stored=True)
+            zones, tanks = _validate({"zones": zones, "tanks": rows}, stored=True)
             data = {"entry_id": entry.entry_id, "generation": uuid4().hex,
-                    "common": common, "tanks": list(tanks.values()), "topology": topology, "enrollment": token}
+                    "zones": list(zones.values()), "tanks": list(tanks.values()), "topology": topology,
+                    "enrollment": token}
             data["integrity"] = _digest(data)
             await self.store.async_save(data)
             verified = await self._async_read_file()
@@ -325,9 +412,25 @@ class Settings:
     def generation(self):
         return self.data["generation"] if self.data else None
 
-    @property
-    def common(self):
-        return self.data["common"] if self.data else dict.fromkeys(PAIRS)
+    def _zone_of_tank(self, tank):
+        for zone in self.zones:
+            if tank["id"] in [t["id"] for t in zone["tanks"]]:
+                return zone
+        return None
+
+    def _stored_zone_policy(self, zone_id):
+        if not self.data:
+            return None
+        for row in self.data["zones"]:
+            if row["id"] == zone_id:
+                return {"refill": row["refill"], "alarm": row["alarm"]}
+        return None
+
+    def _zone_policy(self, zone):
+        policy = self._stored_zone_policy(zone["id"])
+        if policy is not None:
+            return policy
+        return _legacy_zone_policy(zone["tanks"])
 
     def _tank_source(self, tank):
         # A tank-local scope avoids invalidating a bridge on unrelated zone edits.
@@ -376,15 +479,15 @@ class Settings:
 
     def tank_view(self, tank):
         policy = self._policy(tank)
-        return {"id": tank["id"], "name": tank["name"], "scale_max_m": policy["scale_max_m"], **{
-            k: {**policy[k], "effective": self.common[k] if policy[k]["use_common"] else policy[k]["local"]}
-            for k in PAIRS
-        }}
+        zone = self._zone_of_tank(tank)
+        effective = self._zone_policy(zone) if zone is not None else {"refill": None, "alarm": None}
+        return {"id": tank["id"], "name": tank["name"], "scale_max_m": policy.get("scale_max_m"),
+                "refill": effective["refill"], "alarm": effective["alarm"]}
 
     def with_thresholds(self, tank):
         policy = self.tank_view(tank)
-        return dict(tank, thresholds={k: v for kind, keys in PAIRS.items() if policy[kind]["effective"] is not None
-                                     for k, v in zip(keys, policy[kind]["effective"], strict=True)})
+        return dict(tank, thresholds={k: v for kind, keys in PAIRS.items() if policy[kind] is not None
+                                     for k, v in zip(keys, policy[kind], strict=True)})
 
     def tokens(self):
         entry = self.entry
@@ -411,29 +514,47 @@ class Settings:
     def view(self):
         revision, source = self.tokens()
         return {"version": 1, "entry_id": self.entry.entry_id, "revision": revision, "source_snapshot": source,
-                "common": self.common, "zones": [{"id": z["id"], "name": z["name"],
-                                                 "tanks": [self.tank_view(t) for t in z["tanks"]]}
-                                                for z in self.zones]}
+                "zones": [{"id": z["id"], "name": z["name"], **self._zone_policy(z),
+                           "tanks": [self.tank_view(t) for t in z["tanks"]]}
+                          for z in self.zones]}
 
     def candidate(self, changes, topology=None):
-        common_edits, edits = _validate(changes)
-        common = self.common | common_edits
-        live = {t["id"]: t for z in (topology["zones"] if topology is not None else self.zones) for t in z["tanks"]}
-        if edits.keys() - live.keys():
+        zone_edits, tank_edits = _validate(changes)
+        live_zones = {z["id"]: z for z in (topology["zones"] if topology is not None else self.zones)}
+        live_tanks = {t["id"]: t for z in live_zones.values() for t in z["tanks"]}
+        if set(zone_edits) - set(live_zones) or set(tank_edits) - set(live_tanks):
             _invalid()
-        before = {t["id"]: t for z in self.zones for t in z["tanks"]} if topology is not None else live
-        active = {row["id"]: {**row, "anchor": self._anchor(live[row["id"]])}
-                  for row in (self.data or {}).get("tanks", []) if row["id"] in live and row["id"] in before
-                  and self._row_matches(row, before[row["id"]], self.data)}
-        for ident, edit in edits.items():
-            row = active.get(ident) or {"id": ident, "anchor": self._anchor(live[ident]),
-                                        **self._legacy_policy(live[ident])}
-            active[ident] = {**row, **{k: row[k] | edit.get(k, {}) for k in PAIRS}}
+        before = {t["id"]: t for z in self.zones for t in z["tanks"]} if topology is not None else live_tanks
+        stored_rows = {row["id"]: row for row in (self.data or {}).get("tanks", [])}
+        active = {}
+        for ident, live in before.items():
+            row = stored_rows.get(ident)
+            if row is not None and self._row_matches(row, live, self.data):
+                active[ident] = {**row, "anchor": self._anchor(live)}
+            else:
+                active[ident] = {"id": ident, "anchor": self._anchor(live), **self._legacy_policy(live)}
+        zone_image = {}
+        for zone in live_zones.values():
+            stored = next((z for z in (self.data or {}).get("zones", []) if z["id"] == zone["id"]), None)
+            if stored:
+                zone_image[zone["id"]] = {"id": zone["id"], "refill": stored["refill"], "alarm": stored["alarm"]}
+            else:
+                legacy = _legacy_zone_policy(zone["tanks"])
+                zone_image[zone["id"]] = {"id": zone["id"], "refill": legacy["refill"], "alarm": legacy["alarm"]}
+        for ident, edit in zone_edits.items():
+            row = zone_image[ident]
+            for kind in PAIRS:
+                if kind in edit:
+                    row[kind] = edit[kind]
+        for ident, edit in tank_edits.items():
+            row = active.get(ident) or {"id": ident, "anchor": self._anchor(live_tanks[ident]),
+                                        **self._legacy_policy(live_tanks[ident])}
             if "scale_max_m" in edit:
-                active[ident]["scale_max_m"] = edit["scale_max_m"]
-        common, tanks = _validate({"common": common, "tanks": list(active.values())}, stored=True)
+                row["scale_max_m"] = edit["scale_max_m"]
+            active[ident] = row
+        zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": list(active.values())}, stored=True)
         result = {"entry_id": self.entry.entry_id, "generation": uuid4().hex,
-                  "common": common, "tanks": list(tanks.values())}
+                  "zones": list(zones.values()), "tanks": list(tanks.values())}
         if self.topology is not None:
             result.update(topology=self.topology if topology is None else topology, enrollment=self.enrollment["token"])
             result["integrity"] = _digest(result)
@@ -499,9 +620,15 @@ class Settings:
                                 and old["anchor"] == self._anchor(previous[tank["id"]]) else {
                         "id": tank["id"], "anchor": anchor, **self._legacy_policy(tank),
                     })
-            common, tanks = _validate({"common": data["common"], "tanks": rows}, stored=True)
+            zone_image = {}
+            for zone in topology["zones"]:
+                stored = next((z for z in data.get("zones", []) if z["id"] == zone["id"]), None)
+                zone_image[zone["id"]] = {"id": zone["id"],
+                                         "refill": stored["refill"] if stored else None,
+                                         "alarm": stored["alarm"] if stored else None}
+            zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": rows}, stored=True)
             candidate = {**data, "generation": uuid4().hex, "topology": topology,
-                         "common": common, "tanks": list(tanks.values())}
+                        "zones": list(zones.values()), "tanks": list(tanks.values())}
             del candidate["integrity"]
             candidate["integrity"] = _digest(candidate)
             self._freeze_topology()

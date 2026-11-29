@@ -22,7 +22,7 @@ def test_conflict_reviews_current_values_without_replacing_draft_or_cas(browser_
         }; editor.hass=hass;
     }""", key)
     scale = page.get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
-    apply = page.get_by_role('button', name='儲存此桶參數', exact=True)
+    apply = page.get_by_role('button', name='儲存共用參數', exact=True)
     scale.fill('2.75')
     draft = scale.element_handle()
     apply.click()
@@ -56,7 +56,7 @@ def test_reconnect_current_read_keeps_draft_and_original_cas(browser_page, key, 
       editor.hass={...hass,connection:{connected:true}};
     }""",key)
     page.get_by_role('status').get_by_text(notice,exact=False).wait_for()
-    apply=page.get_by_role('button',name='儲存此桶參數',exact=True)
+    apply=page.get_by_role('button',name='儲存共用參數',exact=True)
     assert scale.is_visible() and scale.is_disabled() and apply.is_disabled()
     assert scale.input_value()=='2.75' and scale.evaluate('(el,old)=>el===old',draft)
     panel=page.get_by_role('region',name='整合目前設定（唯讀）',exact=True)
@@ -84,7 +84,7 @@ def test_held_conflict_review_does_not_publish_after_authority_loss(browser_page
     }""",loss)
     scale=page.get_by_role('spinbutton',name='水位顯示量程上限（m）',exact=True)
     scale.fill('2.75')
-    apply=page.get_by_role('button',name='儲存此桶參數',exact=True)
+    apply=page.get_by_role('button',name='儲存共用參數',exact=True)
     apply.click()
     page.get_by_text('水桶來源已變更',exact=False).wait_for()
     review=page.get_by_role('button',name='讀取目前設定（保留草稿）',exact=True)
@@ -97,7 +97,7 @@ def test_held_conflict_review_does_not_publish_after_authority_loss(browser_page
     page.get_by_text('只有整合管理員可以讀取及套用設定。',exact=True).wait_for()
     assert not scale.count() and not review.is_visible()
     assert not page.get_by_role('region',name='整合目前設定（唯讀）',exact=True).count()
-    assert '不應公開的目前水桶' not in page.locator('uninus-water-dashboard-quick-parameters').inner_text()
+    assert '不應公開的目前水桶' not in page.locator('uninus-water-dashboard-parameters').inner_text()
     assert apply.is_disabled() and page.evaluate("wire.filter(x=>x.type.endsWith('_save')).length")==1
 
 
@@ -106,7 +106,7 @@ def test_quick_save_cannot_clear_optional_binding_or_rebind_level(browser_page):
     page.evaluate(SETUP)
     page.get_by_role('spinbutton',name='水位顯示量程上限（m）',exact=True).fill('2.75')
     assert page.locator('ha-entity-picker').count()==0
-    page.get_by_role('button',name='儲存此桶參數',exact=True).click()
+    page.get_by_role('button',name='儲存共用參數',exact=True).click()
     page.get_by_text('已儲存並重新讀回確認。',exact=True).wait_for()
     [write]=page.evaluate("wire.filter(x=>x.type.endsWith('_save'))")
     assert write['changes']=={'tanks':[{'id':'0'*31+'2','scale_max_m':2.75}]}

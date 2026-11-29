@@ -39,8 +39,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertTrue(initial["success"], initial)
         baseline = initial["result"]
         saved = await request("save", **self.compare(baseline), changes={
-            "common": {"refill": [1.25, 2.4]},
-            "tanks": [{"id": self.tank, "refill": {"use_common": True, "local": [0.5, 2]}, "scale_max_m": 3}],
+            "zones": [{"id": self.zone["id"], "refill": [1.25, 2.4]}],
+            "tanks": [{"id": self.tank, "scale_max_m": 3}],
         })
         self.assertTrue(saved["success"], saved)
         path = self.root / ".storage" / f"uninus_water_control.settings.{self.entry.entry_id}"
@@ -50,8 +50,10 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual(fresh, saved["result"])
         self.assertNotEqual(fresh["revision"], baseline["revision"])
         tank = fresh["zones"][0]["tanks"][0]
-        self.assertEqual(tank["refill"], {"use_common": True, "local": [0.5, 2], "effective": [1.25, 2.4]})
+        self.assertEqual(fresh["zones"][0]["refill"], [1.25, 2.4])
         self.assertEqual(tank["scale_max_m"], 3)
+        self.assertEqual(tank["refill"], [1.25, 2.4])
+        self.assertIsNone(tank["alarm"])
         await self.wait_for_state(self.entity("sensor", "refill_preview"), "refill_threshold")
         self.assertEqual(self.calls, [])
 
@@ -61,22 +63,22 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         request, _ = await self.client()
         base = (await request("get"))["result"]
         saved = await request("save", **self.compare(base), changes={
-            "common": {"refill": [0.1, 1.125], "alarm": [-0.05, 7]},
+            "zones": [{"id": self.zone["id"], "refill": [0.1, 1.125], "alarm": [-0.05, 7]}],
             "tanks": [{"id": self.tank, "scale_max_m": 2.75}],
         })
         self.assertTrue(saved["success"], saved)
         expected = saved["result"]
-        self.assertEqual(expected["common"], {"refill": [0.1, 1.125], "alarm": [-0.05, 7]})
+        self.assertEqual(expected["zones"][0]["refill"], [0.1, 1.125])
+        self.assertEqual(expected["zones"][0]["alarm"], [-0.05, 7])
         self.assertEqual(expected["zones"][0]["tanks"][0]["scale_max_m"], 2.75)
         path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
         physical = path.read_bytes()
         fresh, _ = await self.client()
         for raw in (
-            '{"common":{"refill":[9007199254740992,9007199254740993]}}',
-            '{"common":{"refill":[0,9007199254740993.0]}}',
-            '{"tanks":[{"id":"TANK","refill":{"local":[-9007199254740993,-9007199254740992]}}]}',
+            '{"zones":[{"id":"TANK","refill":[9007199254740992,9007199254740993]}]}',
+            '{"zones":[{"id":"TANK","refill":[0,9007199254740993.0]}]}',
+            '{"zones":[{"id":"TANK","alarm":[9007199254740993,7]}]}',
             '{"tanks":[{"id":"TANK","scale_max_m":18446744073709551617}]}',
-            '{"common":{"alarm":[9007199254740993,7]}}',
         ):
             with self.subTest(raw=raw):
                 # Decode requests just as Core's WS HTTP transport does; orjson already
@@ -104,9 +106,10 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         # C navigation: native forms share the same Settings owner; the old
         # dashboard-editor redirect is no longer the operational entry point.
         self.assertIn("tank_parameters", menu["menu_options"])
-        hint = await manager.async_configure(menu["flow_id"], {"next_step_id": "common_parameters"})
+        self.assertIn("zone_parameters", menu["menu_options"])
+        hint = await manager.async_configure(menu["flow_id"], {"next_step_id": "zone_parameters"})
         self.assertEqual(hint["type"].value, "form")
-        self.assertEqual(hint["step_id"], "common_parameters")
+        self.assertEqual(hint["step_id"], "select_target")
         manager.async_abort(hint["flow_id"])
         menu = await manager.async_init(self.entry.entry_id)
         target = await manager.async_configure(menu["flow_id"], {"next_step_id": "edit_zone"})
@@ -151,13 +154,13 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.set_depth("1", entity_id=moved)
         fresh = (await request("get"))["result"]
         self.assertEqual(self.compare(fresh), self.compare(base))
-        saved = await request("save", **self.compare(base), changes={"common": {"alarm": [1, 1]}})
+        saved = await request("save", **self.compare(base), changes={"zones": [{"id": self.zone["id"], "alarm": [1, 1]}]})
         self.assertTrue(saved["success"], saved)
         path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
         before = path.read_bytes()
         self.registry.async_remove(moved)
         self.register_probe("reuses_moved_name", "moved_depth")
-        rejected = await request("save", **self.compare(saved["result"]), changes={"common": {"alarm": [3, 1]}})
+        rejected = await request("save", **self.compare(saved["result"]), changes={"zones": [{"id": self.zone["id"], "alarm": [3, 1]}]})
         self.assertEqual(self.error(rejected), "stale_source")
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(self.calls, [])
@@ -171,7 +174,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual(self.error(await reader("save", **self.compare(base), changes={})), "unauthorized")
         settings = self.entry.runtime_data.settings
         async with settings.lock:
-            queued = asyncio.create_task(admin("save", **self.compare(base), changes={"common": {"alarm": [1, 1]}}))
+            queued = asyncio.create_task(admin("save", **self.compare(base), changes={"zones": [{"id": self.zone["id"], "alarm": [1, 1]}]}))
             async with asyncio.timeout(2):
                 while not settings.lock._waiters or not any(not waiter.done() for waiter in settings.lock._waiters):
                     await asyncio.sleep(0)
@@ -195,7 +198,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
             raise WriteError("intentional settings test fault")
 
         with patch.object(settings.store, "_async_write_data", fail):
-            reply = await request("save", **self.compare(base), changes={"common": {"alarm": [1, 1]}})
+            reply = await request("save", **self.compare(base), changes={"zones": [{"id": self.zone["id"], "alarm": [1, 1]}]})
         self.assertEqual(self.error(reply), "readback_required")
         self.assertEqual(len(written), 1)
         self.assertEqual((await request("get"))["result"], base)
@@ -216,8 +219,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         base = (await request("get"))["result"]
         legacy = base["zones"][0]["tanks"][0]
-        self.assertEqual(legacy["refill"], {"use_common": False, "local": [0.2, 1.8], "effective": [0.2, 1.8]})
-        self.assertEqual(legacy["alarm"]["effective"], [0.3, 17])
+        self.assertEqual(base["zones"][0]["refill"], [0.2, 1.8])
+        self.assertEqual(base["zones"][0]["alarm"], [0.3, 17])
         self.assertEqual(legacy["scale_max_m"], 2)
         applied = await request("save", **self.compare(base), changes={"tanks": [{"id": tank["id"], "scale_max_m": 3}]})
         self.assertTrue(applied["success"], applied)
@@ -229,9 +232,11 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.hass.config_entries.async_update_entry(self.entry, data=newer_legacy)
         await self.hass.config_entries.async_reload(self.entry.entry_id)
         await self.hass.async_block_till_done()
-        recovered = (await request("get"))["result"]["zones"][0]["tanks"][0]
+        final = (await request("get"))["result"]
+        recovered = final["zones"][0]["tanks"][0]
         self.assertEqual(recovered["scale_max_m"], 4)
-        self.assertEqual(recovered["refill"], legacy["refill"])
+        self.assertEqual(final["zones"][0]["refill"], [0.2, 1.8])
+        self.assertEqual(final["zones"][0]["alarm"], [0.3, 17])
         self.assertEqual(self.calls, [])
 
     async def test_scale_only_preserves_legacy_alarm_above_write_cap(self):
@@ -271,7 +276,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         base = before["result"]
         legacy = base["zones"][0]["tanks"][0]
         pair = [0.3, delay]
-        self.assertEqual(legacy["alarm"], {"use_common": False, "local": pair, "effective": pair})
+        self.assertEqual(base["zones"][0]["alarm"], pair)
         path = self.root / ".storage" / owner.settings.store.key
         self.assertFalse(path.exists())
         saved = await request("save", **self.compare(base), changes={
@@ -282,11 +287,12 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertNotEqual(snapshot["revision"], base["revision"])
         self.assertEqual(snapshot["source_snapshot"], base["source_snapshot"])
         self.assertEqual(snapshot["zones"][0]["tanks"][0], {**legacy, "scale_max_m": 3.0})
+        self.assertEqual(snapshot["zones"][0]["alarm"], pair)
         self.assertEqual((await request("get"))["result"], snapshot)
         physical = path.read_bytes()
         stored = json.loads(physical)["data"]["tanks"][0]
-        self.assertEqual(stored["alarm"], {"use_common": False, "local": pair})
-        self.assertIs(type(stored["alarm"]["local"][1]), float)
+        self.assertNotIn("alarm", stored)
+        self.assertEqual(stored["scale_max_m"], 3.0)
         self.assertIs(self.entry.runtime_data, owner)
         self.assertIs(self.entry.data, source_data)
         self.assertIs(self.entry.options, source_options)
@@ -299,8 +305,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
 
         # Explicit writes remain bounded, even echoing the exact same legacy value.
         for changes in (
-            {"common": {"alarm": pair}},
-            {"tanks": [{"id": self.tank, "scale_max_m": 99, "alarm": {"local": pair}}]},
+            {"zones": [{"id": self.zone["id"], "alarm": pair}]},
         ):
             self.assertEqual(self.error(await request("save", **self.compare(snapshot), changes=changes)),
                              "invalid_format")
@@ -341,9 +346,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         peer = self.entry.options["zones"][0]["tanks"][1]["id"]
         request, _ = await self.client()
         base = (await request("get"))["result"]
-        saved = await request("save", **self.compare(base), changes={"common": {"alarm": [1, 60]}, "tanks": [
-            {"id": self.tank, "alarm": {"use_common": True, "local": [2, 61]}},
-            {"id": peer, "alarm": {"local": [1, 60]}},
+        saved = await request("save", **self.compare(base), changes={"zones": [
+            {"id": self.zone["id"], "alarm": [1, 60]},
         ]})
         self.assertTrue(saved["success"], saved)
         owner = self.entry.runtime_data
@@ -353,14 +357,16 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         first_interval, second_interval, second_timer = first._interval, other._interval, other._cancel_timer
         self.assertIsNotNone(first_interval)
         self.assertIsNotNone(second_interval)
-        saved = await request("save", **self.compare(saved["result"]), changes={"common": {"alarm": [1, 61]}})
+        saved = await request("save", **self.compare(saved["result"]), changes={"zones": [
+            {"id": self.zone["id"], "alarm": [1, 61]},
+        ]})
         self.assertTrue(saved["success"], saved)
-        result = saved["result"]["zones"][0]["tanks"]
-        self.assertEqual(result[0]["alarm"], {"use_common": True, "local": [2, 61], "effective": [1, 61]})
-        self.assertEqual(result[1]["alarm"]["effective"], [1, 60])
+        zone = saved["result"]["zones"][0]
+        self.assertEqual(zone["alarm"], [1, 61])
+        # Zone-shared policy: every tank in the zone sees its effective pair changed.
         self.assertIsNot(first._interval, first_interval)
-        self.assertIs(other._interval, second_interval)
-        self.assertIs(other._cancel_timer, second_timer)
+        self.assertIsNot(other._interval, second_interval)
+        self.assertIsNot(other._cancel_timer, second_timer)
         self.assertIs(self.entry.runtime_data, owner)
         self.assertEqual(self.calls, [])
 
@@ -378,7 +384,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
             await release.wait()
 
         with patch.object(settings.store, "async_save", held):
-            pending = asyncio.create_task(request("save", **self.compare(base), changes={"common": {"alarm": [1, 1]}}))
+            pending = asyncio.create_task(request("save", **self.compare(base), changes={"zones": [{"id": self.zone["id"], "alarm": [1, 1]}]}))
             try:
                 await asyncio.wait_for(entered.wait(), 2)
                 self.assertTrue((self.root / ".storage" / settings.store.key).is_file())
@@ -388,6 +394,6 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 reply = await pending
         self.assertEqual(self.error(reply), "unauthorized")
         fresh = (await verifier("get"))["result"]
-        self.assertEqual(fresh["common"]["alarm"], [1, 1])
+        self.assertEqual(fresh["zones"][0]["alarm"], [1, 1])
         self.assertNotEqual(fresh["revision"], base["revision"])
         self.assertEqual(self.calls, [])

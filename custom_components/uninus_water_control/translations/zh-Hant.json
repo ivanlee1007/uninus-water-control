@@ -35,10 +35,13 @@
       "init": {
         "title": "管理水位監測清單",
         "menu_options": {
-          "add_zone": "新增區域", "edit_zone": "重新命名區域", "remove_zone": "移除區域",
-          "add_tank": "新增水箱", "edit_tank": "編輯水箱", "remove_tank": "移除水箱",
-          "card_settings": "共用參數",
-          "common_parameters": "共用預設參數",
+          "add_zone": "新增區域",
+          "edit_zone": "重新命名區域",
+          "remove_zone": "移除區域",
+          "add_tank": "新增水箱",
+          "edit_tank": "編輯水箱",
+          "remove_tank": "移除水箱",
+          "zone_parameters": "區域共用參數",
           "tank_parameters": "水箱個別參數",
           "enroll_topology": "將區域與水箱移轉至整合儲存",
           "topology_status": "區域與水箱移轉狀態"
@@ -55,32 +58,14 @@
       "enroll_topology": {
         "title": "準備移轉區域與水箱",
         "description": "先確認 Home Assistant 備份可用，預留兩次完整重啟 Core 的維護時間，並保持裝置側獨立關斷。送出申請不代表移轉完成，也不代表設備實際已關閉。",
-        "data": {"confirm_device_cutoff": "我已驗證備份，並獨立確認關斷保護及設備的實際安全狀態"}
-      },
-      "common_parameters": {
-        "title": "共用預設參數",
-        "description": "共用值會影響所有沿用共用設定的水箱，以及顯示這些水箱的卡片。目前門檻僅供唯讀預覽，不會啟用自動控制。僅明確儲存才寫入，取消不寫入。",
         "data": {
-          "refill_enabled": "設定共用補水門檻",
-          "refill_lower_m": "補水下限（公尺）",
-          "refill_upper_m": "補水上限（公尺）",
-          "alarm_enabled": "設定共用低液位告警參數",
-          "alarm_lower_m": "低液位告警門檻（公尺）",
-          "alarm_delay_seconds": "低液位告警延遲（秒）"
+          "confirm_device_cutoff": "我已驗證備份，並獨立確認關斷保護及設備的實際安全狀態"
         }
       },
       "save_parameters": {
-        "title": "水箱個別參數",
-        "description": "變更會影響所有顯示此水箱的卡片。可沿用共用設定，或保留此桶的個別成對參數。目前門檻僅供唯讀預覽，不會啟用自動控制。僅明確儲存才寫入，取消不寫入。",
+        "title": "水箱顯示量程",
+        "description": "每桶專屬顯示量程；門檻於區域層級共用，不再個別設定。目前門檻僅供唯讀預覽，不會啟用自動控制。僅明確儲存才寫入，取消不寫入。",
         "data": {
-          "refill_use_common": "沿用共用補水門檻",
-          "refill_enabled": "保留此桶個別補水門檻",
-          "refill_lower_m": "此桶補水下限（公尺）",
-          "refill_upper_m": "此桶補水上限（公尺）",
-          "alarm_use_common": "沿用共用低液位告警參數",
-          "alarm_enabled": "保留此桶個別低液位告警參數",
-          "alarm_lower_m": "此桶低液位告警門檻（公尺）",
-          "alarm_delay_seconds": "此桶低液位告警延遲（秒）",
           "scale_enabled": "設定液位圖量程",
           "scale_max_m": "液位圖最大值（公尺）"
         }
@@ -89,24 +74,34 @@
         "title": "新增區域及其第一個水箱",
         "description": "開關綁定為選填，且此整合不會操作開關。",
         "data": {
-          "zone_name": "區域名稱", "tank_name": "水箱名稱", "level_sensor": "液位感測器",
-          "refill_switch": "補水開關（選填）", "alarm_switch": "警報開關（選填）"
+          "zone_name": "區域名稱",
+          "tank_name": "水箱名稱",
+          "level_sensor": "液位感測器",
+          "refill_switch": "補水開關（選填）",
+          "alarm_switch": "警報開關（選填）"
         }
       },
       "select_target": {
         "title": "選擇區域或水箱",
-        "data": {"zone_id": "區域", "tank_id": "水箱"}
+        "data": {
+          "zone_id": "區域",
+          "tank_id": "水箱"
+        }
       },
       "rename_zone": {
         "title": "重新命名區域",
-        "data": {"zone_name": "區域名稱"}
+        "data": {
+          "zone_name": "區域名稱"
+        }
       },
       "save_tank": {
         "title": "水箱設定",
         "description": "已選擇：{target}。除非明確啟用手動控制，否則開關綁定僅供參考。編輯前請先停止兩個輸出。一次只能啟用一個水箱。",
         "data": {
-          "tank_name": "水箱名稱", "level_sensor": "液位感測器",
-          "refill_switch": "補水開關（選填）", "alarm_switch": "警報開關（選填）",
+          "tank_name": "水箱名稱",
+          "level_sensor": "液位感測器",
+          "refill_switch": "補水開關（選填）",
+          "alarm_switch": "警報開關（選填）",
           "commission_refill": "啟用手動補水",
           "commission_alarm": "啟用手動警報",
           "confirm_device_cutoff": "我已確認每個啟用的輸出皆為獨用，且裝置具備獨立關斷保護",
@@ -121,7 +116,21 @@
       "confirm_remove": {
         "title": "確認移除",
         "description": "確定要移除 {target} 嗎？移除區域時，該區域的所有水箱也會從此整合移除。來源感測器與開關不會變更。",
-        "data": {"confirm": "是，移除所選項目"}
+        "data": {
+          "confirm": "是，移除所選項目"
+        }
+      },
+      "zone_parameters": {
+        "title": "區域共用參數",
+        "description": "共用門檻會套用到本區所有水箱，以及顯示這些水箱的卡片。目前門檻僅供唯讀預覽，不會啟用自動控制。僅明確儲存才寫入，取消不寫入。",
+        "data": {
+          "refill_enabled": "設定區域共用補水門檻",
+          "refill_lower_m": "補水下限（公尺）",
+          "refill_upper_m": "補水上限（公尺）",
+          "alarm_enabled": "設定區域共用低液位告警參數",
+          "alarm_lower_m": "低液位告警門檻（公尺）",
+          "alarm_delay_seconds": "低液位告警延遲（秒）"
+        }
       }
     },
     "error": {
@@ -142,7 +151,7 @@
       "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。"
     },
     "abort": {
-      "card_settings_in_dashboard_editor": "在儀表板選擇「編輯儀表板」，再編輯補水控制卡片。在視覺化卡片編輯器選擇「套用整合設定」。",
+      "card_settings_in_dashboard_editor": "在儀表板選擇「編輯儀表板」，再編輯補水控制卡片，在「補水參數」區編輯門檻與顯示量程。",
       "entry_not_loaded": "控制器未載入。載入後請重新開啟「設定」。",
       "topology_admin_required": "請由啟用中的管理員重新開啟此表單。",
       "topology_writer_unavailable": "目前無法編輯整合設定。請檢查控制器狀態與移轉復原說明。",
@@ -157,14 +166,24 @@
     }
   },
   "exceptions": {
-    "topology_restart_required": {"message": "移轉需要再完整重啟一次 Home Assistant。請保持裝置側關斷。"},
-    "topology_recovery_required": {"message": "需要復原區域與水箱設定。請使用裝置側獨立關斷並確認實際狀態。請由管理員在「設定 → 系統 → 備份」完整還原相符的 Home Assistant 設定備份；還原可能覆蓋其他設定。請勿混用不同時間的備份。"}
+    "topology_restart_required": {
+      "message": "移轉需要再完整重啟一次 Home Assistant。請保持裝置側關斷。"
+    },
+    "topology_recovery_required": {
+      "message": "需要復原區域與水箱設定。請使用裝置側獨立關斷並確認實際狀態。請由管理員在「設定 → 系統 → 備份」完整還原相符的 Home Assistant 設定備份；還原可能覆蓋其他設定。請勿混用不同時間的備份。"
+    }
   },
   "entity": {
     "sensor": {
-      "tank_level": {"name": "{zone} · {tank} 水位"},
-      "refill_status": {"name": "{zone} · {tank} 補水狀態"},
-      "alarm_status": {"name": "{zone} · {tank} 警報狀態"},
+      "tank_level": {
+        "name": "{zone} · {tank} 水位"
+      },
+      "refill_status": {
+        "name": "{zone} · {tank} 補水狀態"
+      },
+      "alarm_status": {
+        "name": "{zone} · {tank} 警報狀態"
+      },
       "refill_preview": {
         "name": "{zone} · {tank} 補水門檻預覽",
         "state": {
@@ -175,15 +194,29 @@
       }
     },
     "binary_sensor": {
-      "low_level_alarm": {"name": "{zone} · {tank} 低液位告警預覽"}
+      "low_level_alarm": {
+        "name": "{zone} · {tank} 低液位告警預覽"
+      }
     },
     "button": {
-      "refill_start": {"name": "{zone} · {tank} 開始補水"},
-      "refill_stop": {"name": "{zone} · {tank} 停止補水"},
-      "refill_reset": {"name": "{zone} · {tank} 清除補水故障"},
-      "alarm_start": {"name": "{zone} · {tank} 啟動警報"},
-      "alarm_stop": {"name": "{zone} · {tank} 停止警報"},
-      "alarm_reset": {"name": "{zone} · {tank} 清除警報故障"}
+      "refill_start": {
+        "name": "{zone} · {tank} 開始補水"
+      },
+      "refill_stop": {
+        "name": "{zone} · {tank} 停止補水"
+      },
+      "refill_reset": {
+        "name": "{zone} · {tank} 清除補水故障"
+      },
+      "alarm_start": {
+        "name": "{zone} · {tank} 啟動警報"
+      },
+      "alarm_stop": {
+        "name": "{zone} · {tank} 停止警報"
+      },
+      "alarm_reset": {
+        "name": "{zone} · {tank} 清除警報故障"
+      }
     }
   }
 }

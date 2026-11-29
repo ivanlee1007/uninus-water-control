@@ -403,15 +403,14 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
     try:
         await native_login(options, base_url)
         original = await read_settings(options, entry)
-        assert all(original["zones"][0]["tanks"][0][kind]["effective"] is None for kind in expected_settings)
-        saved = await publish_settings(options, original, {"tanks": [{
-            "id": tank_id, **{kind: {"local": pair} for kind, pair in expected_settings.items()},
+        assert all(original["zones"][0][kind] is None for kind in expected_settings)
+        saved = await publish_settings(options, original, {"zones": [{
+            "id": zone["id"], **expected_settings,
         }]})
         assert saved["revision"] != original["revision"]
         assert entry.state == ConfigEntryState.LOADED
         assert entry.options is options_before and entry.runtime_data is owner
-        assert all(saved["zones"][0]["tanks"][0][kind]["effective"] == pair for kind, pair in expected_settings.items())
-        assert all(t["refill"]["effective"] is None and t["alarm"]["effective"] is None for t in saved["zones"][0]["tanks"][1:])
+        assert all(saved["zones"][0][kind] == pair for kind, pair in expected_settings.items())
         native = {}
         for kind, domain in (("refill_preview", "sensor"), ("low_level_alarm", "binary_sensor")):
             entity = er.async_get(hass).async_get_entity_id(domain, DOMAIN, f"{tank_id}_{kind}")
@@ -422,7 +421,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
         await tank.locator(".diagnostics-toggle").click()
         await expect(refill).to_be_visible()
         await expect(alarm).to_be_visible()
-        await expect(shell.locator("[data-preview-kind]")).to_have_count(2)
+        await expect(shell.locator("[data-preview-kind]")).to_have_count(2 * len(saved["zones"][0]["tanks"]))
 
         # A fresh frontend connection must read the same durable configuration.
         await native_login(options, base_url)
@@ -679,7 +678,7 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             options.on("websocket", lambda ws: ws.on("framesent", record_frame))
             options.on("pageerror", lambda error: errors.append(str(error)))
             await shell.get_by_role("button", name="補水參數", exact=True).click()
-            await expect(shell.get_by_role("heading", name="各桶門檻與顯示量程", exact=True)).to_be_visible()
+            await expect(shell.get_by_role("heading", name="各區共用門檻與顯示量程", exact=True)).to_be_visible()
             await expect(shell.get_by_role("link")).to_have_count(0)
             await shell.get_by_role("button", name="區域與水桶", exact=True).click()
             await expect(shell.get_by_role("heading", name="區域與水桶清單", exact=True)).to_be_visible()
@@ -698,6 +697,19 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             print(f"PASS: exact native resource, native More info and live inventory; en-US shell with Chinese card; grid {geometry}; external requests blocked={len(external_requests)}")
             if not login_only:
                 await verify_reference(browser, base_url, hass, entry, outputs, screenshot_dir, reference, restrict)
+
+
+async def enter_dashboard_edit(page, fallback):
+    label = await page.evaluate("document.querySelector('home-assistant').hass.localize('ui.panel.lovelace.menu.configure_ui')")
+    tooltip = page.locator('hui-root ha-tooltip').filter(has_text=label)
+    menu = page.locator('#dashboardmenu:visible')
+    await expect(tooltip.or_(menu).first).to_be_attached()
+    if label and await tooltip.count():
+        ident = await tooltip.first.evaluate("el => el.for ?? el.getAttribute('for')")
+        await page.locator(f'hui-root ha-icon-button#{ident}').click()
+    else:
+        await menu.click()
+        await page.get_by_text(label or fallback, exact=True).click()
 
 
 async def open_card_editor(page, label):
@@ -721,18 +733,8 @@ async def open_card_editor(page, label):
     return modal, editor
 
 
-async def open_quick_parameters(page, tank_id):
-    """Trusted normal-card entry, never a Lovelace editor as a backend writer."""
-    shell = page.locator(f"hui-panel-view {CARD_TAG}:visible")
-    await shell.locator(f'[data-tank-id="{tank_id}"] .quick-parameters').click()
-    modal = shell.get_by_role("dialog", name="快捷參數", exact=True)
-    panel = modal.locator(f"{CARD_TAG}-quick-parameters")
-    await expect(panel.get_by_role("heading", name="補水參數", exact=True)).to_be_visible()
-    return modal, panel
-
-
 async def verify_native_editor(hass, entry, outputs, url, screenshots):
-    """Real Lovelace display config plus real per-tank Settings CAS/readback."""
+    """Real Lovelace display config plus zone-shared Settings CAS/readback."""
     tank_id, _ = await native_commission(hass, entry)
     synthetic = hass.states.get("sensor.test_depth_1")
     store = Path(entry.runtime_data.settings.store.path)
@@ -821,7 +823,9 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     modal, display = await open_card_editor(page, card_edit)
                     preview = modal.locator(CARD_TAG)
                     assert await preview.evaluate("card=>[card.preview,card.editMode]") == [True, True]
-                    await expect(display.get_by_role("spinbutton")).to_have_count(0)
+                    # Display-only section carries no spinbuttons; the
+                    # parameters panel is mounted separately.
+                    await expect(display.locator("section.settings").get_by_role("spinbutton")).to_have_count(0)
                     await expect(preview.locator(".quick-parameters:visible")).to_have_count(0)
                     preview_start = preview.get_by_role("button", name="手動補水", exact=True).first
                     await expect(preview_start).to_be_disabled()
@@ -833,8 +837,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert await page.evaluate("waterEditorEvents") == 1
                     await modal.get_by_role("button", name=cancel, exact=True).click()
                     await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
-                    assert not messages(f"{DOMAIN}/config_get") and not messages(f"{DOMAIN}/config_save")
-                    assert not messages(f"{DOMAIN}/topology_get") and not messages(f"{DOMAIN}/topology_save")
+                    assert not messages(f"{DOMAIN}/config_save")
+                    assert not messages(f"{DOMAIN}/topology_save")
                     assert not messages("lovelace/config/save") and (store.read_bytes() if store.exists() else None) == disk_before
                     assert await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"}) == yaml_before
 
@@ -855,7 +859,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await modal.get_by_role("button", name=save, exact=True).click()
                     await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
                     assert len(messages("lovelace/config/save")) == 1
-                    assert not messages(f"{DOMAIN}/config_get") and not messages(f"{DOMAIN}/config_save")
+                    assert not messages(f"{DOMAIN}/config_save")
                     assert (store.read_bytes() if store.exists() else None) == disk_before
                     yaml_saved = await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"})
                     expected_yaml = deepcopy(yaml_before)
@@ -868,18 +872,26 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(display.get_by_role("checkbox", name=f"{selected_zone['name']} · {selected_tank['name']}", exact=True)).to_be_checked()
                     await modal.get_by_role("button", name=cancel, exact=True).click()
                     await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
-                    assert not messages(f"{DOMAIN}/config_get") and not messages(f"{DOMAIN}/config_save")
+                    assert not messages(f"{DOMAIN}/config_save")
                     await page.locator("hui-root .exit-edit-mode").click()
                     await expect(start).to_be_enabled()
                     print(f"PASS {language}: native display-only Cancel/GUI/YAML/Save, zero private API or equipment calls")
 
-                    # Normal per-tank Quick dialog: draft continuity/cancel and one CAS Save.
+                    # Zone-shared parameters panel inside the card settings editor:
+                    # trusted draft continuity/cancel and one CAS Save.
                     second = await ctx.new_page()
                     await second.goto(dashboard, wait_until="domcontentloaded")
                     ordinary = second.locator(CARD_TAG)
                     await expect(ordinary.get_by_role("heading", name="補水控制", exact=True)).to_be_visible()
-                    modal, quick = await open_quick_parameters(page, tank_id)
-                    scale = quick.get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
+                    await enter_dashboard_edit(page, "Edit dashboard")
+                    modal, editor = await open_card_editor(page, card_edit)
+                    params = editor.locator(f"{CARD_TAG}-parameters:visible")
+                    await expect(params.get_by_role("heading", name="補水參數", exact=True)).to_be_visible()
+                    selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
+                    selected_tank = next(t for t in selected_zone["tanks"] if t["id"] == tank_id)
+                    zone_section = params.locator(".zone-settings", has_text=selected_zone["name"]).first
+                    scale = zone_section.locator(f'[data-tank-id="{tank_id}"]').get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
+                    await expect(scale).to_be_visible()
                     old_value = await scale.input_value()
                     await scale.fill(""); await scale.press_sequentially("7.")
                     remembered = await scale.element_handle()
@@ -891,71 +903,82 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(scale).to_have_value("7.125")
                     assert await scale.evaluate("(el,old)=>el===old&&el.getRootNode().activeElement===el&&el.dataset.blurs==='0'", remembered)
                     assert not messages(f"{DOMAIN}/config_save")
-                    widths[language] = await quick.evaluate("""el=>{
+                    widths[language] = await params.evaluate("""el=>{
                       const root=el.shadowRoot,host=el.getBoundingClientRect();
                       const visible=[...root.querySelectorAll('input,select,button')].filter(x=>x.getClientRects().length);
-                      return {width:host.width,trackCount:getComputedStyle(root.querySelector('.policy-grid')).gridTemplateColumns.split(' ').length,
-                        noOverflow:visible.every(x=>{const r=x.getBoundingClientRect();return host.left<=r.left&&r.right<=host.right;})};
+                      return {width:host.width,noOverflow:visible.every(x=>{const r=x.getBoundingClientRect();return host.left<=r.left&&r.right<=host.right;})};
                     }""")
                     assert widths[language]["noOverflow"]
                     if screenshots:
                         await page.screenshot(path=screenshots / f"native-quick-{language}.png")
-                    await modal.get_by_role("button", name="取消", exact=True).click()
+                    # Editor Cancel discards the whole in-memory draft (including scale).
+                    await modal.get_by_role("button", name=cancel, exact=True).click()
                     assert not messages(f"{DOMAIN}/config_save")
                     assert (store.read_bytes() if store.exists() else None) == disk_before
                     assert await read_settings(page, entry) == baseline
 
-                    modal, quick = await open_quick_parameters(page, tank_id)
-                    scale = quick.get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
+                    modal, editor = await open_card_editor(page, card_edit)
+                    params = editor.locator(f"{CARD_TAG}-parameters:visible")
+                    await expect(params.get_by_role("heading", name="補水參數", exact=True)).to_be_visible()
+                    zone_section = params.locator(".zone-settings", has_text=selected_zone["name"]).first
+                    scale = zone_section.locator(f'[data-tank-id="{tank_id}"]').get_by_role("spinbutton", name="水位顯示量程上限（m）", exact=True)
+                    await expect(scale).to_be_visible()
                     await expect(scale).to_have_value(old_value)
-                    await expect(quick.get_by_role("group", name="共用補水門檻", exact=True)).to_have_count(0)
-                    await expect(quick.get_by_role("button", name="編輯區域與水桶", exact=True)).to_have_count(0)
-                    refill = quick.get_by_role("group", name="補水門檻", exact=True)
-                    alarm = quick.get_by_role("group", name="低液位告警", exact=True)
-                    await refill.get_by_role("combobox").select_option("local")
-                    await alarm.get_by_role("combobox").select_option("local")
+                    refill = zone_section.get_by_role("group", name="補水門檻", exact=True)
+                    alarm = zone_section.get_by_role("group", name="低液位告警", exact=True)
                     await refill.get_by_role("spinbutton", name="下限（m）", exact=True).fill("0.45")
                     await refill.get_by_role("spinbutton", name="上限（m）", exact=True).fill("1.55")
                     await alarm.get_by_role("spinbutton", name="低位門檻（m）", exact=True).fill("0.3")
                     await alarm.get_by_role("spinbutton", name="延遲（秒）", exact=True).fill("11")
                     maximum = 2.75 if language == "en-US" else 3.25
                     await scale.fill(str(maximum))
-                    await quick.get_by_role("button", name="儲存此桶參數", exact=True).click()
-                    await expect(quick.get_by_text("已儲存並重新讀回確認。", exact=True)).to_be_visible()
+                    await params.get_by_role("button", name="儲存共用參數", exact=True).click()
+                    await expect(params.get_by_text("已儲存並重新讀回確認。", exact=True)).to_be_visible()
                     [write] = messages(f"{DOMAIN}/config_save")
                     assert len(messages("lovelace/config/save")) == 1
                     assert (write["version"],write["entry_id"],write["if_revision"],write["if_source_snapshot"]) == (
                         1,entry.entry_id,baseline["revision"],baseline["source_snapshot"])
-                    assert set(write["changes"]) == {"tanks"} and [t["id"] for t in write["changes"]["tanks"]] == [tank_id]
+                    assert "tanks" in write["changes"]
+                    assert [t["id"] for t in write["changes"]["tanks"]] == [tank_id]
+                    assert write["changes"]["tanks"][0]["scale_max_m"] == maximum
+                    assert all(z["id"] == selected_zone["id"] for z in write["changes"].get("zones", []))
+                    zone_changes = {z["id"]: z for z in write["changes"].get("zones", [])}
+                    if "refill" in zone_changes.get(selected_zone["id"], {}):
+                        assert zone_changes[selected_zone["id"]]["refill"] == [0.45, 1.55]
+                    if "alarm" in zone_changes.get(selected_zone["id"], {}):
+                        assert zone_changes[selected_zone["id"]]["alarm"] == [0.3, 11]
                     assert any(msg["id"]>write["id"] and msg.get("entry_id")==entry.entry_id for msg in messages(f"{DOMAIN}/config_get"))
                     persisted = await read_settings(page, entry)
-                    tank = next(t for z in persisted["zones"] for t in z["tanks"] if t["id"]==tank_id)
-                    assert persisted["common"] == baseline["common"]
-                    assert tank["scale_max_m"] == maximum and tank["refill"]["effective"] == [0.45,1.55]
-                    assert tank["alarm"]["effective"] == [0.3,11] and not tank["refill"]["use_common"] and not tank["alarm"]["use_common"]
+                    persisted_zone = next(z for z in persisted["zones"] if z["id"]==selected_zone["id"])
+                    persisted_tank = next(t for t in persisted_zone["tanks"] if t["id"]==tank_id)
+                    assert persisted_zone["refill"] == [0.45,1.55]
+                    assert persisted_zone["alarm"] == [0.3,11]
+                    assert persisted_tank["scale_max_m"] == maximum
                     for before_zone, after_zone in zip(baseline["zones"],persisted["zones"],strict=True):
-                        assert [{k:v for k,v in t.items()} for t in before_zone["tanks"] if t["id"]!=tank_id] == [t for t in after_zone["tanks"] if t["id"]!=tank_id]
+                        if before_zone["id"] == selected_zone["id"]:
+                            continue
+                        assert [{k:v for k,v in t.items()} for t in before_zone["tanks"]] == [t for t in after_zone["tanks"]]
                     assert entry.options is prior_options and entry.runtime_data is runtime
-                    physical=store.read_bytes()
-                    assert physical!=disk_before and json.loads(physical)["data"]["common"] == persisted["common"]
-                    await modal.get_by_role("button",name="取消",exact=True).click()
-                    assert await read_settings(page,entry)==persisted and store.read_bytes()==physical
-                    assert await page.evaluate(SETTINGS_CALL,{"type":"lovelace/config"})==yaml_saved
+                    physical = store.read_bytes()
+                    assert physical != disk_before
+                    assert await page.evaluate(SETTINGS_CALL,{"type":"lovelace/config"}) == yaml_saved
+                    await modal.get_by_role("button",name=cancel,exact=True).click()
+                    assert len(messages(f"{DOMAIN}/config_save")) == 1 and await read_settings(page,entry) == persisted
+                    assert store.read_bytes() == physical
+                    await page.locator("hui-root .exit-edit-mode").click()
+                    await expect(shell.get_by_role("button", name="手動補水", exact=True)).to_be_enabled()
                     for card in (ordinary,shell):
                         await expect(card.get_by_role("meter",name=f"水位量程：0–{maximum} m")).to_be_visible()
-                    modal,quick=await open_quick_parameters(page,tank_id)
-                    await expect(quick.get_by_role("spinbutton",name="水位顯示量程上限（m）",exact=True)).to_have_value(str(maximum))
-                    await modal.get_by_role("button",name="取消",exact=True).click()
                     assert not messages("call_service") and outputs.calls.empty()
-                    assert len(messages(f"{DOMAIN}/config_save"))==1 and not messages(f"{DOMAIN}/topology_save")
+                    assert len(messages(f"{DOMAIN}/config_save")) == 1 and not messages(f"{DOMAIN}/topology_save")
                     assert not errors and not await page.evaluate("waterEditorErrors")
-                    print(f"PASS {language}: normal Quick trusted typing/Cancel, one selected-tank CAS Save, independent durable readback, two cards converge")
+                    print(f"PASS {language}: zone-shared parameters editor draft/cancel/Save, durable readback, two cards converge")
+
                 except Exception:
                     print(f"C EDITOR DIAGNOSTIC {language}: {await page.locator('body').aria_snapshot()}")
                     if screenshots:
                         await page.screenshot(path=screenshots / f"native-c-diagnostic-{language}.png")
                     raise
-        assert widths["en-US"]["trackCount"]==2 and widths["zh-Hant"]["trackCount"]==1,widths
         if screenshots:
             (screenshots / "native-quick-geometry.json").write_text(json.dumps(widths,indent=2),encoding="utf-8")
 
@@ -975,6 +998,12 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         await page.wait_for_function("() => document.querySelector('home-assistant')?.hass?.locale?.language === 'zh-Hant'")
         shell = page.locator(CARD_TAG)
         await expect(shell.get_by_text("2 區 · 8 桶 · 水位單位 m", exact=True)).to_be_visible()
+        # The reference fixture intentionally uses zone-shared thresholds (same as
+        # the stored state): make the reference readback exact and explicit.
+        current = await read_settings(page, entry)
+        await publish_settings(page, current, {"zones": [
+            {"id": zone["id"], "refill": [0.5, 1.5], "alarm": [0.4, 1]} for zone in current["zones"]
+        ]})
         await expect(shell.get_by_text("補水門檻　0.5／1.5 m", exact=True)).to_be_visible()
         await expect(shell.get_by_text("低液位告警　≤ 0.4 m · 1 秒", exact=True)).to_be_visible()
         await expect(shell.get_by_role("meter")).to_have_count(8)

@@ -16,21 +16,19 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
     saved = native.NativeWaterControlTest.saved
     edit_tank = native.NativeWaterControlTest.edit_tank
 
-    async def prepared(self, use_common=False):
+    async def prepared(self):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
         view = (await request('get'))['result']
         ident = view['zones'][0]['tanks'][0]['id']
         saved = await request('save', **compare(view), changes={
-            'common': {'refill': [0.5, 3], 'alarm': [0.3, 7]},
-            'tanks': [{'id':ident, 'scale_max_m':8,
-                       'refill':{'use_common':use_common,'local':[0.4,2]},
-                       'alarm':{'use_common':use_common,'local':[0.2,5]}}]})
+            'zones': [{'id': view['zones'][0]['id'], 'refill': [0.5, 3], 'alarm': [0.3, 7]}],
+            'tanks': [{'id': ident, 'scale_max_m': 8}]})
         self.assertTrue(saved['success'], saved)
         return entry, request, saved['result'], ident
 
-    async def retention(self, use_common):
-        entry, request, before, ident = await self.prepared(use_common)
+    async def retention(self):
+        entry, request, before, ident = await self.prepared()
         path = Path(entry.runtime_data.settings.store.path)
         original = path.read_bytes()
         await self.saved(await self.edit_tank(entry, ident), tank_name='Storage rebound', level_sensor='sensor.backup')
@@ -40,23 +38,17 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
         old, new = before['zones'][0]['tanks'][0], after['zones'][0]['tanks'][0]
         self.assertEqual(new['id'], ident)
         self.assertEqual(after['zones'][0]['id'], before['zones'][0]['id'])
-        self.assertEqual(after['common'], before['common'])
         form = await self.submit(await self.option(entry,'tank_parameters'),tank_id=ident)
         fields = {str(k):k.description.get('suggested_value') for k in form['data_schema'].schema}
         self.hass.config_entries.options.async_abort(form['flow_id'])
-        print('B1_MATRIX', json.dumps({'common_mode':use_common,'before':old,'after':new,'reopen':fields,
+        print('B1_MATRIX', json.dumps({'before':old,'after':new,'reopen':fields,
                                       'store_unchanged':path.read_bytes()==original}))
         for field in ('scale_max_m','refill','alarm'):
             with self.subTest(field=field): self.assertEqual(new[field],old[field])
         with self.subTest(reopen='scale'): self.assertEqual(fields['scale_max_m'],8)
-        for kind in ('refill','alarm'):
-            with self.subTest(reopen=kind): self.assertEqual(fields[kind+'_use_common'],use_common)
 
-    async def test_local_scale_and_reopen_after_explicit_rebind(self):
-        await self.retention(False)
-
-    async def test_use_common_keeps_local_pairs_scale_and_reopen_after_explicit_rebind(self):
-        await self.retention(True)
+    async def test_scale_and_zone_policy_reopen_after_explicit_rebind(self):
+        await self.retention()
 
     async def test_cancel_rebind_draft_zero_options_or_settings_writes(self):
         entry, request, view, ident = await self.prepared()
@@ -83,7 +75,7 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
         self.assertEqual((await request('get'))['result'],view)
 
     async def test_repeated_rebind_then_numeric_save_consumes_bridge_and_native_edit_prunes(self):
-        entry, request, view, ident = await self.prepared(True)
+        entry, request, view, ident = await self.prepared()
         path = Path(entry.runtime_data.settings.store.path)
         original = path.read_bytes()
         for source in ('sensor.backup', 'sensor.third'):
@@ -157,7 +149,7 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
 
     async def test_disabled_legacy_rebind_preserves_overlay_on_reenable(self):
         from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-        entry, request, view, ident = await self.prepared(True)
+        entry, request, view, ident = await self.prepared()
         path = Path(entry.runtime_data.settings.store.path)
         original = path.read_bytes()
         self.assertTrue(await self.hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER))
@@ -174,7 +166,7 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
     async def test_failed_numeric_save_keeps_valid_bridge_and_parameters(self):
         from unittest.mock import patch
         from homeassistant.util.file import WriteError
-        entry, request, view, ident = await self.prepared(True)
+        entry, request, view, ident = await self.prepared()
         await self.saved(await self.edit_tank(entry, ident), tank_name='Storage', level_sensor='sensor.backup')
         current = (await request('get'))['result']
         settings = entry.runtime_data.settings
@@ -225,7 +217,7 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
         self.assertEqual(path.read_bytes(), original)
 
     async def test_bridge_is_consumed_before_owned_topology_validation(self):
-        entry, request, view, ident = await self.prepared(True)
+        entry, request, view, ident = await self.prepared()
         await self.saved(await self.edit_tank(entry, ident), tank_name='Storage', level_sensor='sensor.backup')
         # Real preparer and native witness; fresh-process lifecycle is separate.
         result = await self.submit(await self.option(entry, 'enroll_topology'), confirm_device_cutoff=True)
@@ -235,7 +227,9 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
         await prepared._async_prepare_topology()
         data = await prepared._async_read_file()
         self.assertEqual(data['tanks'][0]['scale_max_m'], 8)
-        self.assertEqual(data['tanks'][0]['refill'], {'use_common':True, 'local':[0.4,2]})
-        self.assertEqual(data['tanks'][0]['alarm'], {'use_common':True, 'local':[0.2,5]})
+        self.assertEqual(data['zones'][0]['refill'], [0.5, 3])
+        self.assertEqual(data['zones'][0]['alarm'], [0.3, 7])
+        self.assertNotIn('refill', data['tanks'][0])
+        self.assertNotIn('alarm', data['tanks'][0])
         self.assertNotIn('parameter_provenance', entry.options)
         self.assertNotIn('parameter_provenance', data['topology'])

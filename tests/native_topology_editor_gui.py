@@ -169,7 +169,9 @@ async def run(root, entry_id):
                 await expect(preview).to_be_disabled()
                 await preview.dispatch_event('click')
                 await expect(display.get_by_role('button', name='編輯區域與水桶', exact=True)).to_have_count(0)
-                await expect(display.get_by_role('spinbutton')).to_have_count(0)
+                # The display section has no operational/topology writer (the
+                # parameters panel is mounted separately and is exercised below).
+                await expect(display.locator('section.settings').get_by_role('spinbutton')).to_have_count(0)
                 await display.get_by_role('checkbox', name='顯示詳細狀態', exact=True).check()
                 assert not writes and image.read_bytes() == before
                 await modal.get_by_role('button', name='Cancel', exact=True).press('Enter')
@@ -305,8 +307,11 @@ async def same_name_replacement(page, entry_id, image, registry, hass, source, p
 
 
 async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes):
-    modal, quick = await gui.open_quick_parameters(page, tank_id)
-    draft = quick.get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
+    await enter_dashboard_edit(page, 'Edit dashboard')
+    modal, editor = await gui.open_card_editor(page, 'Edit')
+    quick = editor.locator(f'{gui.CARD_TAG}-parameters:visible')
+    await expect(quick.get_by_role('heading', name='補水參數', exact=True)).to_be_visible()
+    draft = quick.locator(f'[data-tank-id="{tank_id}"]').get_by_role('spinbutton', name='水位顯示量程上限（m）', exact=True)
     await draft.fill('2.75')
     before = await gui.read_settings(page, entry)
     assert not writes
@@ -316,7 +321,7 @@ async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes)
     await other.close()
     assert latest['revision'] != before['revision'] and latest['source_snapshot'] == before['source_snapshot']
     physical = image.read_bytes()
-    apply = quick.get_by_role('button', name='儲存此桶參數', exact=True)
+    apply = quick.get_by_role('button', name='儲存共用參數', exact=True)
     await apply.click()
     await expect(quick.get_by_text('設定已被變更', exact=False)).to_be_visible()
     await expect(apply).to_be_disabled()
@@ -345,7 +350,7 @@ async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes)
     await quick.get_by_role('button', name='重新讀取（捨棄草稿）', exact=True).click()
     await expect(draft).to_have_value('4.75'); await expect(panel).to_have_count(0); await expect(apply).to_be_disabled()
     assert len(writes) == 1 and image.read_bytes() == physical
-    await modal.get_by_role('button', name='取消', exact=True).click()
+    await modal.get_by_role('button', name='Cancel', exact=True).click()
     assert len(writes) == 1 and image.read_bytes() == physical
     print('NATIVE_CONFLICT_OK real Quick stale_revision, original CAS/draft preserved, explicit current review/discard, zero replay', flush=True)
 

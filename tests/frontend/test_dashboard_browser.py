@@ -68,7 +68,7 @@ def browser_page():
         # of using file absence or undefined registration as the RED assertion.
         if DASHBOARD.is_file():
             page.add_script_tag(content=DASHBOARD.read_text(encoding="utf-8"), type="module")
-            page.evaluate("customElements.whenDefined('uninus-water-dashboard').then(() => undefined)")
+            page.evaluate("Promise.all([customElements.whenDefined('uninus-water-dashboard'), customElements.whenDefined('uninus-water-dashboard-parameters')]).then(() => undefined)")
         yield page
         assert not failures
         assert not network
@@ -177,7 +177,8 @@ def test_overview_summarizes_per_tank_previews_without_inventing_scale_or_output
     assert first.get_by_text("未設定水位量程", exact=True).is_visible()
     page.get_by_role("button", name="補水參數", exact=True).click()
     assert page.get_by_role("link").count() == 0
-    assert "快捷參數" in page.get_by_role("region", name="補水參數").inner_text()
+    assert "補水門檻（共用）：未設定" in page.get_by_role("region", name="補水參數").inner_text()
+    assert "低液位告警（共用）：未設定" in page.get_by_role("region", name="補水參數").inner_text()
     assert page.locator("input,select").count() == 0
     page.evaluate("""() => {
         states['binary_sensor.low'] = {...states['binary_sensor.low'], state: 'off'};
@@ -274,10 +275,11 @@ def test_mixed_thresholds_stay_on_their_own_validated_tanks(browser_page):
         assert tank.get_by_role("button", name="低液位告警預覽無法取得", exact=True).is_disabled()
     page.get_by_role("button", name="補水參數", exact=True).click()
     parameters = page.get_by_role("region", name="補水參數", exact=True)
-    for i in (1, 2):
-        assert parameters.get_by_text(f"補水門檻　{i}／{i+1} m", exact=True).is_visible()
-        assert parameters.get_by_text(f"低液位告警　≤ {i} m · 5 秒", exact=True).is_visible()
-    assert not page.locator(".tank").get_by_text("補水門檻　3／4 m", exact=True).count()
+    # Mixed per-tank values in one zone cannot be shared honestly: the tab shows unset.
+    assert parameters.get_by_text("補水門檻（共用）：未設定").is_visible()
+    assert parameters.get_by_text("低液位告警（共用）：未設定").is_visible()
+    assert not parameters.get_by_text("補水門檻　1／2 m", exact=True).count()
+    assert parameters.get_by_text("各區共用門檻與顯示量程", exact=True).is_visible()
 
 
 def test_tank_readout_uses_a_vessel_without_claiming_a_measured_scale(browser_page):
@@ -716,12 +718,12 @@ def test_approved_console_has_chinese_tabs_and_two_truthful_action_slots(browser
     old = tank.element_handle()
     parameters.click()
     assert parameters.get_attribute("aria-pressed") == "true"
-    assert page.get_by_role("heading", name="各桶門檻與顯示量程", exact=True).is_visible()
+    assert page.get_by_role("heading", name="各區共用門檻與顯示量程", exact=True).is_visible()
     assert page.get_by_role("region", name="補水參數", exact=True).get_by_text("水位量程：0–2.5 m", exact=True).is_visible()
     assert not tank.is_visible()
     devices.click()
     assert page.get_by_role("heading", name="區域與水桶清單", exact=True).is_visible()
-    assert not page.get_by_role("heading", name="各桶門檻與顯示量程", exact=True).is_visible()
+    assert not page.get_by_role("heading", name="各區共用門檻與顯示量程", exact=True).is_visible()
     assert page.get_by_text("東 1 桶", exact=True).last.is_visible()
     total.click()
     assert tank.evaluate("(node, old) => node === old", old)

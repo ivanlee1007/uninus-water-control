@@ -37,7 +37,8 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
 
     async def opened(self, entry, tank_id=None):
         if tank_id is None:
-            return await self.option(entry, 'common_parameters')
+            zone_id = entry.data['zones'][0]['id']
+            return await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
         return await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
 
     async def save_delta(self, entry, form, fields, expected):
@@ -64,7 +65,7 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
                                        {'tanks': [{'id': ident, 'scale_max_m': 3.0}]})
         self.assertEqual(compare(before), {k: message[k] for k in compare(before)})
         after = (await request('get'))['result']['zones'][0]['tanks'][0]
-        self.assertEqual(after['alarm'], before['zones'][0]['tanks'][0]['alarm'])
+        self.assertEqual(after['alarm'], before['zones'][0]['alarm'])
         self.assertEqual(after['scale_max_m'], 3.0)
         disk = Path(entry.runtime_data.settings.store.path).read_bytes()
         self.assertIn(b'2147483648.0', disk)
@@ -74,58 +75,63 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         form = await self.opened(entry, ident)
         await self.save_delta(entry, form, self.shown(form) | {'scale_max_m': 3.0},
                               {'tanks': [{'id': ident, 'scale_max_m': 3.0}]})
-        tank = (await request('get'))['result']['zones'][0]['tanks'][0]
-        self.assertEqual(tank['refill']['local'], [-sys.float_info.max, sys.float_info.max])
-        self.assertEqual(tank['alarm']['local'], [sys.float_info.max, sys.float_info.max])
+        zone = (await request('get'))['result']['zones'][0]
+        self.assertEqual(zone['refill'], [-sys.float_info.max, sys.float_info.max])
+        self.assertEqual(zone['alarm'], [sys.float_info.max, sys.float_info.max])
 
     async def test_mode_only_retains_local_and_can_return_from_inheritance(self):
         entry, ident, request = await self.legacy()
         base = (await request('get'))['result']
-        self.assertTrue((await request('save', **compare(base), changes={'common': {'alarm': [0.2, 10]}}))['success'])
-        for inherit in (True, False):
-            form = await self.opened(entry, ident)
-            await self.save_delta(entry, form, self.shown(form) | {'alarm_use_common': inherit},
-                                  {'tanks': [{'id': ident, 'alarm': {'use_common': inherit}}]})
-            tank = (await request('get'))['result']['zones'][0]['tanks'][0]
-            self.assertEqual(tank['alarm']['local'], [0.3, 2147483648.0])
-            self.assertEqual(tank['alarm']['effective'], [0.2, 10] if inherit else [0.3, 2147483648.0])
+        zone_id = base['zones'][0]['id']
+        self.assertTrue((await request('save', **compare(base), changes={'zones': [{'id': zone_id, 'alarm': [0.2, 10]}]}))['success'])
+        form = await self.opened(entry)
+        await self.save_delta(entry, form, self.shown(form) | {'refill_lower_m': 0.4, 'refill_upper_m': 0.5},
+                              {'zones': [{'id': zone_id, 'refill': [0.4, 0.5]}]})
+        zone = (await request('get'))['result']['zones'][0]
+        self.assertEqual(zone['alarm'], [0.2, 10])
+        self.assertEqual(zone['refill'], [0.4, 0.5])
 
     async def test_unrelated_local_pair_edit_is_whole_pair_and_disable_is_none(self):
         entry, ident, request = await self.legacy()
-        form = await self.opened(entry, ident)
+        base = (await request('get'))['result']
+        zone_id = base['zones'][0]['id']
+        form = await self.opened(entry)
         # Omitted fields retain snapshot values, not implicit disabled/default values.
+        shown = self.shown(form)
+        self.assertEqual(shown['alarm_delay_seconds'], 2147483648.0)
         await self.save_delta(entry, form, {'refill_upper_m': 4.0},
-                              {'tanks': [{'id': ident, 'refill': {'local': [-0.3, 4.0]}}]})
-        form = await self.opened(entry, ident)
+                              {'zones': [{'id': zone_id, 'refill': [-0.3, 4.0]}]})
+        form = await self.opened(entry)
         await self.save_delta(entry, form, {'alarm_enabled': False},
-                              {'tanks': [{'id': ident, 'alarm': {'local': None}}]})
-        tank = (await request('get'))['result']['zones'][0]['tanks'][0]
-        self.assertIsNone(tank['alarm']['local'])
-        self.assertEqual(tank['refill']['local'], [-0.3, 4.0])
+                              {'zones': [{'id': zone_id, 'alarm': None}]})
+        zone = (await request('get'))['result']['zones'][0]
+        self.assertIsNone(zone['alarm'])
+        self.assertEqual(zone['refill'], [-0.3, 4.0])
 
     async def test_common_preserves_existing_finite_numbers(self):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
         before = (await request('get'))['result']
-        self.assertTrue((await request('save', **compare(before), changes={'common': {'refill': [0, 2]}}))['success'])
-        # Explicit fixture: a supported old stored common pair, not a new API edit.
+        zone_id = (await request('get'))['result']['zones'][0]['id']
+        self.assertTrue((await request('save', **compare(before), changes={'zones': [{'id': zone_id, 'refill': [0, 2]}]}))['success'])
+        # Explicit fixture: a supported old stored zone pair, not a new API edit.
         settings = entry.runtime_data.settings
         image = deepcopy(settings.data)
-        image['common']['refill'] = [-sys.float_info.max, sys.float_info.max]
+        image['zones'][0]['refill'] = [-sys.float_info.max, sys.float_info.max]
         await settings.store.async_save(image)
         self.assertTrue((await request('get'))['success'])
         form = await self.opened(entry)
         await self.save_delta(entry, form, self.shown(form) | {
             'alarm_enabled': True, 'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10},
-            {'common': {'alarm': [0.2, 10]}})
+            {'zones': [{'id': zone_id, 'alarm': [0.2, 10]}]})
         current = (await request('get'))['result']
-        self.assertEqual(current['common']['refill'], image['common']['refill'])
+        self.assertEqual(current['zones'][0]['refill'], image['zones'][0]['refill'])
         form = await self.opened(entry)
-        await self.save_delta(entry, form, {'refill_enabled': False}, {'common': {'refill': None}})
+        await self.save_delta(entry, form, {'refill_enabled': False}, {'zones': [{'id': zone_id, 'refill': None}]})
 
     async def test_new_oversized_edit_rejected_and_error_retains_original_cas(self):
         entry, ident, request = await self.legacy(100.0)
-        form = await self.opened(entry, ident)
+        form = await self.opened(entry)
         baseline = (await request('get'))['result']
         path = Path(entry.runtime_data.settings.store.path)
         before = path.read_bytes() if path.exists() else None

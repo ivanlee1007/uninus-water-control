@@ -128,8 +128,8 @@ class TankLevel(SensorEntity):
     def _refresh_display(self) -> bool:
         """Update only the public effective display fields."""
         policy = self._entry.runtime_data.settings.tank_view(self._tank)
-        display = {"version": 1, **{kind: tuple(policy[kind]["effective"]) for kind in PAIRS
-                                   if policy[kind]["effective"] is not None}}
+        display = {"version": 1, **{kind: tuple(policy[kind]) for kind in PAIRS
+                                   if policy[kind] is not None}}
         if policy["scale_max_m"] is not None:
             display["scale_max_m"] = policy["scale_max_m"]
         extra = self._attr_extra_state_attributes

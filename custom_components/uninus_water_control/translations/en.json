@@ -35,10 +35,13 @@
       "init": {
         "title": "Manage the water inventory",
         "menu_options": {
-          "add_zone": "Add zone", "edit_zone": "Rename zone", "remove_zone": "Remove zone",
-          "add_tank": "Add tank", "edit_tank": "Edit tank", "remove_tank": "Remove tank",
-          "card_settings": "Common parameters",
-          "common_parameters": "Common parameter defaults",
+          "add_zone": "Add zone",
+          "edit_zone": "Rename zone",
+          "remove_zone": "Remove zone",
+          "add_tank": "Add tank",
+          "edit_tank": "Edit tank",
+          "remove_tank": "Remove tank",
+          "zone_parameters": "Zone shared parameters",
           "tank_parameters": "Tank parameters",
           "enroll_topology": "Transfer topology to the integration store",
           "topology_status": "Topology transfer status"
@@ -55,58 +58,50 @@
       "enroll_topology": {
         "title": "Prepare a topology transfer",
         "description": "Make a verified Home Assistant backup and reserve a maintenance window for two full Core restarts. Keep the device-side cutoff engaged. This request is not confirmation that migration completed or that the equipment is physically off.",
-        "data": {"confirm_device_cutoff": "I have a verified backup and independently confirmed the cutoff and safe physical state"}
-      },
-      "common_parameters": {
-        "title": "Common parameter defaults",
-        "description": "These defaults affect all tanks that use common settings, on every card. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancelling does not write.",
         "data": {
-          "refill_enabled": "Set common refill thresholds",
-          "refill_lower_m": "Refill lower threshold (m)",
-          "refill_upper_m": "Refill upper threshold (m)",
-          "alarm_enabled": "Set common low-level alarm parameters",
-          "alarm_lower_m": "Low-level alarm threshold (m)",
-          "alarm_delay_seconds": "Low-level alarm delay (seconds)"
+          "confirm_device_cutoff": "I have a verified backup and independently confirmed the cutoff and safe physical state"
         }
       },
       "save_parameters": {
-        "title": "Tank parameters",
-        "description": "Changes affect every card displaying this tank. Use common settings or retain independent local pairs. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancelling does not write.",
+        "title": "Tank display scale",
+        "description": "Per-tank display scale; thresholds are shared at the zone level and are not configured per tank. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancel writes nothing.",
         "data": {
-          "refill_use_common": "Use common refill thresholds",
-          "refill_enabled": "Keep local refill thresholds",
-          "refill_lower_m": "Local refill lower threshold (m)",
-          "refill_upper_m": "Local refill upper threshold (m)",
-          "alarm_use_common": "Use common low-level alarm parameters",
-          "alarm_enabled": "Keep local low-level alarm parameters",
-          "alarm_lower_m": "Local low-level alarm threshold (m)",
-          "alarm_delay_seconds": "Local low-level alarm delay (seconds)",
-          "scale_enabled": "Set a liquid-level graph scale",
-          "scale_max_m": "Liquid-level graph maximum (m)"
+          "scale_enabled": "Set the tank display scale",
+          "scale_max_m": "Tank display scale maximum (m)"
         }
       },
       "add_zone": {
         "title": "Add a zone and its first tank",
         "description": "Switch bindings are optional and are not operated by this integration.",
         "data": {
-          "zone_name": "Zone name", "tank_name": "Tank name", "level_sensor": "Liquid-level sensor",
-          "refill_switch": "Refill switch (optional)", "alarm_switch": "Alarm switch (optional)"
+          "zone_name": "Zone name",
+          "tank_name": "Tank name",
+          "level_sensor": "Liquid-level sensor",
+          "refill_switch": "Refill switch (optional)",
+          "alarm_switch": "Alarm switch (optional)"
         }
       },
       "select_target": {
         "title": "Choose a zone or tank",
-        "data": {"zone_id": "Zone", "tank_id": "Tank"}
+        "data": {
+          "zone_id": "Zone",
+          "tank_id": "Tank"
+        }
       },
       "rename_zone": {
         "title": "Rename zone",
-        "data": {"zone_name": "Zone name"}
+        "data": {
+          "zone_name": "Zone name"
+        }
       },
       "save_tank": {
         "title": "Tank settings",
         "description": "Selection: {target}. Switch bindings are references unless you explicitly commission manual control. Stop both outputs before editing. Only one tank can be commissioned.",
         "data": {
-          "tank_name": "Tank name", "level_sensor": "Liquid-level sensor",
-          "refill_switch": "Refill switch (optional)", "alarm_switch": "Alarm switch (optional)",
+          "tank_name": "Tank name",
+          "level_sensor": "Liquid-level sensor",
+          "refill_switch": "Refill switch (optional)",
+          "alarm_switch": "Alarm switch (optional)",
           "commission_refill": "Commission manual refill",
           "commission_alarm": "Commission manual alarm",
           "confirm_device_cutoff": "I verified exclusive outputs and an independent device cutoff for each enabled role",
@@ -121,7 +116,21 @@
       "confirm_remove": {
         "title": "Confirm removal",
         "description": "Remove {target}? Removing a zone also removes all its tanks from this integration. Source sensors and switches are not changed.",
-        "data": {"confirm": "Yes, remove this selection"}
+        "data": {
+          "confirm": "Yes, remove this selection"
+        }
+      },
+      "zone_parameters": {
+        "title": "Zone shared parameters",
+        "description": "Shared thresholds apply to every tank in this zone and every card showing them. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancel writes nothing.",
+        "data": {
+          "refill_enabled": "Set zone shared refill thresholds",
+          "refill_lower_m": "Refill lower threshold (m)",
+          "refill_upper_m": "Refill upper threshold (m)",
+          "alarm_enabled": "Set zone shared low-level alarm parameters",
+          "alarm_lower_m": "Low-level alarm threshold (m)",
+          "alarm_delay_seconds": "Low-level alarm delay (seconds)"
+        }
       }
     },
     "error": {
@@ -142,7 +151,7 @@
       "level_source_changed": "The sensor at this entity ID changed while the form was open. Review the selection. To use the replacement at the previous entity ID, reopen this form and select it again."
     },
     "abort": {
-      "card_settings_in_dashboard_editor": "Open the dashboard, enter Edit dashboard, then edit the Water Control card. Use Apply integration settings in the visual card editor.",
+      "card_settings_in_dashboard_editor": "Open the dashboard, enter Edit dashboard, then edit the Water Control card and use the Refill parameters section for thresholds and display scale.",
       "entry_not_loaded": "The controller is not loaded. Reopen Configure after it is loaded.",
       "topology_admin_required": "An active administrator must reopen this form.",
       "topology_writer_unavailable": "The integration settings are unavailable for editing. Check the controller status and the topology recovery instructions.",
@@ -157,14 +166,24 @@
     }
   },
   "exceptions": {
-    "topology_restart_required": {"message": "Topology transfer requires another full Home Assistant restart. Keep the device-side cutoff engaged."},
-    "topology_recovery_required": {"message": "Topology recovery required. Use the independent device cutoff and verify the physical state. An administrator must restore the matching Home Assistant settings backup as a whole in Settings → System → Backups; restore can replace other settings. Do not mix backup snapshots."}
+    "topology_restart_required": {
+      "message": "Topology transfer requires another full Home Assistant restart. Keep the device-side cutoff engaged."
+    },
+    "topology_recovery_required": {
+      "message": "Topology recovery required. Use the independent device cutoff and verify the physical state. An administrator must restore the matching Home Assistant settings backup as a whole in Settings → System → Backups; restore can replace other settings. Do not mix backup snapshots."
+    }
   },
   "entity": {
     "sensor": {
-      "tank_level": {"name": "{zone} · {tank} water level"},
-      "refill_status": {"name": "{zone} · {tank} refill status"},
-      "alarm_status": {"name": "{zone} · {tank} alarm status"},
+      "tank_level": {
+        "name": "{zone} · {tank} water level"
+      },
+      "refill_status": {
+        "name": "{zone} · {tank} refill status"
+      },
+      "alarm_status": {
+        "name": "{zone} · {tank} alarm status"
+      },
       "refill_preview": {
         "name": "{zone} · {tank} refill threshold preview",
         "state": {
@@ -175,15 +194,29 @@
       }
     },
     "binary_sensor": {
-      "low_level_alarm": {"name": "{zone} · {tank} low-level alarm preview"}
+      "low_level_alarm": {
+        "name": "{zone} · {tank} low-level alarm preview"
+      }
     },
     "button": {
-      "refill_start": {"name": "{zone} · {tank} start refill"},
-      "refill_stop": {"name": "{zone} · {tank} stop refill"},
-      "refill_reset": {"name": "{zone} · {tank} reset refill fault"},
-      "alarm_start": {"name": "{zone} · {tank} start alarm"},
-      "alarm_stop": {"name": "{zone} · {tank} stop alarm"},
-      "alarm_reset": {"name": "{zone} · {tank} reset alarm fault"}
+      "refill_start": {
+        "name": "{zone} · {tank} start refill"
+      },
+      "refill_stop": {
+        "name": "{zone} · {tank} stop refill"
+      },
+      "refill_reset": {
+        "name": "{zone} · {tank} reset refill fault"
+      },
+      "alarm_start": {
+        "name": "{zone} · {tank} start alarm"
+      },
+      "alarm_stop": {
+        "name": "{zone} · {tank} stop alarm"
+      },
+      "alarm_reset": {
+        "name": "{zone} · {tank} reset alarm fault"
+      }
     }
   }
 }

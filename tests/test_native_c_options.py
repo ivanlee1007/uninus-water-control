@@ -28,33 +28,31 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         path = Path(entry.runtime_data.settings.store.path)
         self.assertFalse(path.exists())
         menu = await self.hass.config_entries.options.async_init(entry.entry_id)
-        self.assertIn('common_parameters', menu['menu_options'])
-        form = await self.submit(menu, next_step_id='common_parameters')
+        self.assertIn('zone_parameters', menu['menu_options'])
+        form = await self.submit(menu, next_step_id='zone_parameters')
         cancelled = form['flow_id']
         self.hass.config_entries.options.async_abort(cancelled)
         self.assertFalse(path.exists())
-        form = await self.option(entry, 'common_parameters')
+        zone_id = entry.data['zones'][0]['id']
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
         result = await self.submit(form, refill_enabled=True, refill_lower_m=0.4, refill_upper_m=1.8,
                                    alarm_enabled=True, alarm_lower_m=0.2, alarm_delay_seconds=8)
         self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
         current = await request('get')
         self.assertTrue(current['success'], current)
-        self.assertEqual(current['result']['common'], {'refill': [0.4, 1.8], 'alarm': [0.2, 8]})
+        self.assertEqual(current['result']['zones'][0]['refill'], [0.4, 1.8])
+        self.assertEqual(current['result']['zones'][0]['alarm'], [0.2, 8])
         tank_id = entry.data['zones'][0]['tanks'][0]['id']
         form = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
-        result = await self.submit(form, refill_use_common=True, refill_enabled=False,
-                                   alarm_use_common=False, alarm_enabled=True, alarm_lower_m=0.1,
-                                   alarm_delay_seconds=5, scale_enabled=True, scale_max_m=4)
+        result = await self.submit(form, scale_enabled=True, scale_max_m=4)
         self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
         current = await request('get')
         tank = current['result']['zones'][0]['tanks'][0]
-        self.assertTrue(tank['refill']['use_common'])
-        self.assertEqual(tank['refill']['effective'], [0.4, 1.8])
-        self.assertEqual(tank['alarm']['local'], [0.1, 5])
+        self.assertEqual(tank['refill'], [0.4, 1.8])
+        self.assertEqual(tank['alarm'], [0.2, 8])
         self.assertEqual(tank['scale_max_m'], 4)
         reopened = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
         fields = {str(key): key.description.get('suggested_value') for key in reopened['data_schema'].schema}
-        self.assertTrue(fields['refill_use_common'])
         self.assertEqual(fields['scale_max_m'], 4)
         before = path.read_bytes()
         self.hass.config_entries.options.async_abort(reopened['flow_id'])
@@ -98,7 +96,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
             menu = await post(url, {'handler': entry.entry_id})
             self.assertEqual(menu['type'], 'menu', menu)
             flow_url = url + '/' + menu['flow_id']
-            form = await post(flow_url, {'next_step_id': 'common_parameters'})
+            form = await post(flow_url, {'next_step_id': 'zone_parameters'})
             self.assertEqual(form['type'], 'form', form)
             flow = self.hass.config_entries.options._progress[menu['flow_id']]
             self.assertIs(flow._actor, human)
@@ -108,7 +106,9 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
             menu = await post(url, {'handler': entry.entry_id})
             route = url + '/' + menu['flow_id']
             form = await post(route, {'next_step_id': operation})
-            if target:
+            if target and form['step_id'] == 'select_target':
+                form = await post(route, target)
+            elif target:
                 form = await post(route, target)
             self.assertEqual(form['type'], 'form', form)
             return route
@@ -142,15 +142,17 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         response = await client.delete(flow_url, headers=human_headers)
         self.assertEqual(response.status, 200)
         self.assertEqual(path.read_bytes() if path.exists() else None, original_bytes)
-        flow_url, flow = await opened()
         fields = {'refill_enabled': True, 'refill_lower_m': 0.4, 'refill_upper_m': 2,
                   'alarm_enabled': False}
+        flow_url, flow = await opened()
+        await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
         result = await post(flow_url, fields)
         self.assertEqual(result['type'], 'create_entry', result)
         physical = json.loads(path.read_bytes())['data']
-        self.assertEqual(physical['common']['refill'], [0.4, 2])
+        self.assertEqual(physical['zones'][0]['refill'], [0.4, 2])
         before = path.read_bytes()
         flow_url, flow = await opened()
+        await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
         settings = entry.runtime_data.settings
         async with settings.lock:
             queued = asyncio.create_task(client.post(flow_url, json=fields | {'refill_upper_m': 3}, headers=human_headers))
@@ -165,6 +167,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         self.assertEqual(denied['reason'], 'topology_admin_required')
         human_headers.update(await headers(human))
         flow_url, flow = await opened()
+        await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
         invalid = await post(flow_url, fields | {'refill_upper_m': 0.1})
         self.assertEqual(invalid['errors'], {'base': 'invalid_parameters'})
         self.assertEqual(path.read_bytes(), before)
@@ -172,12 +175,15 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         denied = await client.post(flow_url, json=fields, headers=human_headers)
         self.assertEqual(denied.status, 401)  # Core maps Unauthorized to HTTP 401.
         self.assertEqual(path.read_bytes(), before)
+        await self.hass.auth.async_update_user(human, group_ids=['system-admin'])
+        human_headers.update(await headers(human))
         denied = await post(flow_url, fields, other_headers)
         self.assertEqual(denied['type'], 'abort', denied)
-        self.assertEqual(denied['reason'], 'topology_admin_required')
+        self.assertEqual(denied['reason'], 'topology_admin_required', denied)
         self.assertEqual(path.read_bytes(), before)
         await self.hass.auth.async_update_user(human, group_ids=['system-admin'])
         flow_url, flow = await opened()
+        await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
         self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
         denied = await post(flow_url, fields)
         self.assertEqual(denied['type'], 'abort', denied)
@@ -195,17 +201,17 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
         original = await request('get')
-        form = await self.option(entry, 'common_parameters')
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=entry.data['zones'][0]['id'])
         path = Path(entry.runtime_data.settings.store.path)
         fields = {'refill_enabled': True, 'refill_lower_m': 0.5, 'refill_upper_m': 2, 'alarm_enabled': False}
-        saved = await request('save', **compare(original['result']), changes={'common': {'refill': [0.4, 3]}})
+        saved = await request('save', **compare(original['result']), changes={'zones': [{'id': entry.data['zones'][0]['id'], 'refill': [0.4, 3]}]})
         self.assertTrue(saved['success'], saved)
         before = path.read_bytes()
         rejected = await self.submit(form, **fields)
         self.assertEqual(rejected['type'], FlowResultType.ABORT)
         self.assertEqual(rejected['reason'], 'configuration_changed')
         self.assertEqual(path.read_bytes(), before)
-        form = await self.option(entry, 'common_parameters')
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=entry.data['zones'][0]['id'])
         registry.async_remove(source.entity_id)
         self.hass.states.async_remove(source.entity_id)
         replacement = registry.async_get_or_create('sensor', 'test_probe', 'replacement', suggested_object_id='depth')
@@ -214,7 +220,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         self.assertEqual(rejected['type'], FlowResultType.ABORT)
         self.assertEqual(rejected['reason'], 'configuration_changed')
         self.assertEqual(path.read_bytes(), before)
-        form = await self.option(entry, 'common_parameters')
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=entry.data['zones'][0]['id'])
         store = entry.runtime_data.settings.store
         with patch.object(store, '_write_prepared_data', side_effect=WriteError('native C expected write refusal')) as write:
             rejected = await self.submit(form, **fields)
@@ -224,7 +230,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         self.assertEqual(path.read_bytes(), before)
         current = await request('get')
         self.assertTrue(current['success'], current)
-        self.assertEqual(current['result']['common']['refill'], [0.4, 3])
+        self.assertEqual(current['result']['zones'][0]['refill'], [0.4, 3])
 
 
 async def owned_crud(root, entry_id):
@@ -283,21 +289,19 @@ async def owned_crud(root, entry_id):
         zones = entry.runtime_data.zones
         added_tank = zones[0]['tanks'][1]['id']
         await saved(await option('edit_tank', tank_id=added_tank), tank_name='正式桶名', level_sensor='sensor.fourth')
-        await saved(await option('common_parameters'), refill_enabled=True, refill_lower_m=0.5,
-                    refill_upper_m=2, alarm_enabled=False)
-        await saved(await option('tank_parameters', tank_id=added_tank), refill_use_common=True,
-                    refill_enabled=False, alarm_use_common=False, alarm_enabled=False,
-                    scale_enabled=True, scale_max_m=8)
+        await saved(await option('zone_parameters', zone_id=original['id']), refill_enabled=True,
+                    refill_lower_m=0.5, refill_upper_m=2, alarm_enabled=False)
+        await saved(await option('tank_parameters', tank_id=added_tank), scale_enabled=True, scale_max_m=8)
         request, _ = await settings_client(hass, entry)
         viewed = await request('get')
         assert viewed['success'], viewed
         policy = viewed['result']['zones'][0]['tanks'][1]
-        assert policy['refill']['effective'] == [0.5, 2] and policy['scale_max_m'] == 8
+        assert policy['refill'] == [0.5, 2] and policy['scale_max_m'] == 8
         await saved(await option('edit_tank', tank_id=added_tank), tank_name='正式桶名', level_sensor='sensor.fifth')
         current = await request('get')
         assert current['success'], current
         rebound = current['result']['zones'][0]['tanks'][1]
-        assert rebound['scale_max_m'] == 8 and rebound['refill']['effective'] == [0.5, 2], (
+        assert rebound['scale_max_m'] == 8 and rebound['refill'] == [0.5, 2], (
             'Explicit native source edit erased the stable tank parameter record', rebound)
         assert entry.runtime_data.roles['refill'].can_start()
         pending = await option('remove_tank', tank_id=original_tank)
@@ -376,14 +380,14 @@ class TestOwnedCOptions(IsolatedAsyncioTestCase):
 
 class TestCNativeTranslations(TestCase):
     def test_parameter_fields_and_menu_are_localized(self):
-        common = {'refill_enabled', 'refill_lower_m', 'refill_upper_m', 'alarm_enabled',
-                  'alarm_lower_m', 'alarm_delay_seconds'}
-        tank = common | {'refill_use_common', 'alarm_use_common', 'scale_enabled', 'scale_max_m'}
+        zone = {'refill_enabled', 'refill_lower_m', 'refill_upper_m', 'alarm_enabled',
+                'alarm_lower_m', 'alarm_delay_seconds'}
+        tank = {'scale_enabled', 'scale_max_m'}
         for locale in ('en', 'zh-Hant'):
             options = json.loads((native.SOURCE / 'translations' / f'{locale}.json').read_text(encoding='utf-8'))['options']
-            self.assertTrue(options['step']['init']['menu_options'].get('common_parameters'))
+            self.assertTrue(options['step']['init']['menu_options'].get('zone_parameters'))
             self.assertTrue(options['step']['init']['menu_options'].get('tank_parameters'))
-            for step_id, fields in [('common_parameters', common), ('save_parameters', tank)]:
+            for step_id, fields in [('zone_parameters', zone), ('save_parameters', tank)]:
                 self.assertEqual(set(options['step'].get(step_id, {}).get('data', {})), fields)
             self.assertTrue(options['error'].get('invalid_parameters'))
 

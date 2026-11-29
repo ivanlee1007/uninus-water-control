@@ -138,6 +138,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._target_label: str
         self._binding_suggestions = _BindingSuggestions()
         self._manual_delta: dict = {}
+        self._parameter_zone_id: str | None = None
+        self._parameter_tank_id: str | None = None
 
     @callback
     def async_remove(self) -> None:
@@ -171,7 +173,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         if not self._owned and self._entry.state is ConfigEntryState.LOADED:
             operations.append("enroll_topology")
         operations.append("topology_status")
-        operations.extend(["common_parameters", "tank_parameters"])
+        operations.extend(["zone_parameters", "tank_parameters"])
         return self.async_show_menu(
             step_id="init",
             menu_options=operations,
@@ -255,12 +257,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
     async def async_step_remove_tank(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._choose("remove_tank")
 
-    async def async_step_card_settings(self, user_input: dict | None = None) -> ConfigFlowResult:
-        """Compatibility navigation; parameters now also have a native editor."""
-        return await self.async_step_common_parameters(user_input)
-
-    async def async_step_common_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
-        return await self._parameters("common_parameters", user_input)
+    async def async_step_zone_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
+        if user_input is None:
+            return await self._choose("zone_parameters")
+        return await self._parameters("zone_parameters", user_input)
 
     async def async_step_tank_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._choose("tank_parameters")
@@ -293,44 +293,41 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                     self._authorize_parameters, {"type": f"{DOMAIN}/config_get"})
                 self._require_fresh()
             snapshot = self._parameter_snapshot
-            common = step_id == "common_parameters"
-            tank = None if common else next(
+            zone_mode = self._operation == "zone_parameters"
+            zone = next((z for z in snapshot["zones"] if z["id"] == self._parameter_zone_id), None) if zone_mode else None
+            tank = None if zone_mode else next(
                 t for z in snapshot["zones"] for t in z["tanks"] if t["id"] == self._parameter_tank_id)
+            if zone_mode:
+                if zone is None:
+                    raise AbortFlow("configuration_changed")
+            elif tank is None:
+                raise AbortFlow("configuration_changed")
             values = {}
-            for kind, names in PAIRS.items():
-                pair = snapshot["common"][kind] if common else tank[kind]["local"]
-                values[f"{kind}_enabled"] = pair is not None
-                if not common:
-                    values[f"{kind}_use_common"] = tank[kind]["use_common"]
-                values.update(zip(names, pair or (None, None), strict=True))
-            if not common:
+            if zone_mode:
+                for kind, names in PAIRS.items():
+                    pair = zone.get(kind)
+                    values[f"{kind}_enabled"] = pair is not None
+                    values.update(zip(names, pair or (None, None), strict=True))
+            else:
                 values.update(scale_enabled=tank["scale_max_m"] is not None, scale_max_m=tank["scale_max_m"])
             if user_input is not None:
                 values.update(user_input)
-                pairs = {kind: [values.get(name) for name in names] if values[f"{kind}_enabled"] else None
-                         for kind, names in PAIRS.items()}
-                # Suggested values are not new edits. Diff the frozen Get,
-                # preserving supported legacy numbers without relaxing Save caps.
                 delta = {}
-                for kind, pair in pairs.items():
-                    previous = snapshot["common"][kind] if common else tank[kind]["local"]
-                    if common:
+                if zone_mode:
+                    pairs = {kind: [values.get(name) for name in names] if values[f"{kind}_enabled"] else None
+                             for kind, names in PAIRS.items()}
+                    # Suggested values are not new edits. Diff the frozen Get,
+                    # preserving supported legacy numbers without relaxing Save caps.
+                    for kind, pair in pairs.items():
+                        previous = zone.get(kind)
                         if pair != previous:
                             delta[kind] = pair
-                    else:
-                        mode = {}
-                        if pair != previous:
-                            mode["local"] = pair
-                        if values[f"{kind}_use_common"] != tank[kind]["use_common"]:
-                            mode["use_common"] = values[f"{kind}_use_common"]
-                        if mode:
-                            delta[kind] = mode
-                if not common:
+                else:
                     scale = values.get("scale_max_m") if values["scale_enabled"] else None
                     if scale != tank["scale_max_m"]:
                         delta["scale_max_m"] = scale
-                changes = ({"common": delta} if common else
-                           {"tanks": [{"id": self._parameter_tank_id, **delta}]}) if delta else {}
+                changes = ({"zones": [{"id": self._parameter_zone_id, **delta}]} if zone_mode and delta else
+                           {"tanks": [{"id": self._parameter_tank_id, **delta}]} if delta else {})
                 message = {"type": f"{DOMAIN}/config_save", "if_revision": snapshot["revision"],
                            "if_source_snapshot": snapshot["source_snapshot"], "changes": changes}
 
@@ -351,15 +348,13 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                                 reason if reason in ("entry_not_loaded", "readback_required") else
                                 "topology_writer_unavailable") from err
         fields = {}
-        for kind, names in PAIRS.items():
-            if step_id != "common_parameters":
-                field = f"{kind}_use_common"
+        if zone_mode:
+            for kind, names in PAIRS.items():
+                field = f"{kind}_enabled"
                 fields[vol.Optional(field, description={"suggested_value": values[field]})] = BooleanSelector()
-            field = f"{kind}_enabled"
-            fields[vol.Optional(field, description={"suggested_value": values[field]})] = BooleanSelector()
-            for field in names:
-                fields[vol.Optional(field, description={"suggested_value": values.get(field)})] = NumberSelector({"mode": "box"})
-        if step_id != "common_parameters":
+                for field in names:
+                    fields[vol.Optional(field, description={"suggested_value": values.get(field)})] = NumberSelector({"mode": "box"})
+        else:
             fields[vol.Optional("scale_enabled", description={"suggested_value": values["scale_enabled"]})] = BooleanSelector()
             fields[vol.Optional("scale_max_m", description={"suggested_value": values["scale_max_m"]})] = NumberSelector({"mode": "box"})
         return self.async_show_form(step_id=step_id, data_schema=vol.Schema(fields), errors=errors)
@@ -526,6 +521,12 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             if not any(t["id"] == self._parameter_tank_id for z in self._zones for t in z["tanks"]):
                 return self.async_abort(reason="invalid_target")
             return await self._parameters("save_parameters", None)
+        if self._operation == "zone_parameters" and user_input is not None:
+            self._require_fresh()
+            self._parameter_zone_id = user_input["zone_id"]
+            if not any(z["id"] == self._parameter_zone_id for z in self._zones):
+                return self.async_abort(reason="invalid_target")
+            return await self._parameters("zone_parameters", None)
         return await self._target_form(user_input)
 
     async def _target_form(self, user_input: dict | None) -> ConfigFlowResult:

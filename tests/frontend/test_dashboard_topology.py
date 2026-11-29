@@ -21,11 +21,13 @@ def test_display_selection_cancel_does_not_enroll_or_add_a_tank(browser_page):
       document.querySelector('#area').append(editor);
     }""")
     page.get_by_role('checkbox', name='Water zone · Tank 2', exact=True).check()
-    assert page.evaluate('wire') == []
+    # Display-only edits must not write: the parameters panel may read via
+    # config_entries/get + config_get, but must never write via config_save.
+    assert page.evaluate("wire.every(m => m.type.endsWith('/config_get') || m.type === 'config_entries/get')")
     assert page.get_by_role('button', name='新增水桶', exact=True).count() == 0
     assert page.get_by_role('button', name='編輯區域與水桶', exact=True).count() == 0
     page.evaluate("editor.remove()")
-    assert page.evaluate('wire') == []
+    assert page.evaluate("wire.every(m => m.type.endsWith('/config_get') || m.type === 'config_entries/get')")
     [event] = page.evaluate("activity.events.filter(e=>e[0]==='config-changed')")
     assert event[1]['config']['tank_ids'] == ['0'*31+'2']
     assert page.evaluate('server.zones[0].tanks.length') == 1
@@ -58,5 +60,5 @@ def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, co
     }""", code)
     page.get_by_text(status, exact=False).wait_for()
     assert page.get_by_role('spinbutton').count() == 0
-    assert page.get_by_role('button', name='儲存此桶參數', exact=True).is_disabled()
+    assert page.get_by_role('button', name='儲存共用參數', exact=True).is_disabled()
     assert page.evaluate("!wire.some(x => x.type.endsWith('_save') || x.type.includes('/topology_'))")

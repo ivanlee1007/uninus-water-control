@@ -217,8 +217,8 @@ async def run(root, entry_id):
         assert projection(first['id']).attributes['uninus_water_dashboard']['zone']['name'] == '讀回復原'
         assert entry.runtime_data is owner and owner.roles['refill'] is role and role.can_start()
 
-        policy = await request('save', **compare(recovered), changes={'tanks': [
-            {'id': first['id'], 'alarm': {'local': [1.6, 45]}}
+        policy = await request('save', **compare(recovered), changes={'zones': [
+            {'id': recovered['zones'][0]['id'], 'alarm': [1.6, 45]}
         ]})
         assert policy['success'], policy
         alarm_id = registry.async_get_entity_id('binary_sensor', migration.DOMAIN, f"{first['id']}_low_level_alarm")

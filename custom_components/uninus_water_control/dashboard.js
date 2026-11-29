@@ -148,9 +148,6 @@ const STYLE = `
     position:static; width:100%; max-width:none; margin:6px 0 0; padding:8px;
     border:1px solid var(--line); border-radius:9px; background:var(--card); color:var(--ink);
   }
-  .quick-dialog { width:min(680px,calc(100% - 24px)); max-height:calc(100dvh - 32px); overflow:auto; margin:auto;
-    border:1px solid var(--line); border-radius:12px; padding:12px; background:var(--bg); color:var(--ink); }
-  .quick-dialog::backdrop { background:#0006; }
   .manual-dialog p { margin:4px 0; }
   .manual-dialog-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:4px; }
   .formbox { display:grid; gap:10px; }
@@ -175,7 +172,6 @@ const STYLE = `
   .shell[data-mode="dense"] .info { display:none; }
   .shell[data-mode="dense"] .commands { display:flex; flex-wrap:wrap; gap:5px; margin-left:auto; }
   .shell[data-mode="dense"] .commands button { width:auto; min-height:32px; font-size:.72rem; padding:5px 8px; }
-  .shell[data-mode="dense"] .quick-parameters { margin-left:auto; }
   .shell[data-mode="dense"] .diagnostics { flex-basis:100%; }
   .shell[data-mode="dense"] .range-warning { flex-basis:100%; }
   .shell[data-mode="dense"] .pill { font-size:.66rem; padding:2px 8px; }
@@ -497,8 +493,6 @@ class UninusWaterDashboard extends HTMLElement {
   #preview;
   #editMode;
   #config;
-  #quick;
-  #quickPanel;
 
   #layout;
   #notice;
@@ -568,8 +562,8 @@ class UninusWaterDashboard extends HTMLElement {
     this.#overview = { count, summary, refill, alarm };
     this.#global = globalPill;
     for (const [key, titleText, linkText, help] of [
-      ["parameters", "各桶門檻與顯示量程", null,
-        "此處僅顯示已套用的參數。管理員可在正常操作總覽開啟每桶的「快捷參數」調整；共用預設、設備與安全設定請使用原生整合設定。門檻預覽不操作設備。"],
+      ["parameters", "各區共用門檻與顯示量程", null,
+        "此處僅顯示已套用的參數。門檻於區域層級共用，顯示量程可每桶調整；在卡片設定的「補水參數」區編輯，設備與安全設定請使用原生整合設定。門檻預覽不操作設備。"],
       ["devices", "區域與水桶清單", "前往整合設定：區域與水桶",
         "此處列出可讀取的水桶與手動控制。若要新增、改名或變更綁定，在整合的「設定」選單選擇對應的區域或水桶操作。"],
     ]) {
@@ -641,7 +635,6 @@ class UninusWaterDashboard extends HTMLElement {
 
   #hostModeChanged() {
     if (!this.#operationView()) {
-      this.#closeQuick();
       this.#closeConfirmation();
       this.#clearPanelFeedback();
     }
@@ -675,7 +668,6 @@ class UninusWaterDashboard extends HTMLElement {
       value?.connection, value?.connected, value?.callService];
     if (!this.#authority || authority.some((part, index) => part !== this.#authority[index])) {
       this.#authority = authority;
-      this.#closeQuick();
       this.#closeConfirmation();
       this.#clearPanelFeedback();
     }
@@ -689,7 +681,6 @@ class UninusWaterDashboard extends HTMLElement {
 
   disconnectedCallback() {
     this.#closeConfirmation();
-    this.#closeQuick();
     this.#clearPanelFeedback();
     this.#clearHistory(true);
   }
@@ -1170,10 +1161,6 @@ class UninusWaterDashboard extends HTMLElement {
     };
     const info = element("div", "info");
     const commands = element("div", "commands");
-    const quick = button("quick-parameters");
-    text(quick, "快捷參數");
-    quick.hidden = true;
-    quick.addEventListener("click", event => { if (event.isTrusted) this.#openQuick(tank.id); });
     const diagnostics = element("div", "diagnostics");
     diagnostics.id = `details-${tank.id}`;
     diagnostics.hidden = true;
@@ -1190,11 +1177,11 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, thresholds, info, commands, quick, diagnostics);
+    host.append(header, measurement, rangeMessage, thresholds, info, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, pill, dropicon, readout, vessel, water, value, unit, relation,
-      range, rangeMessage, thresholdsValues, previewRows, quick };
+      range, rangeMessage, thresholdsValues, previewRows };
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
@@ -1212,45 +1199,6 @@ class UninusWaterDashboard extends HTMLElement {
     })).filter(zone => zone.tanks.length);
   }
 
-  #quickTarget(tankId) {
-    const hass = this.#hass;
-    if (!this.#operationView() || !authorizedEditor(editorPrincipal(hass)) || !readyTransport(editorTransport(hass))) return;
-    for (const zone of this.#displayZones(hass.states ?? {})) {
-      const tank = zone.tanks.find(tank => tank.id === tankId);
-      if (!tank) continue;
-      const entry_id = hass.states[tank.entity]?.attributes?.uninus_water_settings_entry;
-      if (!matchesId(entry_id, ENTRY_ID)) return;
-      return { entry_id, zone_id: zone.id, tank_id: tank.id, entity_id: tank.entity };
-    }
-  }
-
-  #openQuick(tankId) {
-    const target = this.#quickTarget(tankId);
-    if (!target) return;
-    this.#closeQuick();
-    this.#closeConfirmation();
-    const node = element("dialog", "quick-dialog");
-    node.setAttribute("aria-label", "快捷參數");
-    const cancel = button(); text(cancel, "取消");
-    cancel.addEventListener("click", () => this.#closeQuick());
-    node.addEventListener("cancel", event => { event.preventDefault(); this.#closeQuick(); });
-    this.#quickPanel ??= element(`${TAG}-quick-parameters`);
-    this.#quickPanel.setConfig({ type: `custom:${TAG}`, target });
-    this.#quickPanel.hass = this.#hass;
-    node.append(cancel, this.#quickPanel);
-    this.#quick = { node, target, invoker: this.shadowRoot.querySelector(`[data-tank-id="${tankId}"] .quick-parameters`) };
-    this.#shell.append(node);
-    node.showModal(); cancel.focus();
-  }
-
-  #closeQuick() {
-    const quick = this.#quick;
-    if (!quick) return;
-    this.#quick = undefined;
-    quick.node.close(); quick.node.remove();
-    if (quick.invoker?.isConnected && !quick.invoker.hidden) quick.invoker.focus({ preventScroll: true });
-  }
-
   #render() {
     if (!this.isConnected || !this.#configured) return;
     const states = this.#hass?.states;
@@ -1259,11 +1207,6 @@ class UninusWaterDashboard extends HTMLElement {
     const zones = this.#displayZones(states ?? {});
     this.#globalAlarmCount = 0;
     this.#globalRunningCount = 0;
-    if (this.#quick) {
-      const target = this.#quickTarget(this.#quick.target.tank_id);
-      if (!target || JSON.stringify(target) !== JSON.stringify(this.#quick.target)) this.#closeQuick();
-      else this.#quickPanel.hass = this.#hass;
-    }
     this.#notice.hidden = zones.length > 0;
     text(this.#notice, states ? "沒有可顯示的水桶。" : "正在載入總覽卡片…");
     this.#updateCards(zones, states ?? {});
@@ -1300,7 +1243,6 @@ class UninusWaterDashboard extends HTMLElement {
       for (const tank of zone.tanks) {
         const slot = current.tiles.get(tank.id) ?? this.#newTank(tank);
         slot.entity = tank.entity;
-        slot.quick.hidden = !this.#quickTarget(tank.id);
         nextTiles.set(tank.id, slot);
         nextPanels.set(tank.id, slot.roles);
         const state = states[tank.entity];
@@ -1421,6 +1363,14 @@ class UninusWaterDashboard extends HTMLElement {
         group = { section, title, rows: new Map() };
       }
       text(group.title, `${zone.name} · ${zone.tanks.length} 桶`);
+      let shared = null;
+      if (key === "parameters") {
+        const displaysInZone = zone.tanks.map((t) => displays.get(t.id)).filter(Boolean);
+        const sharedRefill = uniformPair(displaysInZone, "refill");
+        const sharedAlarm = uniformPair(displaysInZone, "alarm");
+        shared = element("div", "dim zone-shared");
+        text(shared, `補水門檻（共用）：${sharedRefill ? refillText(sharedRefill) : "未設定"} · 低液位告警（共用）：${sharedAlarm ? alarmText(sharedAlarm) : "未設定"}`);
+      }
       const rows = new Map();
       for (const tank of zone.tanks) {
         let row = group.rows.get(tank.id);
@@ -1434,9 +1384,9 @@ class UninusWaterDashboard extends HTMLElement {
         text(row.name, tank.name);
         if (key === "parameters") {
           const d = displays.get(tank.id);
-          text(row.notes[0], d.refill ? refillText(d.refill) : "補水門檻未設定");
-          text(row.notes[1], d.alarm ? alarmText(d.alarm) : "低液位告警未設定");
-          text(row.notes[2], d.scale === undefined ? NO_SCALE : scaleText(d.scale));
+          text(row.notes[0], d?.scale === undefined ? NO_SCALE : scaleText(d?.scale));
+          text(row.notes[1], "每桶顯示量程");
+          text(row.notes[2], "");
         } else {
           const roles = manual.get(tank.id);
           text(row.notes[0], `水位感測：${depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"}`);
@@ -1447,7 +1397,7 @@ class UninusWaterDashboard extends HTMLElement {
         rows.set(tank.id, row);
       }
       for (const [id, { wrapper }] of group.rows) if (!rows.has(id)) wrapper.remove();
-      arrange(group.section, [group.title, ...[...rows.values()].map(({ wrapper }) => wrapper)]);
+      arrange(group.section, [group.title, ...(shared ? [shared] : []), ...[...rows.values()].map(({ wrapper }) => wrapper)]);
       group.rows = rows;
       next.set(zone.id, group);
     }
@@ -1492,35 +1442,26 @@ function readSettingsDto(value, entry) {
   const bad = () => { throw settingsError("invalid_readback"); };
   if (value?.version !== 1 || value.entry_id !== entry || !matchesId(value.revision, REVISION) ||
       !matchesId(value.source_snapshot, REVISION) || !Array.isArray(value.zones)) bad();
-  const common = {};
-  for (const kind of policyKinds) {
-    const pair = value.common?.[kind];
-    if (!validPair(kind, pair)) bad();
-    common[kind] = pair;
-  }
   const zonesSeen = new Set();
   const tanksSeen = new Set();
   const label = (name) => typeof name === "string" && name.trim();
   const zones = value.zones.map((zone) => {
     if (!matchesId(zone?.id, SETTINGS_ID) || zonesSeen.has(zone.id) || !label(zone.name) || !Array.isArray(zone.tanks)) bad();
     zonesSeen.add(zone.id);
+    const policies = {};
+    for (const kind of policyKinds) {
+      const pair = zone?.[kind];
+      if (!validPair(kind, pair)) bad();
+      policies[kind] = pair;
+    }
     const tanks = zone.tanks.map((tank) => {
       if (!matchesId(tank?.id, SETTINGS_ID) || tanksSeen.has(tank.id) || !label(tank.name) || !validScale(tank.scale_max_m)) bad();
       tanksSeen.add(tank.id);
-      const result = { id: tank.id, name: tank.name, scale_max_m: tank.scale_max_m };
-      for (const kind of policyKinds) {
-        const policy = tank[kind];
-        if (typeof policy?.use_common !== "boolean" || !validPair(kind, policy.local, true) ||
-            !validPair(kind, policy.effective, !policy.use_common) ||
-            (policy.use_common && common[kind] === null) ||
-            !samePair(policy.effective, policy.use_common ? common[kind] : policy.local)) bad();
-        result[kind] = { use_common: policy.use_common, local: policy.local, effective: policy.effective };
-      }
-      return result;
+      return { id: tank.id, name: tank.name, scale_max_m: tank.scale_max_m };
     });
-    return { id: zone.id, name: zone.name, tanks };
+    return { id: zone.id, name: zone.name, refill: policies.refill, alarm: policies.alarm, tanks };
   });
-  return { version: 1, entry_id: entry, revision: value.revision, source_snapshot: value.source_snapshot, common, zones };
+  return { version: 1, entry_id: entry, revision: value.revision, source_snapshot: value.source_snapshot, zones };
 }
 
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1594,39 +1535,25 @@ function readNumber(input) {
   return input.validity.badInput ? NaN : input.value === "" ? null : input.valueAsNumber;
 }
 
-function pairFields(kind, baseline, mode) {
+function zonePairFields(kind, baseline) {
   const { label, fields, describe } = POLICY[kind];
   const frame = element("fieldset");
   const legend = element("legend");
-  text(legend, mode ? label : `共用${label}`);
+  text(legend, label);
   frame.append(legend);
   const saved = element("p", "dim");
   text(saved, `目前套用：${baseline ? describe(baseline) : "未設定"}`);
   frame.append(saved);
-  let select;
-  if (mode) {
-    select = element("select");
-    for (const [value, caption] of [["local", "個別設定"], ["common", "使用共用設定"]]) {
-      const option = element("option");
-      option.value = value;
-      text(option, caption);
-      select.append(option);
-    }
-    select.value = mode.use_common ? "common" : "local";
-    frame.append(labeledControl(`${label}模式`, select));
-  }
-  const values = mode ? mode.local : baseline;
   const pair = element("div", "pair");
   const inputs = fields.map((name, index) => {
-    const input = settingsNumber(values?.[index], { integer: kind === "alarm" && index === 1 });
+    const input = settingsNumber(baseline?.[index], { integer: kind === "alarm" && index === 1 });
     pair.append(labeledControl(name, input));
     return input;
   });
   frame.append(pair);
   const draft = element("p", "dim");
   frame.append(draft);
-  const legacyText = !writablePair(kind, values) ? inputs.map((input) => input.value) : null;
-  return { frame, select, pair, inputs, draft, legacyText };
+  return { frame, pair, inputs, draft };
 }
 
 function draftPair(kind, { inputs, legacyText }, baseline) {
@@ -1677,9 +1604,8 @@ function readyTransport([connection, socketReady, connected, callWS]) {
   return !!connection && socketReady !== false && connected === true && typeof callWS === "function";
 }
 
-class UninusWaterQuickParameters extends HTMLElement {
+class UninusWaterParametersPanel extends HTMLElement {
   #hass;
-  #target;
   #principal = [];
   #transport = [];
   #configured = false;
@@ -1713,18 +1639,22 @@ class UninusWaterQuickParameters extends HTMLElement {
     };
     this.#content.addEventListener("input", onDraft);
     this.#content.addEventListener("change", onDraft);
+    // Keep the focused field in view while tabbing through the panel.
+    this.#content.addEventListener("focusin", (event) => {
+      if (event.target instanceof HTMLElement) event.target.scrollIntoView({ block: "nearest" });
+    });
     const footer = element("div", "apply-strip");
     const info = element("p");
-    text(info, "儲存會影響所有顯示此桶的卡片，不會操作設備或啟用自動補水。取消只丟棄未儲存草稿；已送出的請求不能撤銷。");
+    text(info, "門檻於區域層級共用，顯示量程可每桶調整。儲存會影響所有顯示這些區域的卡片，不會操作設備或啟用自動補水。");
     this.#impact = element("p", "dim");
     this.#impactList = element("ul", "affected dim");
-    this.#impactList.setAttribute("aria-label", "受影響水桶與設定差異");
+    this.#impactList.setAttribute("aria-label", "受影響區域與設定差異");
     this.#impactList.hidden = true;
     this.#status = element("p");
     this.#status.setAttribute("role", "status");
     const actions = element("div", "actions");
     this.#apply = button("apply");
-    text(this.#apply, "儲存此桶參數");
+    text(this.#apply, "儲存共用參數");
     this.#apply.disabled = true;
     this.#apply.addEventListener("click", (event) => { if (event.isTrusted) void this.#save(); });
     this.#reload = button();
@@ -1746,15 +1676,11 @@ class UninusWaterQuickParameters extends HTMLElement {
 
   setConfig(config) {
     if (config?.type !== `custom:${TAG}`) throw new Error(`Expected custom:${TAG}`);
-    const target = config.target;
-    if (!target || !matchesId(target.entry_id, ENTRY_ID) || !validInventoryId(target.zone_id) ||
-        !validInventoryId(target.tank_id) || !/^sensor\.[a-z0-9_]+$/.test(target.entity_id)) throw new Error("Invalid quick target");
-    if (this.#configured && sameJson(this.#target, target)) return;
-    this.#target = { ...target };
+    if (this.#configured) return;
+    this.#configured = true;
     ++this.#epoch;
     this.#needsRead = true;
     this.#purge();
-    this.#configured = true;
     this.#start();
   }
 
@@ -1825,7 +1751,6 @@ class UninusWaterQuickParameters extends HTMLElement {
     }
     if (rows.length > 1) throw settingsError("ambiguous_entry");
     if (!rows.length || (requireLoaded && rows[0].state !== "loaded")) throw settingsError("entry_not_loaded");
-    if (rows[0].entry_id !== this.#target.entry_id) throw settingsError("scope_changed");
     return rows[0].entry_id;
   }
 
@@ -1833,11 +1758,7 @@ class UninusWaterQuickParameters extends HTMLElement {
     if (!this.#current(epoch)) throw settingsError("scope_changed");
     const value = await callWS({ type: `${DOMAIN}/config_get`, version: 1, entry_id: entry });
     if (!this.#current(epoch) || await this.#discover(callWS, epoch) !== entry) throw settingsError("scope_changed");
-    const settings = readSettingsDto(value, entry);
-    if (!settings.zones.some(zone => zone.id === this.#target.zone_id && zone.tanks.some(tank => tank.id === this.#target.tank_id))) {
-      throw settingsError("scope_changed");
-    }
-    return settings;
+    return readSettingsDto(value, entry);
   }
 
   #issue(error, epoch, write) {
@@ -1887,9 +1808,7 @@ class UninusWaterQuickParameters extends HTMLElement {
       this.#needsRead = false;
       if (!baseline) {
         this.#mountSettings(snapshot);
-      }
-      // A same-owner read may unlock the draft; it cannot replace either CAS token.
-      else {
+      } else {
         const code = settingsConflict(baseline, snapshot);
         if (!this.#problem && code) {
           this.#conflict = {};
@@ -1921,25 +1840,19 @@ class UninusWaterQuickParameters extends HTMLElement {
     };
     const current = this.#currentValues;
     current.replaceChildren(line("整合目前設定（唯讀）", "h2"),
-      line("原草稿保留在下方，不能直接重送。核對後請捨棄草稿，再重新輸入此桶參數。"));
+      line("原草稿保留在下方，不能直接重送。核對後請捨棄草稿，再重新輸入參數。"));
     const original = this.#snapshot;
     if (original.revision !== settings.revision && original.source_snapshot !== settings.source_snapshot) {
       current.append(line("設定版本與水桶來源都已變更。"));
     }
-    for (const kind of policyKinds) current.append(line(`共用${POLICY[kind].label}（唯讀）：${settingsPairText(kind, settings.common[kind])}`));
     for (const [zi, zone] of settings.zones.entries()) {
-      if (zone.id !== this.#target.zone_id) continue;
-      current.append(line(`第 ${zi + 1} 區 · ${zone.name}`, "h3"));
+      current.append(line(`第 ${zi + 1} 區 · ${zone.name}（共 ${zone.tanks.length} 桶）`, "h3"));
+      current.append(line(`補水門檻（共用）：${settingsPairText("refill", zone.refill)}`));
+      current.append(line(`低液位告警（共用）：${settingsPairText("alarm", zone.alarm)}`));
       for (const [ti, tank] of zone.tanks.entries()) {
-        if (tank.id !== this.#target.tank_id) continue;
         const summary = element("div", "tank-settings");
         summary.append(line(`第 ${ti + 1} 桶 · ${tank.name}`, "h4"),
           line(`水位顯示量程：${tank.scale_max_m === null ? "未設定" : `${tank.scale_max_m} m`}`));
-        for (const kind of policyKinds) {
-          const { use_common, effective, local } = tank[kind];
-          summary.append(line(`${POLICY[kind].label}（${use_common ? "共用" : "個別"}）：${settingsPairText(kind, effective)}${
-            use_common ? `；保留的個別值：${settingsPairText(kind, local)}` : ""}`));
-        }
         current.append(summary);
       }
     }
@@ -1950,24 +1863,24 @@ class UninusWaterQuickParameters extends HTMLElement {
     const section = element("section", "section");
     const title = element("h2");
     text(title, "補水參數");
-    const inventory = element("section", "section");
-    const heading = element("h2");
-    text(heading, "區域與水桶");
     const help = element("p", "dim");
-    const link = element("a");
-    text(help, "只編輯此桶參數。區桶名稱、來源綁定與安全啟用請使用原生整合設定。");
-    text(link, "前往原生整合安全設定");
-    link.href = OPTIONS_PATH;
-    inventory.append(heading, help, link);
-    const tanks = new Map();
-    for (const zone of snapshot.zones) {
-      if (zone.id !== this.#target.zone_id) continue;
+    text(help, "門檻於區域層級共用；顯示量程可每桶調整。設備與安全設定請使用原生整合設定。");
+    section.append(title, help);
+    const zonesMap = new Map();
+    const tanksMap = new Map();
+    for (const [zoneIndex, zone] of snapshot.zones.entries()) {
       const group = element("section", "zone-settings");
-      const name = element("h3");
-      text(name, `${zone.name} · ${zone.tanks.length} 桶`);
-      group.append(name);
+      const head = element("h3");
+      text(head, `${zone.name} · ${zone.tanks.length} 桶`);
+      group.append(head);
+      const inputs = {};
+      for (const kind of policyKinds) {
+        const input = zonePairFields(kind, zone[kind]);
+        inputs[kind] = input;
+        group.append(input.frame);
+      }
+      zonesMap.set(zone.id, { inputs, zoneName: zone.name, tankCount: zone.tanks.length, zoneIndex });
       for (const [index, tank] of zone.tanks.entries()) {
-        if (tank.id !== this.#target.tank_id) continue;
         const row = element("section", "tank-settings");
         row.dataset.tankId = tank.id;
         const tankName = element("h4");
@@ -1975,26 +1888,19 @@ class UninusWaterQuickParameters extends HTMLElement {
         text(tankName, label);
         tankName.id = `tank-${tank.id}`;
         row.setAttribute("aria-labelledby", tankName.id);
-        const grid = element("div", "policy-grid");
-        const inputs = {};
-        for (const kind of policyKinds) {
-          inputs[kind] = pairFields(kind, tank[kind].effective, tank[kind]);
-          grid.append(inputs[kind].frame);
-        }
         const scale = settingsNumber(tank.scale_max_m);
         const savedScale = element("p", "dim");
         text(savedScale, tank.scale_max_m === null ? `目前套用：${NO_SCALE}` : `目前套用：${scaleText(tank.scale_max_m)}`);
         const scaleNote = element("p", "dim");
         text(scaleNote, "留空則不顯示填水比例；量程是水位高度，不是容量，也不改變門檻。");
-        row.append(tankName, grid, labeledControl("水位顯示量程上限（m）", scale), savedScale, scaleNote);
+        row.append(tankName, labeledControl("水位顯示量程上限（m）", scale), savedScale, scaleNote);
         group.append(row);
-        tanks.set(tank.id, { row, inputs, scale, savedScaleText: scale.value, target: `${zone.name} · ${label}` });
+        tanksMap.set(tank.id, { scale, savedScaleText: scale.value, label, zoneName: zone.name, zoneIndex });
       }
-      inventory.append(group);
+      section.append(group);
     }
-    section.append(title, inventory);
     this.#snapshot = snapshot;
-    this.#fields = { tanks };
+    this.#fields = { zones: zonesMap, tanks: tanksMap };
     this.#content.replaceChildren(section);
     this.#updateDraft();
   }
@@ -2008,52 +1914,50 @@ class UninusWaterQuickParameters extends HTMLElement {
     const uses = { refill: 0, alarm: 0 };
     const affected = [];
     const rows = [];
-    snapshot.zones.forEach((zone, z) => zone.tanks.forEach((tank, t) => {
-      const field = fields.tanks.get(tank.id);
+    const zoneChanges = [];
+    snapshot.zones.forEach((zone, zi) => {
+      const field = fields.zones.get(zone.id);
       if (!field) return;
-      const { inputs, scale, savedScaleText, target } = field;
-      const next = expected.zones[z].tanks[t];
-      const row = { id: tank.id };
+      const next = expected.zones[zi];
+      const zoneRow = { id: zone.id };
       const differences = [];
       for (const kind of policyKinds) {
-        const input = inputs[kind];
-        const policy = tank[kind];
-        const use_common = input.select.value === "common";
-        const { pair: local, valid: pairValid } = draftPair(kind, input, policy.local);
+        const input = field.inputs[kind];
+        if (!input) continue;
+        const { pair, valid: pairValid } = draftPair(kind, input, zone[kind]);
         valid &&= pairValid;
-        input.pair.hidden = use_common;
-        if (use_common) {
-          ++uses[kind];
-          valid &&= expected.common[kind] !== null;
-        }
-        const effective = use_common ? expected.common[kind] : local;
-        const hint = !pairValid ? (use_common ? "個別草稿不完整；切回個別設定修正。" : "請輸入完整且有效的門檻。") :
-          effective ? POLICY[kind].describe(effective) : use_common ? "共用設定未設定" : "未設定";
+        const effective = pair;
+        const hint = !pairValid ? "請輸入完整且有效的門檻。" : effective ? POLICY[kind].describe(effective) : "未設定";
         text(input.draft, `草稿預覽：${hint}`);
-        if (use_common !== policy.use_common) (row[kind] ??= {}).use_common = use_common;
-        if (pairValid && !samePair(local, policy.local)) (row[kind] ??= {}).local = local;
-        if (pairValid && !samePair(effective, policy.effective)) {
-          differences.push(`${POLICY[kind].label}：${settingsPairText(kind, policy.effective)} → ${settingsPairText(kind, effective)}`);
-        } else if (row[kind]) {
-          differences.push(`${POLICY[kind].label}：${use_common !== policy.use_common ?
-            `改用${use_common ? "共用" : "個別"}設定` : "個別值已調整"}（生效值不變）`);
+        if (pairValid && !samePair(pair, zone[kind])) {
+          zoneRow[kind] = pair;
+          differences.push(`${POLICY[kind].label}：${settingsPairText(kind, zone[kind])} → ${settingsPairText(kind, pair)}`);
         }
-        next[kind] = { use_common, local, effective };
+        next[kind] = pair;
+        if (effective) uses[kind] += zone.tanks.length;
       }
-      const unchangedScale = scale.value === savedScaleText && !scale.validity.badInput;
-      const max = unchangedScale ? tank.scale_max_m : readNumber(scale);
-      const scaleValid = unchangedScale || (validScale(max) && (max === null || writableNumber(max)));
-      valid &&= scaleValid;
-      if (scaleValid && max !== tank.scale_max_m) {
-        row.scale_max_m = max;
-        const depth = (value) => value === null ? "未設定" : `${value} m`;
-        differences.push(`量程：${depth(tank.scale_max_m)} → ${depth(max)}`);
-      }
-      next.scale_max_m = max;
-      if (Object.keys(row).length > 1) rows.push(row);
-      if (differences.length) affected.push(`${target}：${differences.join("；")}`);
-    }));
+      if (Object.keys(zoneRow).length > 1) zoneChanges.push(zoneRow);
+      zone.tanks.forEach((tank, ti) => {
+        const tfield = fields.tanks.get(tank.id);
+        if (!tfield) return;
+        const tnext = expected.zones[zi].tanks[ti];
+        const row = { id: tank.id };
+        const unchangedScale = tfield.scale.value === tfield.savedScaleText && !tfield.scale.validity.badInput;
+        const max = unchangedScale ? tank.scale_max_m : readNumber(tfield.scale);
+        const scaleValid = unchangedScale || (validScale(max) && (max === null || writableNumber(max)));
+        valid &&= scaleValid;
+        if (scaleValid && max !== tank.scale_max_m) {
+          row.scale_max_m = max;
+          const depth = (value) => value === null ? "未設定" : `${value} m`;
+          differences.push(`${tank.name} 量程：${depth(tank.scale_max_m)} → ${depth(max)}`);
+        }
+        tnext.scale_max_m = scaleValid ? max : tank.scale_max_m;
+        if (Object.keys(row).length > 1) rows.push(row);
+      });
+      if (differences.length) affected.push(`${zone.name}：${differences.join("；")}`);
+    });
     const changes = {};
+    if (zoneChanges.length) changes.zones = zoneChanges;
     if (rows.length) changes.tanks = rows;
     return { valid, changes, expected, uses, affected, dirty: Object.keys(changes).length !== 0 };
   }
@@ -2070,7 +1974,7 @@ class UninusWaterQuickParameters extends HTMLElement {
       const disabled = waiting || !!this.#conflict;
       if (control.disabled !== disabled) control.disabled = disabled;
     }
-    text(this.#impact, draft && !this.#needsRead ? `參數影響 ${draft.affected.length} 桶 · 共用補水 ${draft.uses.refill} 桶 · 共用低液位告警 ${draft.uses.alarm} 桶${draft.valid ? "" : " · 請填寫有效欄位"}` : "");
+    text(this.#impact, draft && !this.#needsRead ? `參數影響 ${draft.uses.refill} 桶（共 ${draft.uses.refill + draft.uses.alarm} 桶門檻設定）· 共 ${draft.affected.length} 個區域${draft.valid ? "" : " · 請填寫有效欄位"}` : "");
     const affected = this.#needsRead ? [] : draft?.affected ?? [];
     this.#impactList.hidden = !affected.length;
     const items = [...this.#impactList.children];
@@ -2135,6 +2039,8 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #hass;
   #config;
   #content;
+  #params;
+  #paramsConfigured = false;
   #signature;
 
   constructor() {
@@ -2142,11 +2048,19 @@ class UninusWaterDashboardEditor extends HTMLElement {
     const root = this.attachShadow({ mode: "open" });
     const css = element("style"); css.textContent = EDITOR_CSS;
     this.#content = element("section", "settings section");
-    root.append(css, this.#content);
+    this.#params = element(`${TAG}-parameters`);
+    const shell = element("div", "settings");
+    shell.append(this.#content, this.#params);
+    root.append(css, shell);
   }
 
-  setConfig(config) { this.#config = displayConfig(config); this.#signature = undefined; this.#render(); }
-  set hass(value) { this.#hass = value; this.#render(); }
+  setConfig(config) {
+    this.#config = displayConfig(config);
+    this.#signature = undefined;
+    if (!this.#paramsConfigured) { this.#params.setConfig({ type: `custom:${TAG}` }); this.#paramsConfigured = true; }
+    this.#render();
+  }
+  set hass(value) { this.#hass = value; this.#params.hass = value; this.#render(); }
   connectedCallback() { this.#render(); }
 
   #change(key, value) {
@@ -2161,7 +2075,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     if (signature === this.#signature) return;
     this.#signature = signature;
     const heading = element("h2"); text(heading, "本卡顯示設定");
-    const help = element("p", "dim"); text(help, "未選區域或水桶代表顯示全部可讀項目。只修改本卡顯示；參數請在日常卡片開啟快捷參數，設備與安全設定請使用整合設定。");
+    const help = element("p", "dim"); text(help, "未選區域或水桶代表顯示全部可讀項目。本卡僅改顯示；門檻與顯示量程請使用下面的「補水參數」區，設備與安全設定請使用整合設定。");
     const checkbox = (label, checked, change) => {
       const input = element("input"); input.type = "checkbox"; input.checked = checked;
       input.addEventListener("change", () => change(input.checked));
@@ -2215,7 +2129,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
 }
 
 if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, UninusWaterDashboardEditor);
-if (!customElements.get(`${TAG}-quick-parameters`)) customElements.define(`${TAG}-quick-parameters`, UninusWaterQuickParameters);
+if (!customElements.get(`${TAG}-parameters`)) customElements.define(`${TAG}-parameters`, UninusWaterParametersPanel);
 if (!customElements.get(TAG)) customElements.define(TAG, UninusWaterDashboard);
 const picker = window.customCards ??= [];
 if (!picker.some((card) => card.type === TAG)) {

@@ -94,7 +94,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def setting_target(self, kind, tank=None):
         request, base = await self.settings()
-        return request, base, kind, tank or self.tank
+        ident = base["zones"][0]["id"] if kind == "thresholds" else (tank or self.tank)
+        return request, base, kind, ident
 
     async def thresholds(self, tank=None):
         return await self.setting_target("thresholds", tank)
@@ -106,15 +107,22 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         request, base, kind, ident = target
         if kind == "scale":
             patch = {"scale_max_m": fields.get("scale_max_m")}
-        else:
-            patch = {
-                name: {"local": [fields[k] for k in keys if k in fields] or None}
-                for name, keys in {
-                    "refill": ("refill_lower_m", "refill_upper_m"),
-                    "alarm": ("alarm_lower_m", "alarm_delay_seconds"),
-                }.items()
-            }
-        return await request("save", **compare(base), changes={"tanks": [{"id": ident, **patch}]})
+            return await request("save", **compare(base), changes={"tanks": [{"id": ident, **patch}]})
+        zone_changes = {}
+        if "refill_lower_m" in fields or "refill_upper_m" in fields:
+            lower, upper = fields.get("refill_lower_m"), fields.get("refill_upper_m")
+            if lower is None or upper is None:
+                zone_changes["refill"] = None if (lower is None and upper is None) else [lower, upper]
+            else:
+                zone_changes["refill"] = [lower, upper]
+        if "alarm_lower_m" in fields or "alarm_delay_seconds" in fields:
+            lower, delay = fields.get("alarm_lower_m"), fields.get("alarm_delay_seconds")
+            if lower is None or delay is None:
+                zone_changes["alarm"] = None if (lower is None and delay is None) else [lower, delay]
+            else:
+                zone_changes["alarm"] = [lower, delay]
+        changes = {"zones": [{"id": ident, **zone_changes}]} if zone_changes else {"zones": []}
+        return await request("save", **compare(base), changes=changes)
 
     async def save(self, form, **fields):
         if isinstance(form, tuple):
@@ -285,7 +293,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         saved, = store["data"]["entries"]
         self.assertEqual(saved["options"], {})
         overlay = json.loads(self.settings_path().read_text(encoding="utf-8"))["data"]
-        self.assertEqual(overlay["tanks"][0]["refill"], {"local": list(REFILL.values()), "use_common": False})
+        self.assertEqual(overlay["zones"][0]["refill"], list(REFILL.values()))
+        self.assertNotIn("refill", overlay["tanks"][0])
         await self.boot()
         self.entry = self.hass.config_entries.async_get_entry(entry_id)
         self.assertTrue(await self.hass.config_entries.async_setup(entry_id))
@@ -413,9 +422,13 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.registry.async_get(peer_preview))
         self.assertIsNone(self.registry.async_get(peer_alarm))
         self.assertIsNone(self.hass.states.get(peer_alarm))
+        # Saving only refill keeps the zone alarm policy (shared, not per-tank).
         await self.save(await self.thresholds(), **REFILL)
-        self.assertIsNone(self.registry.async_get(alarm))
+        self.assertIsNotNone(self.registry.async_get(alarm))
         self.assert_state(preview, "refill_threshold")
+        # Explicitly clear the zone alarm to remove the entity.
+        await self.save(await self.thresholds(), alarm_lower_m=None, alarm_delay_seconds=None)
+        self.assertIsNone(self.registry.async_get(alarm))
         self.assertEqual(self.calls, [])
 
     async def test_expired_callbacks_cannot_publish_after_native_reload_or_removal(self):
