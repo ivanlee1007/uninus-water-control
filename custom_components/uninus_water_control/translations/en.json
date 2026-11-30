@@ -157,7 +157,6 @@
       "level_source_changed": "The sensor at this entity ID changed while the form was open. Review the selection. To use the replacement at the previous entity ID, reopen this form and select it again."
     },
     "abort": {
-      "card_settings_in_dashboard_editor": "Open the dashboard, enter Edit dashboard, then edit the Water Control card and use the Refill parameters section for thresholds and display scale.",
       "entry_not_loaded": "The controller is not loaded. Reopen Configure after it is loaded.",
       "topology_admin_required": "An active administrator must reopen this form.",
       "topology_writer_unavailable": "The integration settings are unavailable for editing. Check the controller status and the topology recovery instructions.",

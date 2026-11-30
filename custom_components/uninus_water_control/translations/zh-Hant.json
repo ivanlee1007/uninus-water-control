@@ -157,7 +157,6 @@
       "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。"
     },
     "abort": {
-      "card_settings_in_dashboard_editor": "在儀表板選擇「編輯儀表板」，再編輯補水控制卡片，在「補水參數」區編輯門檻與顯示量程。",
       "entry_not_loaded": "控制器未載入。載入後請重新開啟「設定」。",
       "topology_admin_required": "請由啟用中的管理員重新開啟此表單。",
       "topology_writer_unavailable": "目前無法編輯整合設定。請檢查控制器狀態與移轉復原說明。",
