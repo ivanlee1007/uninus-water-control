@@ -436,7 +436,7 @@ def test_scale_unset_sends_only_the_changed_tank_and_survives_editor_cancel(brow
     expect(west).to_have_value('7.125')
     assert page.get_by_role('group', name='東區').count() == 1
     assert page.get_by_role('group', name='西區').count() == 1
-    assert page.get_by_text('取消不會復原已套用的量程', exact=False).is_visible()
+    assert page.get_by_text('套用會立即生效並影響所有卡片', exact=False).is_visible()
     east.fill('')
     page.get_by_role('button', name='套用量程', exact=True).click()
     expect(page.get_by_text('已套用並重新讀回確認。', exact=True)).to_be_visible()

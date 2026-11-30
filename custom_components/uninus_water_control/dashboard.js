@@ -1715,59 +1715,75 @@ const EDITOR_CSS = `
   :host { display:block; min-width:0; width:100%; }
   .settings { container:water-editor / inline-size; color:var(--primary-text-color,#143047); font-size:14px; line-height:1.45; }
   *, *::after, *::before { box-sizing:border-box; }
-  h3,p { margin:0; overflow-wrap:anywhere; }
-  h3 { font-size:13px; font-weight:700; color:var(--secondary-text-color,#33546d); letter-spacing:.02em; }
+  p { margin:0; overflow-wrap:anywhere; }
   .dim,.note { color:var(--secondary-text-color,#5b7286); font-size:12px; line-height:1.5; }
-  .note { margin:10px 2px 10px; }
+  .note { margin:10px 2px; }
   .editor-section { min-width:0; margin-bottom:14px; }
-  .editor-section h3 { margin:6px 0 4px; }
-  .editor-tabs { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 12px; }
-  .editor-tabs button { flex:1 0 auto; padding:6px 9px; color:inherit; }
-  .editor-tabs button[aria-selected=true] { border-color:var(--primary-color,#075f92); box-shadow:inset 0 -2px var(--primary-color,#075f92); }
-  .editor-tabs button:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:1px; }
-  .scale-zone { border:1px solid var(--divider-color,#cddce7); border-radius:10px; padding:6px 9px 9px; margin-bottom:9px; min-width:0; }
-  .scale-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(70px,30%) 1em; gap:6px; align-items:center; padding:4px 0; }
-  .scale-row input { text-align:right; }
-  .scale-row span { overflow-wrap:anywhere; }
-  .scale-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
+  .editor-tabs { display:flex; flex-wrap:wrap; gap:0; border-bottom:1px solid var(--divider-color,#cddce7); margin:0 0 10px; }
+  .editor-tabs button { flex:1 0 auto; appearance:none; background:transparent; border:none; border-bottom:2px solid transparent; padding:7px 4px 6px; color:var(--secondary-text-color,#5b7286); font-weight:600; }
+  .editor-tabs button:hover:not([aria-selected=true]) { color:var(--primary-text-color,#143047); }
+  .editor-tabs button[aria-selected=true] { border-bottom-color:var(--primary-color,#075f92); color:var(--primary-text-color,#143047); }
+  .editor-tabs button:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:-2px; border-radius:4px; }
+  .scale-zone { border:1px solid var(--divider-color,#cddce7); border-radius:10px; padding:2px 12px 8px; margin-bottom:9px; min-width:0; }
+  .scale-zone legend { font-size:12px; font-weight:700; color:var(--secondary-text-color,#5b7286); letter-spacing:.02em; padding:0 4px; }
+  .scale-row { display:flex; align-items:center; gap:8px; padding:5px 0; }
+  .scale-row .name { flex:1; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+  .scale-row input { flex:none; width:104px; }
+  .scale-unit { flex:none; width:1.2em; text-align:center; font-size:12px; color:var(--secondary-text-color,#5b7286); opacity:.75; }
+  .clear-btn { flex:none; width:24px; height:24px; padding:0; border:none; border-radius:50%; background:var(--secondary-background-color,#f1f5f8); color:var(--secondary-text-color,#5b7286); cursor:pointer; font-size:12px; line-height:1; display:inline-flex; align-items:center; justify-content:center; }
+  .clear-btn:hover { color:var(--primary-text-color,#143047); background:var(--divider-color,#e8eef3); }
+  .clear-btn[hidden] { display:inline-flex !important; visibility:hidden; }
+  .scale-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; justify-content:flex-end; }
   .scale-actions button { color:inherit; }
-  .scale-actions button.apply { background:var(--primary-color,#075f92); color:var(--text-primary-color,#fff); }
-  .scale-status { min-height:1.45em; margin-top:5px; }
+  .scale-actions button.apply { background:var(--primary-color,#075f92); border-color:var(--primary-color,#075f92); color:var(--text-primary-color,#fff); }
+  .scale-status { min-height:1.45em; margin-top:6px; text-align:right; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid #edf2f6; }
   .row:first-of-type { border-top:none; }
   .row .lbl { font-size:13px; font-weight:650; }
-  .row .hint { font-size:11.5px; color:var(--secondary-text-color,#5b7286); margin-top:2px; line-height:1.45; }
+  .row .hint { font-size:12px; color:var(--secondary-text-color,#5b7286); margin-top:2px; line-height:1.45; }
   .switch-fallback, ha-switch { flex:none; }
   .switch-fallback { width:44px; height:24px; border-radius:999px; background:#cbd5df; border:none; position:relative; cursor:pointer; padding:0; }
   .switch-fallback.on, .switch-fallback[aria-checked=true] { background:var(--primary-color,#03a9f4); }
   .switch-fallback::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; transition:transform .15s; box-shadow:0 1px 3px rgba(0,0,0,.3); }
   .switch-fallback.on::after, .switch-fallback[aria-checked=true]::after { transform:translateX(20px); }
   .segmented { display:inline-flex; background:var(--secondary-background-color,#e8edf2); border-radius:10px; padding:3px; gap:3px; }
-  .segmented button[role=radio] { appearance:none; border:none; background:transparent; cursor:pointer; font:inherit; font-size:11.5px; color:var(--secondary-text-color,#5b7286); padding:6px 10px; border-radius:8px; font-weight:600; white-space:nowrap; }
-  .segmented button[aria-checked=true] { background:var(--card-background-color,#fff); color:var(--primary-color,#075f92); box-shadow:0 1px 4px rgba(20,40,55,.12); }
+  .segmented button[role=radio] { appearance:none; border:none; background:transparent; cursor:pointer; font:inherit; font-size:12px; color:var(--secondary-text-color,#5b7286); padding:5px 12px; border-radius:8px; font-weight:600; white-space:nowrap; }
+  .segmented button[aria-checked=true] { background:var(--primary-soft,color-mix(in srgb, var(--primary-color,#03a9f4) 16%, var(--card-background-color,#fff))); color:var(--primary-color,#075f92); }
   .accordion { border:1px solid var(--divider-color,#dce5ec); border-radius:14px; background:var(--card-background-color,#fff); margin-bottom:10px; overflow:hidden; }
   .accordion .acc-head { display:flex; align-items:center; gap:9px; width:100%; padding:11px 12px; background:transparent; border:none; cursor:pointer; font:inherit; text-align:left; color:inherit; }
-  .accordion .chev { color:#4e6b7f; transition:transform .18s; font-size:16px; font-weight:700; line-height:1; }
+  .accordion .chev { color:#4e6b7f; opacity:.8; transition:transform .18s; font-size:13px; font-weight:700; line-height:1; }
   .accordion.open .chev { transform:rotate(90deg); }
   .accordion .title { font-weight:650; font-size:13.5px; }
   .accordion .count { margin-left:auto; font-size:11px; color:var(--secondary-text-color,#5b7286); background:var(--secondary-background-color,#f1f5f8); padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .accordion .count.all { background:#e3f3e5; color:#1e7a34; }
-  .accordion .acc-body { display:none; border-top:1px solid #edf2f6; padding:6px 12px 12px; }
+  .accordion .acc-body { display:none; border-top:1px solid #edf2f6; padding:4px 12px 10px; }
   .accordion.open .acc-body { display:block; }
-  .chk-row { display:flex; align-items:center; gap:10px; padding:7px 0; font-size:13px; }
+  .zone-check { display:flex; align-items:center; gap:9px; padding:8px 0 6px; font-size:12.5px; font-weight:600; }
+  .tank-list { margin-left:13px; border-left:2px solid #edf2f6; padding-left:11px; }
+  .tank-list.dimmed { opacity:.55; }
+  .chk-row { display:flex; align-items:center; gap:10px; padding:6px 0; font-size:13px; }
   .chk-row + .chk-row { border-top:1px dashed #eef3f7; }
-  input[type=checkbox] { width:19px; height:19px; accent-color:var(--primary-color,#075f92); cursor:pointer; flex:none; margin:0; }
-  .tank-tag { font-size:10.5px; color:var(--secondary-text-color,#5b7286); background:var(--secondary-background-color,#f1f5f8); padding:1px 7px; border-radius:6px; white-space:nowrap; }
-  .inv-head h3 { margin:6px 0 2px; text-transform:none; }
-  .options-link { display:inline-flex; align-items:center; width:fit-content; margin:6px 0 8px; padding:4px 2px; font-weight:700; font-size:13px; color:var(--primary-color,#075f92); text-decoration:none; }
-  .options-link:hover { text-decoration:underline; }
-  .inv-zone { border-top:1px dashed #e8eef3; padding:10px 0 2px; }
-  .inv-zone:first-of-type { border-top:none; padding-top:4px; }
-  .inv-zone-head { font-size:12px; font-weight:700; color:var(--secondary-text-color,#33546d); margin-bottom:7px; letter-spacing:.02em; }
-  .inv-tank { padding:2px 0 8px; }
-  .inv-tank-name { font-size:13px; font-weight:650; }
-  .inv-tank .dim { font-size:11.5px; margin-top:3px; }
-  .zone-check { display:flex; align-items:center; gap:9px; padding:8px 0 4px; font-size:12.5px; font-weight:600; }
+  .tank-name { overflow-wrap:anywhere; }
+  .empty-state { padding:10px 0 6px; font-size:12px; color:var(--secondary-text-color,#5b7286); opacity:.8; }
+  input[type=checkbox] { width:18px; height:18px; accent-color:var(--primary-color,#075f92); cursor:pointer; flex:none; margin:0; }
+  .inv-help { margin:0 0 12px; }
+  .inv-zone { border-top:1px dashed #e8eef3; padding:10px 0 12px; }
+  .inv-zone:first-of-type { border-top:none; padding-top:2px; }
+  .inv-zone-head { font-size:12px; font-weight:700; color:var(--secondary-text-color,#33546d); letter-spacing:.02em; margin-bottom:6px; }
+  .inv-zone-head .inv-count { font-weight:400; color:var(--secondary-text-color,#5b7286); }
+  .inv-table { width:100%; border-collapse:collapse; table-layout:fixed; }
+  .inv-table col.c-name { width:32%; }
+  .inv-table col.c-st { width:22%; }
+  .inv-table th { text-align:left; font-size:11px; font-weight:600; color:var(--secondary-text-color,#5b7286); opacity:.75; padding:0 8px 4px 0; letter-spacing:.02em; }
+  .inv-table td { padding:5px 8px 5px 0; border-top:1px solid #edf2f6; font-size:12.5px; color:var(--secondary-text-color,#5b7286); vertical-align:top; }
+  .inv-table tr:first-child td { border-top:none; }
+  .inv-table td.name { font-weight:650; font-size:13px; color:var(--primary-text-color,#143047); overflow-wrap:anywhere; }
+  .cell { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+  .dot { width:7px; height:7px; border-radius:50%; background:#c3d0da; flex:none; }
+  .dot.ok { background:#1e7a34; }
+  .inv-summary { font-size:12px; color:var(--secondary-text-color,#5b7286); opacity:.75; margin-top:5px; }
+  .options-link { display:inline-flex; align-items:center; margin:12px 0 0; padding:4px 2px; font-weight:600; font-size:12.5px; color:var(--secondary-text-color,#5b7286); text-decoration:none; }
+  .options-link:hover { color:var(--primary-color,#075f92); text-decoration:underline; }
   input { font:inherit; color:inherit; min-width:0; width:100%; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--primary-background-color,#fff); padding:8px 9px; }
   input:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:1px; border-color:var(--primary-color,#03a9f4); }
   button { cursor:pointer; font:inherit; font-size:13px; font-weight:600; padding:9px 13px; border-radius:10px; background:var(--secondary-background-color,#f1f5f8); color:var(--ink,#143047); border:1px solid var(--divider-color,#cddce7); }
@@ -1776,6 +1792,7 @@ const EDITOR_CSS = `
   @container water-editor (max-width:520px) {
     .segmented { width:100%; }
     .segmented button[role=radio] { flex:1; }
+    .scale-row input { width:88px; }
   }
   [hidden] { display:none !important; }
 `;
@@ -1986,7 +2003,9 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #initScalePane() {
     const pane = this.#panes.get("scales");
     const description = element("p", "note");
-    text(description, "量程單位為公尺（m），留空可取消該桶量程。套用後影響所有卡片；Home Assistant 外層的「儲存／取消」僅處理本卡片的顯示設定，取消不會復原已套用的量程。切換分頁會捨棄未套用的量程草稿。");
+    description.append("留空即清除該桶的量程。");
+    description.append(document.createElement("br"));
+    description.append("套用會立即生效並影響所有卡片，與上方「儲存」分開。");
     this.#scaleList = element("div");
     this.#scaleNotice = element("p", "dim scale-status");
     this.#scaleNotice.setAttribute("role", "status");
@@ -2025,7 +2044,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     ++this.#scaleEpoch;
     this.#scaleBaseline = undefined;
     this.#scaleBlocked = false;
-    for (const { input } of this.#scaleRows.values()) input.value = "";
+    for (const { input, clear } of this.#scaleRows.values()) { input.value = ""; clear.hidden = true; }
     this.#scaleRows.clear();
     this.#scaleList.replaceChildren();
     text(this.#scaleNotice, "");
@@ -2069,7 +2088,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     const editable = idle && this.#scaleBaseline && !this.#scaleBlocked;
     this.#scaleReload.disabled = !idle;
     this.#scaleApply.disabled = !editable || !this.#scaleChanges()?.length;
-    for (const { input } of this.#scaleRows.values()) input.disabled = !editable;
+    for (const { input, clear } of this.#scaleRows.values()) { input.disabled = !editable; clear.hidden = input.value === ""; }
     if (this.#selected !== "scales") return;
     if (!authorized) text(this.#scaleNotice, !this.#settingsAuthority.denied && authorizedEditor(owner.authority) ?
       "連線後才可讀取及套用量程。" : SETTINGS_MESSAGES.unauthorized);
@@ -2091,7 +2110,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       group.append(legend);
       for (const tank of zone.tanks) {
         const row = element("label", "scale-row");
-        const name = element("span");
+        const name = element("span", "name");
         text(name, tank.name);
         const input = element("input");
         input.type = "number";
@@ -2107,9 +2126,23 @@ class UninusWaterDashboardEditor extends HTMLElement {
           this.#syncScaleControls();
           text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
         });
-        row.append(name, input, "m");
+        const clear = button();
+        clear.type = "button";
+        clear.className = "clear-btn";
+        clear.hidden = tank.scale_max_m === null;
+        clear.setAttribute("aria-label", `清除 ${tank.name} 量程`);
+        text(clear, "×");
+        clear.addEventListener("click", () => {
+          if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
+          input.value = "";
+          this.#syncScaleControls();
+          text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
+        });
+        const unit = element("span", "scale-unit");
+        text(unit, "m");
+        row.append(name, input, clear, unit);
         group.append(row);
-        this.#scaleRows.set(tank.id, { input, value: tank.scale_max_m });
+        this.#scaleRows.set(tank.id, { input, clear, value: tank.scale_max_m });
       }
       sections.push(group);
     }
@@ -2198,8 +2231,6 @@ class UninusWaterDashboardEditor extends HTMLElement {
     const focus = this.shadowRoot.activeElement;
     const focusKey = focus?.dataset.editorFocus;
     const displayCard = element("section", "editor-section");
-    const heading = element("h3");
-    text(heading, "顯示");
     const detailsRow = element("div", "row");
     const detailsLabel = element("p", "lbl");
     text(detailsLabel, "顯示詳細狀態");
@@ -2217,46 +2248,58 @@ class UninusWaterDashboardEditor extends HTMLElement {
     modeLabels.append(modeLabel, modeHint);
     modeRow.append(modeLabels);
     const modeControl = nativeSegmented([
-      ["thin", "細型卡片（B 模式）"],
-      ["dense", "濃縮運行面板（C 模式）"],
+      ["thin", "細型卡片"],
+      ["dense", "濃縮面板"],
     ], this.#config.display_mode, (mode) => this.#change("display_mode", mode), "卡片顯示模式");
     for (const [index, choice] of [...modeControl.querySelectorAll('button[role="radio"]')].entries()) {
       choice.dataset.editorFocus = `mode:${index}`;
     }
     modeRow.append(modeControl);
-    displayCard.append(heading, detailsRow, modeRow);
+    displayCard.append(detailsRow, modeRow);
 
     const note = element("p", "note");
-    text(note, "未選區域或水桶代表顯示全部可讀項目。請使用 Home Assistant 的「儲存」保存本卡片的顯示範圍；各區的共用門檻在卡片上調整。");
+    note.append("未選區域或水桶代表顯示全部。");
+    note.append(document.createElement("br"));
+    note.append("顯示範圍用上方「儲存」保存；各區共用門檻請在卡片上調整。");
 
     const rangeCard = element("section", "editor-section");
-    const rangeTitle = element("h3");
-    text(rangeTitle, "顯示範圍");
-    rangeCard.append(rangeTitle, note);
+    rangeCard.append(note);
+    if (zones.length === 0) {
+      const empty = element("p", "empty-state");
+      text(empty, "目前無可讀水桶。");
+      rangeCard.append(empty);
+    }
     for (const [zi, zone] of zones.entries()) {
       const zonesSelected = this.#config.zone_ids.length > 0;
       const zoneSelected = this.#config.zone_ids.includes(zone.id);
       const tankCount = zone.tanks.length;
-      const badge = zoneSelected ? `${tankCount} 桶 · 已顯示` : zonesSelected ? `${tankCount} 桶 · 已隱藏` : `${tankCount} 桶 · 全部顯示`;
+      const tankSel = zone.tanks.filter((tank) => this.#config.tank_ids.includes(tank.id)).length;
+      const badgeClass = zoneSelected ? "all" : "";
+      const badge = !zonesSelected ? "全部顯示" : !zoneSelected ? "已隱藏" :
+        `已顯示 ${tankSel === 0 || tankSel === tankCount ? tankCount : tankSel}／${tankCount} 桶`;
       const accordion = element("section", "accordion zone-accordion");
       accordion.dataset.zoneId = zone.id;
-      const head = accordionHeader(zone.name, badge, zoneSelected || !zonesSelected ? "all" : "");
+      const head = accordionHeader(zone.name, badge, badgeClass);
       head.dataset.editorFocus = `group:${zone.id}`;
       const body = element("div", "acc-body");
       const zoneCheck = element("label", "zone-check");
       const zoneBox = element("input");
       zoneBox.type = "checkbox";
       zoneBox.checked = zoneSelected;
+      zoneBox.indeterminate = zoneSelected && tankSel > 0 && tankSel < tankCount;
+      zoneBox.setAttribute("aria-label", zone.name);
       zoneBox.dataset.editorFocus = `zone:${zone.id}`;
       zoneBox.addEventListener("change", () => {
         const ids = this.#config.zone_ids.filter(id => id !== zone.id);
         if (zoneBox.checked) ids.push(zone.id);
         this.#change("zone_ids", ids);
       });
-      const zoneCheckLabel = element("span");
-      text(zoneCheckLabel, zone.name);
-      zoneCheck.append(zoneBox, zoneCheckLabel);
+      const zoneLabel = element("span", "zone-state");
+      text(zoneLabel, zoneSelected ?
+        (tankSel === 0 ? "顯示整區" : tankSel === tankCount ? "顯示全部桶" : "已顯示部分桶") : "顯示此區");
+      zoneCheck.append(zoneBox, zoneLabel);
       body.append(zoneCheck);
+      const list = element("div", zoneSelected ? "tank-list" : "tank-list dimmed");
       for (const tank of zone.tanks) {
         const row = element("label", "chk-row");
         const box = element("input");
@@ -2271,11 +2314,10 @@ class UninusWaterDashboardEditor extends HTMLElement {
         });
         const rowName = element("span", "tank-name");
         text(rowName, tank.name);
-        const tag = element("span", "tank-tag");
-        text(tag, zone.name);
-        row.append(box, rowName, tag);
-        body.append(row);
+        row.append(box, rowName);
+        list.append(row);
       }
+      body.append(list);
       accordion.append(head, body);
       const open = this.#openZones.get(zone.id) ?? (zi === 0);
       setPanelState(accordion, open);
@@ -2300,41 +2342,67 @@ class UninusWaterDashboardEditor extends HTMLElement {
 
   #renderInventory(zones, states, manual) {
     const card = element("section", "editor-section");
-    const heading = element("h3");
-    text(heading, "區域與水桶清單");
-    const help = element("p", "dim");
+    const help = element("p", "dim inv-help");
     text(help, "此處列出可讀取的水桶與手動控制。若要新增、改名或變更綁定，在整合的「設定」選單選擇對應的區域或水桶操作。");
-    const headRow = element("div", "inv-head");
-    headRow.append(heading, help);
-    card.append(headRow);
-    const link = element("a", "options-link");
-    text(link, "前往整合設定：區域與水桶");
-    link.href = OPTIONS_PATH;
-    link.hidden = this.#hass?.user?.is_admin !== true;
-    card.append(link);
+    card.append(help);
+    const statusCell = (ok, label) => {
+      const cell = element("td");
+      const mark = element("span", "cell");
+      const dot = element("span", ok ? "dot ok" : "dot");
+      mark.append(dot, " ", label);
+      cell.append(mark);
+      return cell;
+    };
     for (const zone of zones) {
       const zoneSection = element("section", "inv-zone");
       zoneSection.dataset.zoneId = zone.id;
       const zoneHead = element("p", "inv-zone-head");
-      text(zoneHead, `${zone.name} · ${zone.tanks.length} 桶`);
+      zoneHead.append(zone.name, " ");
+      const count = element("span", "inv-count");
+      text(count, `· ${zone.tanks.length} 桶`);
+      zoneHead.append(count);
       zoneSection.append(zoneHead);
+      const table = element("table", "inv-table");
+      const colgroup = document.createElement("colgroup");
+      colgroup.append(element("col", "c-name"), element("col", "c-st"), element("col", "c-st"), element("col"));
+      const headRow = document.createElement("tr");
+      for (const caption of ["桶", "水位感測", "補水輸出", "告警輸出"]) {
+        const th = document.createElement("th");
+        text(th, caption);
+        headRow.append(th);
+      }
+      table.append(colgroup, headRow);
+      const tbody = document.createElement("tbody");
+      const anyControlled = zone.tanks.some((tank) => ROLES.some((role) => manual.get(tank.id)?.get(role)?.get("status")));
       for (const tank of zone.tanks) {
-        const roles = manual.get(tank.id);
-        const row = element("div", "inv-tank");
-        const name = element("p", "inv-tank-name");
+        const row = element("tr", "inv-tank");
+        const name = element("td", "name");
         text(name, tank.name);
-        const read = element("p", "dim");
-        text(read, `水位感測：${depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"}`);
-        row.append(name, read);
+        row.append(name);
+        row.append(statusCell(!!depthFrom(states[tank.entity]), depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"));
         for (const role of ROLES) {
-          const output = element("p", "dim");
-          text(output, `${OUTPUT[role]}：${roles?.get(role)?.get("status") ? "有受控按鈕狀態" : "未提供受控按鈕"}`);
-          row.append(output);
+          const controlled = !!manual.get(tank.id)?.get(role)?.get("status");
+          row.append(statusCell(controlled, controlled ? "受控" : "未提供"));
         }
-        zoneSection.append(row);
+        tbody.append(row);
+      }
+      table.append(tbody);
+      zoneSection.append(table);
+      if (!anyControlled) {
+        const summary = element("p", "inv-summary");
+        text(summary, "此區未提供手動控制按鈕。");
+        zoneSection.append(summary);
       }
       card.append(zoneSection);
     }
+    const link = element("a", "options-link");
+    link.href = OPTIONS_PATH;
+    link.hidden = this.#hass?.user?.is_admin !== true;
+    const arrow = element("span");
+    arrow.setAttribute("aria-hidden", "true");
+    text(arrow, " →");
+    link.append("前往整合設定：區域與水桶", arrow);
+    card.append(link);
     return card;
   }
 }

@@ -577,7 +577,7 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await enter_dashboard_edit(page, "Edit dashboard")
             modal, editor = await open_card_editor(page, "Edit")
             await editor.get_by_role("tab", name="設備清單", exact=True).click()
-            await expect(editor.get_by_role("heading", name="區域與水桶清單", exact=True)).to_be_visible()
+            await expect(editor.get_by_text("此處列出可讀取的水桶與手動控制", exact=False)).to_be_visible()
             settings = editor.get_by_role("link", name="前往整合設定：區域與水桶", exact=True)
             async with context.expect_page() as opened:
                 await settings.click(modifiers=["Control"])
