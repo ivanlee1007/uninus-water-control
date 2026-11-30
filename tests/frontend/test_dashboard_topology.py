@@ -45,9 +45,11 @@ def test_no_public_topology_mutator_or_binding_picker_in_zone_thresholds(browser
 
 
 @pytest.mark.parametrize('code,status', [
-    ('topology_not_enrolled', '尚未移轉'), ('topology_restart_required', '移轉尚未完成'),
-    ('topology_recovery_required', '區桶設定需要復原'),
-])
+    ('settings_unavailable', '無法安全讀取整合設定'),
+    ('entry_not_loaded', '找不到唯一且已載入的補水整合'),
+    ('unauthorized', '只有整合管理員可以讀取及套用設定'),
+    (None, '無法驗證整合回傳的設定'),
+], ids=['unavailable', 'entry-not-loaded', 'unauthorized', 'wrong-entry-readback'])
 def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, code, status):
     page = browser_page
     page.evaluate(SETUP)
@@ -55,7 +57,9 @@ def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, co
       card.remove();
       hass.callWS=async msg=>{
         if (!msg.type.endsWith('/config_get')) return ws(msg);
-        wire.push(msg); throw {code};
+        wire.push(msg);
+        if (code === null) return {...server, entry_id: '01K00A00000000000000000001'};
+        throw {code};
       };
       card = mount();
     }""", code)

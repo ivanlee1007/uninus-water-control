@@ -326,8 +326,8 @@ class ThresholdEntity(Entity):
             self.async_write_ha_state()
 
     @callback
-    def async_policy_changed(self, tank: Tank, zone: Zone | None = None) -> None:
-        labels = {"zone": zone["name"] if zone else self.translation_placeholders["zone"], "tank": tank["name"]}
+    def async_policy_changed(self, tank: Tank, zone: Zone) -> None:
+        labels = {"zone": zone["name"], "tank": tank["name"]}
         labels_changed = async_update_labels(self, labels)
         policy_changed = (self._threshold_values(self._tank) != self._threshold_values(tank)
                           or _binding(self._tank, "level_sensor") != _binding(tank, "level_sensor"))
@@ -382,7 +382,7 @@ async def async_reconcile_settings(hass, entry, settings):
     from .binary_sensor import LowLevelAlarm
     from .button import ManualButton
 
-    wanted = {"sensor": {}, "binary_sensor": {}, "button": {}}
+    wanted = {"sensor": {}, "binary_sensor": {}}
     levels = {}
     for zi, zone in enumerate(inventory(entry)):
         for ti, tank in enumerate(zone["tanks"]):

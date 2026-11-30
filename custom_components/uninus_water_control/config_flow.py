@@ -296,7 +296,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             zone_mode = self._operation == "zone_parameters"
             zone = next((z for z in snapshot["zones"] if z["id"] == self._parameter_zone_id), None) if zone_mode else None
             tank = None if zone_mode else next(
-                t for z in snapshot["zones"] for t in z["tanks"] if t["id"] == self._parameter_tank_id)
+                (t for z in snapshot["zones"] for t in z["tanks"] if t["id"] == self._parameter_tank_id), None)
             if zone_mode:
                 if zone is None:
                     raise AbortFlow("configuration_changed")

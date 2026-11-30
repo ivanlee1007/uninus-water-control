@@ -75,7 +75,7 @@ def _wire_number(value):
     return float(value) if type(value) is int and abs(value) > MAX_SAFE_NUMBER else value
 
 
-def _pair(kind, value, *, stored=False, local=False):
+def _pair(kind, value, *, stored=False):
     if value is None:
         return None
     if (type(value) is not list or len(value) != 2

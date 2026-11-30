@@ -164,8 +164,13 @@ def test_overview_summarizes_per_tank_previews_without_inventing_scale_or_output
         document.querySelector('#area').append(card);
     }""")
     page.locator(".tank").first.wait_for()
-    assert page.get_by_role("heading", name="補水控制", exact=True).is_visible()
-    assert page.get_by_text("1 區 · 3 桶 · 水位單位 m", exact=True).is_visible()
+    assert page.get_by_role("heading", name="補水控制", exact=True).count() == 0
+    assert page.get_by_text("1 區 · 3 桶 · 水位單位 m", exact=True).count() == 0
+    zone_header = page.locator(".zone-head")
+    assert zone_header.get_by_role("heading", name="Water zone", exact=True).is_visible()
+    assert zone_header.get_by_text("3 桶 · 水位單位 m", exact=True).is_visible()
+    assert page.get_by_text("UNiNUS / WATER CONTROL", exact=True).is_visible()
+    assert page.get_by_text("告警中 1 桶", exact=True).is_visible()
     assert page.get_by_text("無告警輸出回報", exact=True).is_visible()
     assert page.locator("[data-low-level-active]").count() == 1
     assert page.get_by_role("meter").count() == 0
@@ -634,7 +639,7 @@ def test_approved_console_has_two_truthful_action_slots(browser_page):
         card.hass = {...snapshot({[entity_id]: state}, 'en-US'), user: {is_admin: true}};
         document.querySelector('#area').append(card);
     }""")
-    assert page.get_by_role("heading", name="補水控制", exact=True).is_visible()
+    assert page.locator(".zone-head").get_by_role("heading", name="東區", exact=True).is_visible()
     tank = page.locator(".tank")
     assert tank.get_by_role("button", name="開始", exact=True).is_disabled()
     assert tank.get_by_text("補水輸出：未提供", exact=True).is_visible()
@@ -904,3 +909,33 @@ def test_editor_display_mode_segmented_emits_card_config(browser_page):
     # Re-selecting the current mode emits nothing.
     page.evaluate("editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
     assert page.evaluate("events.length") == 1
+
+
+def test_editor_has_no_nested_card_frames_but_keeps_scope_controls(browser_page):
+    page = browser_page
+    page.evaluate("""() => {
+        // Model the extra outline an HA card wrapper adds in the native editor.
+        customElements.define('ha-card', class extends HTMLElement {
+            constructor() {
+                super();
+                this.attachShadow({mode: 'open'}).innerHTML =
+                    '<style>:host{display:block;border:1px solid}</style><slot></slot>';
+            }
+        });
+        const editor = document.createElement('uninus-water-dashboard-editor');
+        editor.setConfig({type: 'custom:uninus-water-dashboard'});
+        editor.hass = snapshot({'sensor.p1': projection(1), 'sensor.p2': projection(2)});
+        document.querySelector('#area').append(editor);
+    }""")
+    editor = page.locator("uninus-water-dashboard-editor")
+    assert editor.locator("ha-card").count() == 0
+    assert editor.locator(".inv-tank").evaluate_all(
+        "rows => rows.length === 2 && rows.every(row => getComputedStyle(row).borderTopWidth === '0px')"
+    )
+    scope = editor.get_by_role("button", name="Water zone", exact=False)
+    scope.click()
+    assert editor.get_by_role("checkbox", name="Water zone · Tank 1", exact=True).is_hidden()
+    scope.click()
+    selection = editor.get_by_role("checkbox", name="Water zone · Tank 1", exact=True)
+    selection.check()
+    assert page.evaluate("activity.events.at(-1)[1].config.tank_ids") == ["0" * 31 + "1"]

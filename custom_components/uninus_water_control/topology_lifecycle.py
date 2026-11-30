@@ -101,7 +101,7 @@ def validate_topology(topology, pair, number):
                 if any(key in thresholds for key in keys):
                     if not all(key in thresholds for key in keys):
                         _invalid()
-                    pair(kind, [thresholds[key] for key in keys], stored=True, local=True)
+                    pair(kind, [thresholds[key] for key in keys], stored=True)
     scales = topology[DISPLAY_SCALES]
     if type(scales) is not dict or any(not _uuid(key) or not number(scale, stored=True) or scale <= 0
                                       for key, scale in scales.items()):

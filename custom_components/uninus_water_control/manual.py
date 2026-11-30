@@ -13,13 +13,15 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
-from .inventory import DOMAIN, inventory
+from .inventory import DOMAIN
 from .topology_lifecycle import witness
 from .sensor import _level_metres
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant, State
+
+    from .settings import Settings
 
 ROLES = ("refill", "alarm")
 ACTIONS = ("start", "stop", "reset")
@@ -87,21 +89,21 @@ def source_conflicts(zones: list, tank_id: str, row) -> bool:
 class ManualController:
     """Own role lifetimes without exposing a raw service or caller-selected target."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, settings=None):
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, settings: Settings):
         self.hass = hass
         self.entry = entry
         self.options = entry.options
         self.settings = settings
-        self.enrollment = settings.enrollment if settings else None
+        self.enrollment = settings.enrollment
         self.registry = er.async_get(hass)
-        self.zones = settings.zones if settings else inventory(entry)
+        self.zones = settings.zones
         # Platform setup must succeed before this controller can own outputs.
         self.retiring = True
         self.restart_required = False
         self.shutdown_deadline: float | None = None
         self.tank = None
         self.roles: dict[str, ManualRole] = {}
-        manual = settings.manual if settings else entry.options.get("manual") or {}
+        manual = settings.manual
         self.tank_id = manual.get("tank_id")
         self.labels = {}
         for zone in self.zones:
@@ -111,8 +113,9 @@ class ManualController:
                     self.labels = {"zone": zone["name"], "tank": tank["name"]}
         if self.tank is not None:
             for role in ROLES:
-                if (settings := manual.get(role)) and self._valid_settings(settings, role):
-                    binding = Binding(settings["output"], settings.get("source"), settings["max_runtime_seconds"])
+                if (role_settings := manual.get(role)) and self._valid_settings(role_settings, role):
+                    binding = Binding(role_settings["output"], role_settings.get("source"),
+                                      role_settings["max_runtime_seconds"])
                     self.roles[role] = ManualRole(self, role, binding)
         self._unsubs = []
 
@@ -148,8 +151,7 @@ class ManualController:
         return self.shutdown_deadline is None or self.hass.loop.time() < self.shutdown_deadline
 
     def start_authorized(self) -> bool:
-        return (witness(self.entry) == self.enrollment
-                and (self.settings is None or not self.settings.topology_busy))
+        return witness(self.entry) == self.enrollment and not self.settings.topology_busy
 
     @callback
     def _registry_changed(self, event):

@@ -539,8 +539,9 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             assert await tiles.count() == 5
             assert await shell.locator(".zone-head h2").count() == 1
             assert await page.evaluate("document.querySelector('home-assistant').hass.locale.language") == "en"
-            await expect(shell.get_by_role("heading", name="補水控制", exact=True)).to_be_visible()
-            await expect(shell.get_by_text("1 區 · 5 桶 · 水位單位 m", exact=True)).to_be_visible()
+            await expect(shell.get_by_role("heading", name="補水控制", exact=True)).to_have_count(0)
+            await expect(shell.locator(".zone-head").get_by_role("heading", name="育苗區", exact=True)).to_be_visible()
+            await expect(shell.locator(".zone-head").get_by_text("5 桶 · 水位單位 m", exact=True)).to_be_visible()
             await expect(shell.get_by_role("meter")).to_have_count(0)
             await expect(readings.first).to_have_attribute("aria-label", "一號水桶 · 1.25 m")
             await readings.first.click(timeout=8000)
@@ -722,6 +723,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     # Display-only section carries no spinbuttons; the zone-
                     # shared thresholds live in the live card expander instead.
                     await expect(display.locator(".settings").get_by_role("spinbutton")).to_have_count(0)
+                    await expect(display.locator("ha-card")).to_have_count(0)
                     await expect(preview.locator("uninus-water-dashboard-parameters")).to_have_count(0)
                     preview_start = preview.get_by_role("button", name="開始", exact=True).first
                     await expect(preview_start).to_be_disabled()
@@ -784,8 +786,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     second = await ctx.new_page()
                     await second.goto(dashboard, wait_until="domcontentloaded")
                     ordinary = second.locator(CARD_TAG)
-                    await expect(ordinary.get_by_role("heading", name="補水控制", exact=True)).to_be_visible()
                     selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
+                    await expect(ordinary.locator(".zone-head").get_by_role("heading", name=selected_zone["name"], exact=True)).to_be_visible()
                     zone_section = shell.locator("section.zone", has_text=selected_zone["name"]).first
                     details = zone_section.locator(".zone-thresholds").first
                     await expect(details.locator(".summary-label")).to_be_visible()
@@ -897,7 +899,8 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         assert await (await served_module.value).body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
         await page.wait_for_function("() => document.querySelector('home-assistant')?.hass?.locale?.language === 'zh-Hant'")
         shell = page.locator(CARD_TAG)
-        await expect(shell.get_by_text("2 區 · 8 桶 · 水位單位 m", exact=True)).to_be_visible()
+        await expect(shell.locator(".zone-head h2")).to_have_text(["東區", "西區"])
+        await expect(shell.locator(".zone-head .dim")).to_have_text(["4 桶 · 水位單位 m"] * 2)
         # The reference fixture intentionally uses zone-shared thresholds (same as
         # the stored state): make the reference readback exact and explicit.
         current = await read_settings(page, entry)

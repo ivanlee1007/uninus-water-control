@@ -58,6 +58,42 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         self.hass.config_entries.options.async_abort(reopened['flow_id'])
         self.assertEqual(path.read_bytes(), before)
 
+    async def test_tank_parameters_abort_if_selected_tank_is_missing_from_settings_get(self):
+        entry = await self.setup_controller()
+        zone = entry.data['zones'][0]
+        tank_id = zone['tanks'][0]['id']
+        add = await self.submit(await self.option(entry, 'add_tank'), zone_id=zone['id'])
+        saved = await self.submit(add, tank_name='Backup', level_sensor='sensor.backup')
+        self.assertEqual(saved['type'], FlowResultType.CREATE_ENTRY, saved)
+        await self.hass.async_block_till_done()
+
+        owner = entry.runtime_data
+        settings = owner.settings
+        view = settings.view
+        path = Path(settings.store.path)
+        self.assertFalse(path.exists())
+        form = await self.option(entry, 'tank_parameters')
+        self.assertEqual(form['step_id'], 'select_target')
+        self.assertIn(tank_id, {row['value'] for selector in form['data_schema'].schema.values()
+                                for row in selector.config['options']})
+
+        def view_without_selected_tank():
+            snapshot = view()
+            tanks = snapshot['zones'][0]['tanks']
+            self.assertIn(tank_id, {tank['id'] for tank in tanks})
+            snapshot['zones'][0]['tanks'] = [tank for tank in tanks if tank['id'] != tank_id]
+            self.assertEqual(len(snapshot['zones'][0]['tanks']), 1)
+            return snapshot
+
+        # Fault-inject only the Get projection: ordinary inventory edits are
+        # fenced by entry identity/generation before this missing-row boundary.
+        with patch.object(settings, 'view', side_effect=view_without_selected_tank) as projected:
+            result = await self.submit(form, tank_id=tank_id)
+        projected.assert_called_once_with()
+        self.assertEqual((result['type'], result['reason']), (FlowResultType.ABORT, 'configuration_changed'))
+        self.assertIs(entry.runtime_data, owner)
+        self.assertFalse(path.exists())
+
     async def test_http_native_parameters_actor_revocation_unload_and_cancel(self):
         await self.http_parameters_contract(await self.setup_controller())
 
