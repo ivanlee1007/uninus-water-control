@@ -5,7 +5,7 @@ import sys
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 
 import test_native_water_control as native
 from water_settings_ws import settings_client, compare
@@ -33,7 +33,7 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
 
     def shown(self, form):
         return {str(k): k.description['suggested_value'] for k in form['data_schema'].schema
-                if k.description.get('suggested_value') is not None}
+                if (k.description or {}).get('suggested_value') is not None}
 
     async def opened(self, entry, tank_id=None):
         if tank_id is None:
@@ -91,7 +91,7 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         self.assertEqual(zone['alarm'], [0.2, 10])
         self.assertEqual(zone['refill'], [0.4, 0.5])
 
-    async def test_unrelated_local_pair_edit_is_whole_pair_and_disable_is_none(self):
+    async def test_refill_edit_is_whole_pair_and_low_threshold_clear_is_none(self):
         entry, ident, request = await self.legacy()
         base = (await request('get'))['result']
         zone_id = base['zones'][0]['id']
@@ -102,8 +102,8 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         await self.save_delta(entry, form, {'refill_upper_m': 4.0},
                               {'zones': [{'id': zone_id, 'refill': [-0.3, 4.0]}]})
         form = await self.opened(entry)
-        await self.save_delta(entry, form, {'alarm_enabled': False},
-                              {'zones': [{'id': zone_id, 'alarm': None}]})
+        await self.save_delta(entry, form, {'clear_alarm_thresholds': ['low']},
+                              {'zones': [{'id': zone_id, 'alarm_lower_m': None}]})
         zone = (await request('get'))['result']['zones'][0]
         self.assertIsNone(zone['alarm'])
         self.assertEqual(zone['refill'], [-0.3, 4.0])
@@ -121,11 +121,11 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         await settings.store.async_save(image)
         self.assertTrue((await request('get'))['success'])
         form = await self.opened(entry)
-        await self.save_delta(entry, form, self.shown(form) | {
-            'alarm_enabled': True, 'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10},
-            {'zones': [{'id': zone_id, 'alarm': [0.2, 10]}]})
+        await self.save_delta(entry, form, self.shown(form) | {'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10},
+                              {'zones': [{'id': zone_id, 'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10}]})
         current = (await request('get'))['result']
         self.assertEqual(current['zones'][0]['refill'], image['zones'][0]['refill'])
+        self.assertEqual(current['zones'][0]['alarm'], [0.2, 10])
         form = await self.opened(entry)
         await self.save_delta(entry, form, {'refill_enabled': False}, {'zones': [{'id': zone_id, 'refill': None}]})
 
@@ -135,14 +135,18 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         baseline = (await request('get'))['result']
         path = Path(entry.runtime_data.settings.store.path)
         before = path.read_bytes() if path.exists() else None
-        invalid = await self.submit(form, **(self.shown(form) | {'alarm_delay_seconds': 2147483648.0}))
+        with self.assertRaises(InvalidData):
+            await self.submit(form, **(self.shown(form) | {'alarm_delay_seconds': 2147483648.0}))
+        self.assertEqual(path.read_bytes() if path.exists() else None, before)
+        # Fractional but in-slider-range: reach the native flow's error rerender.
+        invalid = await self.submit(form, **(self.shown(form) | {'alarm_delay_seconds': 2.5}))
         self.assertEqual(invalid['type'], FlowResultType.FORM, invalid)
         self.assertEqual(invalid['errors'], {'base': 'invalid_parameters'})
         self.assertEqual(path.read_bytes() if path.exists() else None, before)
-        self.assertEqual(self.shown(invalid)['alarm_delay_seconds'], 2147483648.0)
+        self.assertEqual(self.shown(invalid)['alarm_delay_seconds'], 2.5)
         self.assertTrue((await request('save', **compare(baseline), changes={'tanks': [{'id': ident, 'scale_max_m': 4}]}))['success'])
         physical = path.read_bytes()
-        rejected = await self.submit(invalid, alarm_delay_seconds=101)
+        rejected = await self.submit(invalid, alarm_delay_seconds=5)
         self.assertEqual(rejected['type'], FlowResultType.ABORT, rejected)
         self.assertEqual(rejected['reason'], 'configuration_changed')
         self.assertEqual(path.read_bytes(), physical)

@@ -35,8 +35,12 @@ const REFILL_LABEL = {
   unavailable: "補水預覽無法取得",
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
-const chipAlarmText = ([low, seconds]) => `≤ ${low} m · ${seconds} 秒`;
-const chipHighAlarmText = ([high, seconds]) => `≥ ${high} m · ${seconds} 秒`;
+const alarmPatchFields = (low, high) => ({
+  alarm_lower_m: low?.[0] ?? null,
+  high_alarm_upper_m: high?.[0] ?? null,
+  // Prefer low when reading legacy snapshots with different delays.
+  alarm_delay_seconds: low?.[1] ?? high?.[1] ?? null,
+});
 const alarmPreviewLabel = (direction, state, rule) => `${direction}液位告警${state === "on" ? "中" : state === "off" ? "未觸發" :
   state === "unavailable" || rule ? "預覽無法取得" : "未設定"}`;
 const scaleText = (max) => `水位量程：0–${max} m`;
@@ -163,19 +167,18 @@ const STYLE = `
   .zone-thresholds-panel { padding:4px 12px 13px; border-top:1px solid var(--panel-border); }
   .zone-thresholds-sliders { display:grid; gap:2px; }
   .zone-thresholds-row { display:grid; grid-template-columns:86px minmax(0,1fr) 74px; align-items:center; gap:10px; margin:8px 0; }
+  .zone-thresholds-row.clearable { grid-template-columns:86px minmax(0,1fr) 55px auto; }
   .zone-thresholds-row label { font-size:12px; color:var(--muted-line); font-weight:650; white-space:nowrap; }
   .zone-thresholds-row input[type=range] { padding:0; min-height:30px; accent-color:var(--accent); width:100%; border:0; background:transparent; cursor:pointer; }
   .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
   .zone-thresholds-help { font-size:11px; color:var(--muted); margin:6px 2px 0; line-height:1.5; }
   .zone-thresholds-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:11px; flex-wrap:wrap; }
   .zone-thresholds-notice { font-size:11px; color:var(--muted); margin-right:auto; line-height:1.4; }
-  .zone-thresholds-actions button { min-height:32px; font-size:12px; font-weight:700; padding:5px 13px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--ink); }
+  .zone-thresholds-actions button, .zone-thresholds-row button { min-height:32px; font-size:12px; font-weight:700; padding:5px 13px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--ink); }
+  .zone-thresholds-row button { padding-inline:6px; }
+  .zone-thresholds-row output.alarm-value { white-space:normal; overflow-wrap:anywhere; }
   .zone-thresholds-actions button.save { background:var(--accent); border-color:var(--accent); color:#fff; }
-  .zone-thresholds-actions button:disabled { opacity:.5; cursor:not-allowed; }
-  .zone-thresholds-high { margin-top:8px; padding-top:8px; border-top:1px dashed var(--panel-border); }
-  .zone-thresholds-high label { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:650; }
-  .zone-thresholds-high input[type=number] { min-width:0; width:100%; font:inherit; color:inherit;
-    background:var(--surface, transparent); border:1px solid var(--line); border-radius:8px; padding:5px 8px; }
+  .zone-thresholds-actions button:disabled, .zone-thresholds-row button:disabled { opacity:.5; cursor:not-allowed; }
   .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
   .info span { overflow-wrap:anywhere; }
   .commands { display:grid; }
@@ -257,7 +260,7 @@ function displayFrom(entity, state) {
   const high = state.attributes?.uninus_water_high_alarm;
   const highAlarm = high && typeof high === "object" && !Array.isArray(high) && high.version === 1 &&
     Object.keys(high).length === 2 && Object.hasOwn(high, "version") && Object.hasOwn(high, "high_alarm") &&
-    validWritePair("high_alarm", high.high_alarm) ? high.high_alarm ?? undefined : undefined;
+    validReadPair("high_alarm", high.high_alarm) ? high.high_alarm ?? undefined : undefined;
   if (!wire || typeof wire !== "object" || Array.isArray(wire) || wire.version !== 1 ||
       Object.keys(wire).some((key) => !["version", "scale_max_m", "refill", "alarm"].includes(key))) return { highAlarm };
   return {
@@ -999,36 +1002,35 @@ class UninusWaterDashboard extends HTMLElement {
     else draft.refill[1] = parseFloat(state.sliders[1].input.value);
   }
 
-  #updateAlarmDraft(state, kind) {
-    const draft = this.#ensureDraft(state);
-    if (draft.alarm === undefined) {
-      const live = state.live?.alarm ?? state.saved?.alarm;
-      draft.alarm = live ? [live[0], live[1]] : [0, 1];
-    }
-    if (kind === "min") draft.alarm[0] = parseFloat(state.sliders[2].input.value);
-    else draft.alarm[1] = Math.max(1, Math.round(parseFloat(state.sliders[3].input.value)));
+  #zoneAlarmValues(state) {
+    const { alarm_lower_m: low, high_alarm_upper_m: high, alarm_delay_seconds: delay } = {
+      ...(state.saved ?? alarmPatchFields(state.live?.alarm, state.live?.highAlarm)),
+      ...state.draft,
+    };
+    return { low, high, delay: low === null && high === null ? null : delay ?? 1 };
   }
 
   #zoneChanges(state) {
-    return Object.fromEntries(Object.entries(state.draft ?? {}).filter(([key, value]) => !sameJson(value, state.saved?.[key])));
+    const { delay } = this.#zoneAlarmValues(state);
+    return Object.fromEntries(Object.entries(state.draft ?? {}).filter(([key, value]) => key === "alarm_delay_seconds"
+      ? delay !== null && value !== (state.saved?.alarm_delay_seconds ?? 1)
+      : !sameJson(value, state.saved?.[key])));
   }
 
   #zoneDraftIsDirty(state) {
     return !!state.saved && Object.keys(this.#zoneChanges(state)).length > 0;
   }
 
-  #zoneDraftIsValid(state) {
-    return Object.entries(this.#zoneChanges(state)).every(([key, value]) => validWritePair(key, value));
-  }
 
   #syncZoneThresholds(state) {
     const saved = state.saved, draft = state.draft;
     const refillShow = draft?.refill ?? state.live?.refill ?? saved?.refill;
-    const alarmShow = draft?.alarm ?? state.live?.alarm ?? saved?.alarm;
+    const { low, high, delay } = this.#zoneAlarmValues(state);
     text(state.chipRefillValue, refillShow ? chipRefillText(refillShow) : "未設定");
-    text(state.chipAlarmValue, alarmShow ? chipAlarmText(alarmShow) : "未設定");
-    const highShow = draft?.high_alarm !== undefined ? draft.high_alarm : saved ? saved.high_alarm : state.live?.highAlarm;
-    text(state.chipHighAlarmValue, highShow && validWritePair("high_alarm", highShow) ? chipHighAlarmText(highShow) : "未設定");
+    text(state.chipAlarmValue, low === null ? "未設定" : `≤ ${low} m`);
+    text(state.chipHighAlarmValue, high === null ? "未設定" : `≥ ${high} m`);
+    state.chipDelay.hidden = delay === null;
+    text(state.chipDelayValue, delay === null ? "" : `${delay} 秒`);
     text(state.summaryLabel, this.#zoneDraftIsDirty(state) ? "共用門檻（草稿）" : "共用門檻");
     if (refillShow) {
       state.sliders[0].output.textContent = `${refillShow[0].toFixed(2)} m`;
@@ -1037,12 +1039,11 @@ class UninusWaterDashboard extends HTMLElement {
       state.sliders[0].output.textContent = "— m";
       state.sliders[1].output.textContent = "— m";
     }
-    if (alarmShow) {
-      state.sliders[2].output.textContent = `${alarmShow[0].toFixed(2)} m`;
-      state.sliders[3].output.textContent = `${Math.round(alarmShow[1])} s`;
-    } else {
-      state.sliders[2].output.textContent = "— m";
-      state.sliders[3].output.textContent = "— s";
+    for (const [slider, value] of [[state.alarmMin, low], [state.alarmMax, high], [state.alarmDelay, delay]]) {
+      const unit = slider === state.alarmDelay ? "s" : "m";
+      const shown = value === null ? "未設定" : `${value} ${unit}`;
+      text(slider.output, value === null ? `— ${unit}` : shown);
+      slider.input.setAttribute("aria-valuetext", shown);
     }
   }
 
@@ -1050,11 +1051,9 @@ class UninusWaterDashboard extends HTMLElement {
     const saved = state.saved;
     state.sliders[0].input.value = String(saved?.refill?.[0] ?? 0);
     state.sliders[1].input.value = String(saved?.refill?.[1] ?? 0);
-    state.sliders[2].input.value = String(saved?.alarm?.[0] ?? 0);
-    state.sliders[3].input.value = String(saved?.alarm?.[1] ?? 1);
-    state.highEnabled.checked = !!saved?.high_alarm;
-    state.highUpper.value = saved?.high_alarm ? String(saved.high_alarm[0]) : "";
-    state.highDelay.value = saved?.high_alarm ? String(saved.high_alarm[1]) : "";
+    state.alarmMin.input.value = String(saved?.alarm_lower_m ?? 0);
+    state.alarmMax.input.value = String(saved?.high_alarm_upper_m ?? 0);
+    state.alarmDelay.input.value = String(saved?.alarm_delay_seconds ?? 1);
     this.#syncZoneThresholds(state);
   }
 
@@ -1064,14 +1063,28 @@ class UninusWaterDashboard extends HTMLElement {
 
   #renderZoneThresholdsControls(state) {
     const editing = this.#zoneEditing(state);
-    for (const s of state.sliders) s.input.disabled = !editing;
-    state.highEnabled.disabled = !editing;
-    state.highUpper.disabled = state.highDelay.disabled = !editing || !state.highEnabled.checked;
-    const valid = this.#zoneDraftIsValid(state);
-    state.save.disabled = !editing || state.blocked || !this.#zoneDraftIsDirty(state) || !valid;
+    const { low, high, delay } = this.#zoneAlarmValues(state);
+    for (const s of state.sliders) s.input.disabled = !editing || (s === state.alarmDelay && delay === null);
+    state.alarmMin.clear.disabled = !editing || low === null;
+    state.alarmMax.clear.disabled = !editing || high === null;
+    const validation = this.#zoneValidation(state);
+    state.save.disabled = !editing || state.blocked || !this.#zoneDraftIsDirty(state) || !!validation;
     state.cancel.disabled = !editing || !this.#zoneDraftIsDirty(state);
-    text(state.validation, editing && !valid ? "請輸入有效的下限/上限與正整數延遲。" : "");
+    text(state.validation, editing ? validation : "");
     this.#syncZoneThresholds(state);
+  }
+
+  #zoneValidation(state) {
+    const { low, high, delay } = this.#zoneAlarmValues(state);
+    if (low === null && high !== null && delay > MAX_ALARM_DELAY) {
+      return "保留高告警時，請先選擇新的告警延遲，再清除低告警門檻。";
+    }
+    const valid = Object.entries(this.#zoneChanges(state)).every(([key, value]) => {
+      if (key === "refill") return validWriteRefill(value);
+      if (key === "alarm_delay_seconds") return Number.isInteger(value) && value >= 1 && value <= 60;
+      return value === null || (Number.isFinite(value) && value >= 0 && value <= 5);
+    });
+    return valid ? "" : "請輸入有效的下限/上限與正整數延遲。";
   }
 
   async #loadZoneThresholds(state) {
@@ -1098,7 +1111,7 @@ class UninusWaterDashboard extends HTMLElement {
       const savedZone = dto.zones.find((z) => z.id === state.zoneId);
       if (!savedZone) throw settingsError("entry_not_loaded");
       state.saved = { entry, revision: dto.revision, source_snapshot: dto.source_snapshot,
-        refill: savedZone.refill, alarm: savedZone.alarm, high_alarm: savedZone.high_alarm };
+        refill: savedZone.refill, ...alarmPatchFields(savedZone.alarm, savedZone.high_alarm) };
       text(state.notice, "");
       this.#applyZoneValues(state);
     } catch (error) {
@@ -1115,9 +1128,11 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   async #saveZoneThresholds(state) {
-    if (!this.#zoneEditing(state) || state.blocked || !this.#zoneDraftIsDirty(state) || !this.#zoneDraftIsValid(state)) return;
+    if (!this.#zoneEditing(state) || state.blocked || !this.#zoneDraftIsDirty(state) || this.#zoneValidation(state)) return;
     const saved = state.saved;
     const changes = this.#zoneChanges(state);
+    const { low, high, delay } = this.#zoneAlarmValues(state);
+    const alarmsEdited = Object.keys(changes).some((key) => key !== "refill");
     const current = this.#zoneRequestOwner(state);
     this.#zoneFlights.set(state.zoneId, state);
     text(state.notice, "正在套用並讀回共用門檻…");
@@ -1130,12 +1145,15 @@ class UninusWaterDashboard extends HTMLElement {
       const readback = await applySettings(callWS, entry, saved, { zones: [{ id: state.zoneId, ...changes }] }, current);
       if (!current()) return;
       const readZone = readback.zones.find((z) => z.id === state.zoneId);
+      const expectedHigh = high === null ? null : [high, Math.min(delay, MAX_ALARM_DELAY)];
       if (!readZone || readback.source_snapshot !== saved.source_snapshot ||
-          !Object.entries(changes).every(([key, value]) => sameJson(readZone[key], value))) {
+          (Object.hasOwn(changes, "refill") && !sameJson(readZone.refill, changes.refill)) ||
+          (alarmsEdited && (!sameJson(readZone.alarm, low === null ? null : [low, delay]) ||
+            !sameJson(readZone.high_alarm, expectedHigh)))) {
         throw settingsError("readback_required");
       }
       state.saved = { entry, revision: readback.revision, source_snapshot: readback.source_snapshot,
-        refill: readZone.refill, alarm: readZone.alarm, high_alarm: readZone.high_alarm };
+        refill: readZone.refill, ...alarmPatchFields(readZone.alarm, readZone.high_alarm) };
       state.draft = null;
       text(state.notice, "已儲存並重新讀回確認。");
       this.#applyZoneValues(state);
@@ -1184,10 +1202,15 @@ class UninusWaterDashboard extends HTMLElement {
     text(chipHighAlarmKey, "高告警");
     const chipHighAlarmValue = element("span");
     chipHighAlarm.append(chipHighAlarmKey, chipHighAlarmValue);
-    summary.append(summaryLabel, chipRefill, chipAlarm, chipHighAlarm, caret);
+    const chipDelay = element("span", "chip");
+    const chipDelayKey = element("span", "chip-k");
+    text(chipDelayKey, "告警延遲");
+    const chipDelayValue = element("span");
+    chipDelay.append(chipDelayKey, chipDelayValue);
+    summary.append(summaryLabel, chipRefill, chipAlarm, chipHighAlarm, chipDelay, caret);
     const panel = element("div", "zone-thresholds-panel");
     const sliders = element("div", "zone-thresholds-sliders");
-    const makeSlider = (key, label, min, max, step) => {
+    const makeSlider = (key, label, min, max, step, alarmField) => {
       const input = element("input");
       input.type = "range";
       input.min = String(min);
@@ -1199,51 +1222,26 @@ class UninusWaterDashboard extends HTMLElement {
       const labelEl = element("label");
       labelEl.htmlFor = input.id;
       text(labelEl, label);
-      const output = element("output");
+      const output = element("output", alarmField ? "alarm-value" : undefined);
       output.htmlFor = input.id;
       row.append(labelEl, input, output);
+      let clear;
+      if (alarmField && alarmField !== "alarm_delay_seconds") {
+        row.classList.add("clearable");
+        clear = element("button");
+        clear.type = "button";
+        clear.setAttribute("aria-label", `清除${label}`);
+        text(clear, "清除");
+        row.append(clear);
+      }
       sliders.append(row);
-      return { input, output };
+      return { input, output, clear, alarmField };
     };
     const refillMin = makeSlider("refill-min", "補水下限", 0, 5, 0.05);
     const refillMax = makeSlider("refill-max", "補水上限", 0, 5, 0.05);
-    const alarmMin = makeSlider("alarm-min", "低告警門檻", 0, 1.5, 0.05);
-    const alarmDelay = makeSlider("alarm-delay", "低告警延遲", 1, 60, 1);
-    const high = element("div", "zone-thresholds-high");
-    const enabledLabel = element("label");
-    const highEnabled = element("input");
-    highEnabled.type = "checkbox";
-    enabledLabel.append(highEnabled, "啟用高告警");
-    high.append(enabledLabel);
-    const makeHighInput = (caption, unit, min, step) => {
-      const row = element("div", "zone-thresholds-row");
-      const label = element("label");
-      const input = element("input");
-      input.type = "number";
-      input.id = `zt-${zone.id}-${unit}`;
-      input.min = String(min);
-      input.step = step;
-      input.setAttribute("aria-label", `${zone.name} · ${caption}`);
-      label.htmlFor = input.id;
-      text(label, caption);
-      row.append(label, input, unit);
-      high.append(row);
-      return input;
-    };
-    const highUpper = makeHighInput("高告警門檻", "m", -Number.MAX_SAFE_INTEGER, "any");
-    const highDelay = makeHighInput("高告警延遲", "s", 1, "1");
-    highDelay.max = String(MAX_ALARM_DELAY);
-    const onDraftChanged = (event) => {
-      if (!this.#zoneEditing(state)) return;
-      const target = event.target;
-      if (target === refillMin.input) this.#updateRefillDraft(state, "min");
-      else if (target === refillMax.input) this.#updateRefillDraft(state, "max");
-      else if (target === alarmMin.input) this.#updateAlarmDraft(state, "min");
-      else if (target === alarmDelay.input) this.#updateAlarmDraft(state, "delay");
-      else this.#ensureDraft(state).high_alarm = highEnabled.checked ?
-        [highUpper.valueAsNumber, highDelay.valueAsNumber] : null;
-      this.#renderZoneThresholdsControls(state);
-    };
+    const alarmMin = makeSlider("alarm-min", "低告警門檻", 0, 5, 0.05, "alarm_lower_m");
+    const alarmMax = makeSlider("alarm-max", "高告警門檻", 0, 5, 0.05, "high_alarm_upper_m");
+    const alarmDelay = makeSlider("alarm-delay", "告警延遲", 1, 60, 1, "alarm_delay_seconds");
     const help = element("p", "zone-thresholds-help");
     text(help, "每區共用；儲存後重新讀回。有效告警規則改變才重設連續計時，不會立即開關補水或告警。");
     const actions = element("div", "zone-thresholds-actions");
@@ -1258,21 +1256,37 @@ class UninusWaterDashboard extends HTMLElement {
     actions.append(notice, cancel, save);
     const validation = element("p", "zone-thresholds-help");
     validation.setAttribute("role", "status");
-    panel.append(sliders, high, help, validation, actions);
+    panel.append(sliders, help, validation, actions);
     details.append(summary, panel);
     section.insertBefore(details, grid);
 
     const state = {
       zoneId: zone.id,
-      details, summaryLabel, chipRefillValue, chipAlarmValue, chipHighAlarmValue,
-      sliders: [refillMin, refillMax, alarmMin, alarmDelay],
-      highEnabled, highUpper, highDelay, notice, validation, cancel, save,
+      details, summaryLabel, chipRefillValue, chipAlarmValue, chipHighAlarmValue, chipDelay, chipDelayValue,
+      sliders: [refillMin, refillMax, alarmMin, alarmMax, alarmDelay],
+      alarmMin, alarmMax, alarmDelay, notice, validation, cancel, save,
       epoch: 0, inventory: zoneInventoryKey(zone),
       saved: null, draft: null,
     };
 
-    for (const input of [...state.sliders.map((s) => s.input), highEnabled, highUpper, highDelay]) {
-      input.addEventListener("input", onDraftChanged);
+    for (const { input, clear, alarmField } of state.sliders) {
+      input.addEventListener("input", () => {
+        if (!this.#zoneEditing(state) || input.disabled) return;
+        if (alarmField) this.#ensureDraft(state)[alarmField] = input.valueAsNumber;
+        else this.#updateRefillDraft(state, input === refillMin.input ? "min" : "max");
+        this.#renderZoneThresholdsControls(state);
+      });
+      clear?.addEventListener("click", () => {
+        if (!this.#zoneEditing(state) || clear.disabled) return;
+        const draft = this.#ensureDraft(state);
+        draft[alarmField] = null;
+        if (this.#zoneAlarmValues(state).delay === null) {
+          delete draft.alarm_delay_seconds;
+          alarmDelay.input.value = String(state.saved.alarm_delay_seconds ?? 1);
+        }
+        if (this.shadowRoot.activeElement === clear) input.focus({ preventScroll: true });
+        this.#renderZoneThresholdsControls(state);
+      });
     }
     cancel.addEventListener("click", () => this.#zoneCancelDraft(state));
     save.addEventListener("click", () => void this.#saveZoneThresholds(state));
@@ -1494,7 +1508,7 @@ class UninusWaterDashboard extends HTMLElement {
         this.#resetZoneSettings(current.thresholds);
         current.thresholds.inventory = zoneKey;
       }
-      for (const input of [...current.thresholds.sliders.map((s) => s.input), current.thresholds.highUpper, current.thresholds.highDelay]) {
+      for (const { input } of current.thresholds.sliders) {
         const caption = input.labels?.[0]?.textContent;
         if (caption) input.setAttribute("aria-label", `${zone.name} · ${caption}`);
       }
@@ -1623,18 +1637,17 @@ const SETTINGS_ID = /^[0-9a-f]{32}$/;
 const REVISION = /^[0-9a-f]{64}$/;
 const matchesId = (value, pattern) => typeof value === "string" && pattern.test(value) && value.trim() === value;
 const validScale = (value) => value === null || (Number.isFinite(value) && value > 0);
-
-const MAX_ALARM_DELAY = 2147483647;
+const MAX_ALARM_DELAY = 2_147_483_647; // v1 high pair compatibility, not the effective clock.
 
 function validReadPair(kind, value) {
   return value === null || (Array.isArray(value) && value.length === 2 &&
     Number.isFinite(value[0]) && Number.isFinite(value[1]) &&
+    (kind !== "high_alarm" || writableNumber(value[0])) &&
     (kind === "refill" ? value[0] < value[1] : Number.isInteger(value[1]) && value[1] >= 1));
 }
 
-function validWritePair(kind, value) {
-  return validReadPair(kind, value) && (value === null ||
-    (value.every(writableNumber) && (kind === "refill" || value[1] <= MAX_ALARM_DELAY)));
+function validWriteRefill(value) {
+  return validReadPair("refill", value) && (value === null || value.every(writableNumber));
 }
 
 // Core and the browser may round an unsafe integer before they can validate it.
@@ -1654,7 +1667,7 @@ function readSettingsDto(value, entry) {
     zonesSeen.add(zone.id);
     const { refill, alarm } = zone;
     const high_alarm = Object.hasOwn(zone, "high_alarm") ? zone.high_alarm : null;
-    if (!validReadPair("refill", refill) || !validReadPair("alarm", alarm) || !validWritePair("high_alarm", high_alarm)) bad();
+    if (!validReadPair("refill", refill) || !validReadPair("alarm", alarm) || !validReadPair("high_alarm", high_alarm)) bad();
     const tanks = zone.tanks.map((tank) => {
       if (!matchesId(tank?.id, SETTINGS_ID) || tanksSeen.has(tank.id) || !label(tank.name) || !validScale(tank.scale_max_m)) bad();
       tanksSeen.add(tank.id);

@@ -841,7 +841,13 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(details.locator(".summary-label")).to_be_visible()
                     await expect(details.locator(".chip").first).to_be_visible()
                     chips = details.locator(".chip")
-                    assert await chips.count() == 3
+                    await expect(chips).to_have_count(4)
+                    delay_chip = chips.filter(has_text="告警延遲")
+                    initial_rule = selected_zone["alarm"] or selected_zone.get("high_alarm")
+                    if initial_rule is None:
+                        await expect(delay_chip).to_be_hidden()
+                    else:
+                        await expect(delay_chip).to_contain_text(f"{initial_rule[1]} 秒")
                     await details.locator("summary").click()
                     await expect(details.locator("input[data-tank-id]")).to_have_count(0)
                     widths[language] = await details.evaluate("""el=>{
@@ -866,34 +872,37 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await refill_min.evaluate("el => { el.value = '0.45'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
                     refill_max = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 補水上限"]')
                     await refill_max.evaluate("el => { el.value = '1.55'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
-                    alarm_min = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 低告警門檻"]')
-                    await alarm_min.evaluate("el => { el.value = '0.3'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
-                    alarm_delay = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 低告警延遲"]')
-                    await alarm_delay.evaluate("el => { el.value = '11'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
-                    await details.get_by_label("啟用高告警", exact=True).check()
-                    high_max = details.locator(f'[aria-label="{selected_zone["name"]} · 高告警門檻"]')
-                    high_delay = details.locator(f'[aria-label="{selected_zone["name"]} · 高告警延遲"]')
-                    high_limit = 1.65 if language == "en-US" else 1.67
+                    alarm_min = details.get_by_role("slider", name=f'{selected_zone["name"]} · 低告警門檻', exact=True)
+                    await alarm_min.fill("0.3")
+                    high_max = details.get_by_role("slider", name=f'{selected_zone["name"]} · 高告警門檻', exact=True)
+                    alarm_delay = details.get_by_role("slider", name=f'{selected_zone["name"]} · 告警延遲', exact=True)
+                    await expect(high_max).to_be_enabled()
+                    await expect(alarm_delay).to_have_count(1)
+                    await expect(details.get_by_role("checkbox")).to_have_count(0)
+                    high_limit = 1.65 if language == "en-US" else 1.7
+                    shared_delay = 2 if language == "en-US" else 3
                     await high_max.fill(str(high_limit))
-                    await high_delay.fill("1")
+                    await alarm_delay.fill(str(shared_delay))
                     await zone_section.get_by_role("button", name="儲存共用門檻", exact=True).click()
                     await expect(zone_section.get_by_text("已儲存並重新讀回確認。", exact=True)).to_be_visible()
                     [_, write] = messages(f"{DOMAIN}/config_save")
                     assert len(messages("lovelace/config/save")) == 1
                     assert (write["version"],write["entry_id"],write["if_revision"],write["if_source_snapshot"]) == (
                         1,entry.entry_id,scaled["revision"],scaled["source_snapshot"])
-                    expected_changes = {"id": selected_zone["id"], "high_alarm": [high_limit, 1]}
-                    for kind, pair in (("refill", [0.45, 1.55]), ("alarm", [0.3, 11])):
-                        if selected_zone[kind] != pair:
-                            expected_changes[kind] = pair
+                    expected_changes = {"id": selected_zone["id"], "high_alarm_upper_m": high_limit,
+                                        "alarm_delay_seconds": shared_delay}
+                    if selected_zone["refill"] != [0.45, 1.55]:
+                        expected_changes["refill"] = [0.45, 1.55]
+                    if selected_zone["alarm"] is None or selected_zone["alarm"][0] != 0.3:
+                        expected_changes["alarm_lower_m"] = 0.3
                     assert write["changes"] == {"zones": [expected_changes]}
                     assert any(msg["id"]>write["id"] and msg.get("entry_id")==entry.entry_id for msg in messages(f"{DOMAIN}/config_get"))
                     persisted = await read_settings(page, entry)
                     persisted_zone = next(z for z in persisted["zones"] if z["id"]==selected_zone["id"])
                     persisted_tank = next(t for t in persisted_zone["tanks"] if t["id"]==tank_id)
                     assert persisted_zone["refill"] == [0.45,1.55]
-                    assert persisted_zone["alarm"] == [0.3,11]
-                    assert persisted_zone["high_alarm"] == [high_limit, 1]
+                    assert persisted_zone["alarm"] == [0.3, shared_delay]
+                    assert persisted_zone["high_alarm"] == [high_limit, shared_delay]
                     assert persisted_tank["scale_max_m"] == maximum
                     for before_zone, after_zone in zip(baseline["zones"],persisted["zones"],strict=True):
                         if before_zone["id"] == selected_zone["id"]:
@@ -912,6 +921,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                         # An unopened peer must render the public live rule,
                         # rather than borrowing the admin editor's saved copy.
                         await expect(card.locator(".zone-thresholds .chip").filter(has_text="高告警")).to_contain_text(f"≥ {high_limit} m")
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="低告警")).to_contain_text("≤ 0.3 m")
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="告警延遲")).to_contain_text(f"{shared_delay} 秒")
                     # Equality in a real centimetre source, delayed native
                     # publication, and convergence to both open cards.
                     projected = [s for s in hass.states.async_all("binary_sensor")
@@ -964,7 +975,8 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         chips = shell.locator(".zone-thresholds .chip")
         assert await chips.count() >= 2
         await expect(chips.filter(has_text="補水").first).to_contain_text("0.5 – 1.5 m")
-        await expect(chips.filter(has_text="低告警").first).to_contain_text("≤ 0.4 m · 1 秒")
+        await expect(chips.filter(has_text="低告警").first).to_contain_text("≤ 0.4 m")
+        await expect(chips.filter(has_text="告警延遲").first).to_contain_text("1 秒")
         await expect(shell.get_by_role("meter")).to_have_count(8)
         await expect(shell.locator("[data-low-level-active]")).to_have_count(1)
         for i, (reading, sample) in enumerate(zip(await shell.locator(".level").all(), REFERENCE_LEVELS, strict=True)):

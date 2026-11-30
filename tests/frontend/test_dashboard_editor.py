@@ -22,13 +22,19 @@ SETUP = """() => {
         if (msg.type.endsWith('/config_get')) return structuredClone(server);
         if (msg.type.endsWith('/config_save')) {
             for (const row of msg.changes.zones ?? []) {
-                if ('refill' in row) server.zones[0].refill = row.refill;
-                if ('alarm' in row) server.zones[0].alarm = row.alarm;
+                const zone = server.zones.find(zone => zone.id === row.id);
+                if ('refill' in row) zone.refill = row.refill;
+                const low = 'alarm_lower_m' in row ? row.alarm_lower_m : zone.alarm?.[0] ?? null;
+                const high = 'high_alarm_upper_m' in row ? row.high_alarm_upper_m : zone.high_alarm?.[0] ?? null;
+                const delay = row.alarm_delay_seconds ?? zone.alarm?.[1] ?? zone.high_alarm?.[1] ?? 1;
+                zone.alarm = low === null ? null : [low, delay];
+                if (high === null) delete zone.high_alarm;
+                else zone.high_alarm = [high, Math.min(delay, 2147483647)];
             }
             for (const row of msg.changes.tanks ?? []) {
                 if ('scale_max_m' in row) server.zones[0].tanks[0].scale_max_m = row.scale_max_m;
             }
-            server.revision = 'c'.repeat(64);
+            server.revision = (server.revision[0] === 'c' ? 'd' : 'c').repeat(64);
             return structuredClone(server);
         }
         throw new Error('unexpected route');
@@ -67,7 +73,7 @@ def open_scale_editor(page):
 def test_zone_thresholds_chips_render_shared_values_without_loading_settings(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    chips = page.locator('.zone-thresholds .chip')
+    chips = page.locator('.zone-thresholds .chip:visible')
     chips.first.wait_for()
     assert chips.count() == 3
     assert chips.filter(has_text="高告警").get_by_text("未設定", exact=True).count() == 1
@@ -98,28 +104,31 @@ def test_scale_tab_loads_settings_and_drafts_then_saves(browser_page):
 def test_zone_thresholds_save_requires_admin_and_operates_only_configured_mode(browser_page):
     page = browser_page
     page.evaluate(SETUP)
+    page.evaluate('server.zones[0].alarm = [0, 1]')
     summary = page.locator('.zone-thresholds summary')
     page.evaluate("""() => { card.preview = true; }""")
     summary.click()
-    low = page.get_by_role('slider', name='Water zone · 低告警延遲', exact=True)
-    assert low.is_disabled()
+    delay = page.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    assert delay.is_disabled()
     assert page.evaluate('wire') == []
     summary.click()
     page.evaluate("""() => { card.preview = false; }""")
     summary.click()
-    expect(low).to_be_enabled()
+    expect(delay).to_be_enabled()
     page.evaluate("""() => { card.hass = {...hass, user:{id:'admin', is_admin:false}}; }""")
     summary.click()
-    assert low.is_disabled()
+    assert delay.is_disabled()
     assert page.evaluate('wire.length') == 2
     page.evaluate("""() => { card.hass = hass; }""")
     summary.click()
-    expect(low).to_be_enabled()
-    low.press('ArrowRight')
+    expect(delay).to_be_enabled()
+    delay.press('ArrowRight')
     page.get_by_role('button', name='儲存共用門檻', exact=True).click()
     page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
     [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
-    assert write['changes'] == {'zones': [{'id': '0' * 31 + '1', 'alarm': [0, 2]}]}
+    assert write['changes'] == {'zones': [{'id': '0' * 31 + '1', 'alarm_delay_seconds': 2}]}
+    assert page.evaluate('server.zones[0].alarm') == [0, 2]
+    assert page.evaluate('server.zones[0].high_alarm ?? null') is None
 
 
 def test_scale_save_surfaces_stale_revision_and_keeps_draft_and_cas(browser_page):

@@ -33,6 +33,226 @@ del PreviewFixture
 
 
 class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
+    async def test_divergent_stored_alarm_delays_use_low_delay_on_read_and_carry_forward(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        for delay in (60, sys.float_info.max):
+            with self.subTest(delay=delay):
+                high_shadow = min(delay, 2_147_483_647)
+                settings = self.entry.runtime_data.settings
+                path = self.root / ".storage" / settings.store.key
+                base = (await request("get"))["result"]
+                seeded = await request("save", **self.compare(base), changes={
+                    "zones": [{"id": zone_id, "refill": [0.5, 2], "alarm": [1.5, 60]}],
+                })
+                self.assertTrue(seeded["success"], seeded)
+                data = json.loads(path.read_bytes())["data"]
+                data["zones"][0].update(alarm=[1.5, delay], high_alarm=[1, 120])
+                await settings.store.async_save(data)
+                divergent = path.read_bytes()
+                self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+                self.assertEqual(path.read_bytes(), divergent)
+
+                fresh = await request("get")
+                self.assertTrue(fresh["success"], fresh)
+                zone, = fresh["result"]["zones"]
+                tank, = zone["tanks"]
+                for row in (zone, tank):
+                    self.assertEqual(row["alarm"], [1.5, delay])
+                    self.assertEqual(row["high_alarm"], [1, high_shadow])
+                    self.assertEqual(row["refill"], [0.5, 2])
+                self.assertEqual(path.read_bytes(), divergent, "reading must not rewrite old Store bytes")
+                level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
+                attrs = self.hass.states.get(level).attributes
+                self.assertEqual(attrs["uninus_water_display"]["alarm"], (1.5, delay))
+                self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, high_shadow)})
+                alarms = self.entry.runtime_data.settings.platforms["binary_sensor"].entities
+                for kind in ("low", "high"):
+                    self.assertEqual(alarms[self.entity("binary_sensor", f"{kind}_level_alarm")]._delay, delay)
+
+                saved = await request("save", **self.compare(fresh["result"]), changes={
+                    "tanks": [{"id": self.tank, "scale_max_m": 4}],
+                })
+                self.assertTrue(saved["success"], saved)
+                row, = json.loads(path.read_bytes())["data"]["zones"]
+                self.assertEqual(row, {"id": zone_id, "refill": [0.5, 2],
+                                       "alarm": [1.5, delay], "high_alarm": [1, high_shadow]})
+                self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+                self.assertEqual((await request("get"))["result"], saved["result"])
+        self.assertEqual(self.calls, [])
+
+    async def assert_conflicting_legacy_pairs_do_not_save(self, edit):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        initial = (await request("get"))["result"]
+        seeded = await request("save", **self.compare(initial), changes={
+            "zones": [{"id": zone_id, "alarm": [1, 9], "high_alarm": [2, 9]}],
+        })
+        self.assertTrue(seeded["success"], seeded)
+        base = seeded["result"]
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        physical = path.read_bytes()
+
+        denied = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, **edit}], "tanks": [{"id": self.tank, "scale_max_m": 4}],
+        })
+        self.assertEqual(path.read_bytes(), physical, denied)
+        self.assertEqual(self.error(denied), "invalid_format")
+        fresh = await request("get")
+        self.assertTrue(fresh["success"], fresh)
+        self.assertEqual(fresh["result"], base)  # Includes unchanged revision and source token.
+        self.assertEqual(self.calls, [])
+
+    async def test_conflicting_legacy_high_only_pair_is_rejected_before_persistence(self):
+        await self.assert_conflicting_legacy_pairs_do_not_save({"high_alarm": [3, 7]})
+
+    async def test_conflicting_legacy_both_pairs_are_rejected_before_persistence(self):
+        await self.assert_conflicting_legacy_pairs_do_not_save({"alarm": [1.5, 7], "high_alarm": [2, 9]})
+
+    async def test_compatible_legacy_alarm_pair_writes_preserve_explicit_pairs(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        base = (await request("get"))["result"]
+        for edit, low, high in (
+            ({"high_alarm": [2, 14]}, None, [2, 14]),
+            ({"alarm": [1, 20]}, [1, 20], [2, 20]),
+            ({"high_alarm": [3, 20]}, [1, 20], [3, 20]),
+            ({"alarm": [1, 20], "high_alarm": [3, 20]}, [1, 20], [3, 20]),
+            ({"alarm": None}, None, [3, 20]),
+            ({"high_alarm": [3, 18]}, None, [3, 18]),
+        ):
+            with self.subTest(edit=edit):
+                reply = await request("save", **self.compare(base), changes={"zones": [{"id": zone_id, **edit}]})
+                self.assertTrue(reply["success"], reply)
+                base = reply["result"]
+                row, = json.loads(path.read_bytes())["data"]["zones"]
+                self.assertEqual(row, {"id": zone_id, "refill": None, "alarm": low, "high_alarm": high})
+                self.assertEqual(base["zones"][0]["alarm"], low)
+                self.assertEqual(base["zones"][0]["high_alarm"], high)
+        self.assertEqual(self.calls, [])
+
+    async def test_flat_shared_delay_restarts_both_native_alarm_timers(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        effects = []
+        self.hass.bus.async_listen(EVENT_CALL_SERVICE, effects.append)
+
+        async def save(base, **patch):
+            reply = await request("save", **self.compare(base), changes={"zones": [{"id": zone_id, **patch}]})
+            self.assertTrue(reply["success"], reply)
+            return reply["result"]
+
+        base = (await request("get"))["result"]
+        original = await save(base, alarm=[1.5, 60], high_alarm=[1, 60])
+        ids = [self.entity("binary_sensor", f"{kind}_level_alarm") for kind in ("low", "high")]
+        settings = self.entry.runtime_data.settings
+        platform = settings.platforms["binary_sensor"]
+        low, high = (platform.entities[entity_id] for entity_id in ids)
+        low_timer, high_timer = low._cancel_timer, high._cancel_timer
+        self.assertIsNotNone(low_timer)
+        self.assertIsNotNone(high_timer)
+        self.assertIsNot(low_timer, high_timer)
+
+        changed_low = await save(original, alarm_lower_m=1.6)
+        self.assertIsNot(low._cancel_timer, low_timer)
+        self.assertIs(high._cancel_timer, high_timer)
+        previous = [alarm._interval for alarm in (low, high)]
+
+        updated = await save(changed_low, alarm_delay_seconds=1)
+        self.assertEqual((await request("get"))["result"], updated)
+        zone, = updated["zones"]
+        tank, = zone["tanks"]
+        for row in (zone, tank):
+            self.assertEqual(row["alarm"], [1.6, 1])
+            self.assertEqual(row["high_alarm"], [1, 1])
+            self.assertTrue({"alarm_lower_m", "high_alarm_upper_m", "alarm_delay_seconds"}.isdisjoint(row))
+        path = self.root / ".storage" / settings.store.key
+        self.assertEqual(json.loads(path.read_bytes())["data"]["zones"], [
+            {"id": zone_id, "refill": None, "alarm": [1.6, 1], "high_alarm": [1, 1]},
+        ])
+        level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
+        attrs = self.hass.states.get(level).attributes
+        self.assertEqual(attrs["uninus_water_display"]["alarm"], (1.6, 1))
+        self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, 1)})
+        self.assertIsNotNone(low._interval)
+        self.assertIsNotNone(high._interval)
+        self.assertIsNot(low._interval, high._interval)
+        for alarm, old, entity_id in zip((low, high), previous, ids, strict=True):
+            self.assertIsNot(alarm._interval, old)
+            self.assert_state(entity_id, "off")
+        await asyncio.gather(*(self.wait_for_state(entity_id, "on") for entity_id in ids))
+        self.assertEqual(effects, [])
+        self.assertEqual(self.calls, [])
+
+    async def test_flat_alarm_thresholds_preserve_or_clear_only_the_selected_rule(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        settings = self.entry.runtime_data.settings
+        path = self.root / ".storage" / settings.store.key
+        base = (await request("get"))["result"]
+        for edit, low, high in (
+            ({"high_alarm_upper_m": 2}, None, [2, 1]),
+            ({"alarm_delay_seconds": 2_147_483_647}, None, [2, 2_147_483_647]),
+            ({"alarm_lower_m": 1}, [1, 2_147_483_647], [2, 2_147_483_647]),
+            ({"alarm_lower_m": None, "alarm_delay_seconds": 9}, None, [2, 9]),
+            ({"high_alarm_upper_m": None}, None, None),
+            ({"alarm_lower_m": 0, "high_alarm_upper_m": 3, "alarm_delay_seconds": 11}, [0, 11], [3, 11]),
+            ({"high_alarm_upper_m": None}, [0, 11], None),
+        ):
+            with self.subTest(edit=edit):
+                previous = base
+                reply = await request("save", **self.compare(base), changes={"zones": [{"id": zone_id, **edit}]})
+                self.assertTrue(reply["success"], reply)
+                base = reply["result"]
+                self.assertEqual(base["source_snapshot"], previous["source_snapshot"])
+                row, = json.loads(path.read_bytes())["data"]["zones"]
+                expected = {"refill": None, "alarm": low}
+                if high is not None:
+                    expected["high_alarm"] = high
+                self.assertEqual(row, {"id": zone_id, **expected})
+                zone, = base["zones"]
+                tank, = zone["tanks"]
+                for projected in (zone, tank):
+                    self.assertEqual({k: projected[k] for k in projected.keys() & {"refill", "alarm", "high_alarm"}},
+                                     expected)
+                if previous["revision"] != base["revision"]:
+                    stale = await request("save", **self.compare(previous), changes={
+                        "zones": [{"id": zone_id, "alarm_delay_seconds": 8}],
+                    })
+                    self.assertEqual(self.error(stale), "stale_revision")
+                self.assertEqual((await request("get"))["result"], base)
+        self.assertEqual(self.calls, [])
+
+    async def test_flat_alarm_changes_reject_ambiguous_or_invalid_values(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        base = (await request("get"))["result"]
+        saved = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": [0.5, 2], "alarm_lower_m": 1}],
+        })
+        self.assertTrue(saved["success"], saved)
+        base = saved["result"]
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        physical = path.read_bytes()
+        for edit in (
+            {"alarm": None, "alarm_delay_seconds": 5},
+            {"high_alarm": [2, 7], "alarm_lower_m": None},
+            {"alarm": [1, 7], "high_alarm_upper_m": 2},
+            {"alarm_lower_m": False},
+            {"alarm_lower_m": 2**53},
+            {"high_alarm_upper_m": "2"},
+            {"high_alarm_upper_m": 2**53},
+            *({"alarm_delay_seconds": invalid} for invalid in (None, True, 0, -1, 1.5, 1.0, "5", 2**31)),
+        ):
+            with self.subTest(edit=edit):
+                old = self.compare(base)
+                reply = await request("save", **old, changes={"zones": [{"id": zone_id, **edit}]})
+                self.assertEqual(self.error(reply), "invalid_format")
+                self.assertEqual(path.read_bytes(), physical)
+                self.assertEqual((await request("get"))["result"], base)
+        self.assertEqual(self.calls, [])
+
     async def test_saved_settings_are_read_back_and_reopened(self):
         request, _ = await self.client()
         initial = await request("get")

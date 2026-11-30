@@ -8,6 +8,45 @@ from test_dashboard_editor import MOUNT_EDITOR, SETUP, open_scale_editor
 expect = playwright.expect
 
 
+@pytest.mark.parametrize('direction, field', [('低', 'alarm_lower_m'), ('高', 'high_alarm_upper_m')])
+def test_editing_either_direction_sets_only_that_threshold_at_the_default_delay(browser_page, direction, field):
+    page = browser_page
+    page.evaluate(SETUP)
+    details = page.locator('.zone-thresholds')
+    assert details.locator('input[data-tank-id]').count() == 0
+    details.locator('summary').click()
+    low = details.get_by_role('slider', name='Water zone · 低告警門檻', exact=True)
+    expect(low).to_be_enabled()
+    assert [low.get_attribute(key) for key in ('min', 'max', 'step')] == ['0', '5', '0.05']
+    high = details.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
+    expect(high).to_be_enabled()
+    assert [high.get_attribute(key) for key in ('min', 'max', 'step')] == ['0', '5', '0.05']
+    assert details.get_by_role('checkbox').count() == 0
+    assert details.get_by_role('spinbutton').count() == 0
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    assert details.get_by_role('slider', name='延遲').count() == 1
+    assert [delay.get_attribute(key) for key in ('min', 'max', 'step')] == ['1', '60', '1']
+    expect(delay).to_be_disabled()
+    save = details.get_by_role('button', name='儲存共用門檻', exact=True)
+    expect(save).to_be_disabled()
+    edited = low if direction == '低' else high
+    edited.press('End')
+    edited.press('ArrowLeft')
+    expect(delay).to_be_enabled()
+    expect(delay).to_have_value('1')
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))") == []
+    save.click()
+    expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', field: 4.95}]}
+    assert write['if_revision'] == 'a' * 64 and write['if_source_snapshot'] == 'b' * 64
+    assert page.evaluate("wire.at(-1).type.endsWith('/config_get')")
+    rule = 'alarm' if direction == '低' else 'high_alarm'
+    other = 'high_alarm' if direction == '低' else 'alarm'
+    assert page.evaluate('server.zones[0]')[rule] == [4.95, 1]
+    assert page.evaluate('server.zones[0]').get(other) is None
+
+
 def test_live_high_alarm_projection_keeps_legacy_display(browser_page):
     page = browser_page
     page.evaluate(SETUP)
@@ -22,8 +61,12 @@ def test_live_high_alarm_projection_keeps_legacy_display(browser_page):
         window.push = () => { card.hass = {...hass, states:structuredClone(hass.states)}; };
         push();
     }""")
-    expect(page.get_by_text('≥ 2.75 m · 15 秒', exact=True)).to_be_visible()
-    expect(page.get_by_text('≤ 0.25 m · 12 秒', exact=True)).to_be_visible()
+    expect(page.get_by_text('≥ 2.75 m', exact=True)).to_be_visible()
+    expect(page.get_by_text('≤ 0.25 m', exact=True)).to_be_visible()
+    delay_chip = page.locator('.zone-thresholds .chip').filter(has_text='告警延遲')
+    expect(delay_chip).to_have_count(1)
+    expect(delay_chip.get_by_text('12 秒', exact=True)).to_be_visible()
+    expect(page.get_by_text('15 秒', exact=False)).to_have_count(0)
     expect(page.get_by_text('0.5 – 1.5 m', exact=True)).to_be_visible()
     expect(page.get_by_text('水位量程：0–4 m', exact=True)).to_have_count(1)
     expect(page.get_by_text('高液位告警未觸發', exact=True)).to_be_visible()
@@ -32,9 +75,10 @@ def test_live_high_alarm_projection_keeps_legacy_display(browser_page):
     page.evaluate("() => { delete hass.states['binary_sensor.high']; push(); }")
     expect(page.get_by_text('高液位告警預覽無法取得', exact=True)).to_be_visible()
     page.evaluate("() => { hass.states['sensor.p1'].attributes.uninus_water_high_alarm.extra = true; push(); }")
-    expect(page.get_by_text('≥ 2.75 m · 15 秒', exact=True)).to_have_count(0)
+    expect(page.get_by_text('≥ 2.75 m', exact=True)).to_have_count(0)
     expect(page.get_by_text('高液位告警預覽無法取得', exact=True)).to_have_count(0)
-    expect(page.get_by_text('≤ 0.25 m · 12 秒', exact=True)).to_be_visible()
+    expect(page.get_by_text('≤ 0.25 m', exact=True)).to_be_visible()
+    expect(delay_chip.get_by_text('12 秒', exact=True)).to_be_visible()
     assert page.evaluate('wire') == []
 
 
@@ -45,33 +89,19 @@ def test_legacy_low_delay_is_read_but_never_written_by_unrelated_high_or_scale_e
         server.zones[0].alarm = [0.25,Number.MAX_VALUE];
         const attributes = hass.states['sensor.p1'].attributes;
         attributes.uninus_water_display.alarm = structuredClone(server.zones[0].alarm);
-        window.baseWS = ws;
-        ws = async msg => {
-            if (msg.type.endsWith('/config_save') && msg.changes.zones) {
-                server.zones[0].high_alarm = msg.changes.zones[0].high_alarm;
-            }
-            const result = await baseWS(msg);
-            if (msg.type.endsWith('/config_save') && msg.changes.tanks) server.revision = result.revision = 'd'.repeat(64);
-            return result;
-        };
-        hass.callWS = ws;
         card.hass = hass;
     }""")
     details = page.locator('.zone-thresholds')
     details.locator('summary').click()
-    high = page.get_by_role('checkbox', name='啟用高告警')
+    high = page.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
     expect(high).to_be_enabled()
-    expect(details.get_by_text('≤ 0.25 m · 1.7976931348623157e+308 秒', exact=True)).to_be_visible()
-    high.check()
-    page.get_by_role('spinbutton', name='Water zone · 高告警門檻').fill('2.75')
-    delay = page.get_by_role('spinbutton', name='Water zone · 高告警延遲')
-    delay.fill('2147483648')
+    expect(details.get_by_text('1.7976931348623157e+308 秒', exact=True)).to_be_visible()
+    high.fill('2.75')
     save = page.get_by_role('button', name='儲存共用門檻')
-    expect(save).to_be_disabled()
     assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))") == []
-    delay.fill('2147483647')
     save.click()
     expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    expect(details.get_by_text('1.7976931348623157e+308 秒', exact=True)).to_be_visible()
     open_scale_editor(page)
     scale = page.locator('input[data-tank-id]')
     expect(scale).to_be_enabled()
@@ -79,10 +109,38 @@ def test_legacy_low_delay_is_read_but_never_written_by_unrelated_high_or_scale_e
     page.get_by_role('button', name='套用量程').click()
     expect(page.get_by_text('已套用並重新讀回確認。', exact=True)).to_be_visible()
     assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save')).map(m => m.changes)") == [
-        {'zones': [{'id': f'{1:032x}', 'high_alarm': [2.75, 2147483647]}]},
+        {'zones': [{'id': f'{1:032x}', 'high_alarm_upper_m': 2.75}]},
         {'tanks': [{'id': f'{2:032x}', 'scale_max_m': 4.25}]},
     ]
-    assert page.evaluate('server.zones[0].alarm[1] === Number.MAX_VALUE')
+    assert page.evaluate('server.zones[0].high_alarm[1] === 2147483647 && server.zones[0].alarm[1] === Number.MAX_VALUE')
+
+
+def test_clearing_legacy_low_requires_deliberate_delay_for_remaining_high(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("""() => {
+        server.zones[0].alarm = [0.25, 2147483904];
+        server.zones[0].high_alarm = [2.75, 2147483647];
+        card.hass = hass;
+    }""")
+    details = page.locator('.zone-thresholds')
+    details.locator('summary').click()
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    expect(delay).to_be_enabled()
+    expect(delay).to_have_attribute('aria-valuetext', '2147483904 s')
+    details.get_by_role('button', name='清除低告警門檻').click()
+    save = details.get_by_role('button', name='儲存共用門檻')
+    expect(save).to_be_disabled()
+    expect(details.get_by_text('保留高告警時，請先選擇新的告警延遲，再清除低告警門檻。')).to_be_visible()
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))") == []
+    delay.press('Home')
+    delay.press('ArrowRight')
+    expect(save).to_be_enabled()
+    save.click()
+    expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', 'alarm_lower_m': None, 'alarm_delay_seconds': 2}]}
+    assert page.evaluate('server.zones[0].high_alarm') == [2.75, 2]
 
 
 @pytest.mark.parametrize('denied_by', ['zone_save', 'scale_reload'])
@@ -113,9 +171,13 @@ def test_settings_denial_revokes_same_connection_peers_and_fences_late_success(b
     peer = cards.nth(1)
     summary = card.locator('.zone-thresholds summary')
     summary.click()
-    upper = card.get_by_role('spinbutton', name='Water zone · 高告警門檻')
-    expect(upper).to_have_value('5.987')
-    upper.fill('7.654')
+    upper = card.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
+    saved_upper = card.get_by_text('≥ 5.987 m', exact=True)
+    expect(saved_upper).to_be_visible()
+    expect(upper).to_have_attribute('aria-valuetext', '5.987 m')
+    upper.fill('4.65')
+    drafted_upper = card.get_by_text('≥ 4.65 m', exact=True)
+    expect(drafted_upper).to_be_visible()
     editor = page.locator('uninus-water-dashboard-editor')
     if denied_by == 'zone_save':
         open_scale_editor(page)
@@ -134,10 +196,12 @@ def test_settings_denial_revokes_same_connection_peers_and_fences_late_success(b
     reload = editor.get_by_role('button', name='重新讀取量程')
     expect(reload).to_be_disabled()
     expect(editor.locator('input[data-tank-id]')).to_have_count(0)
-    expect(card.get_by_text('≥ 7.654 m · 14 秒', exact=True)).to_have_count(0)
-    expect(card.get_by_text('≥ 5.987 m · 14 秒', exact=True)).to_have_count(0)
+    expect(drafted_upper).to_have_count(0)
+    expect(saved_upper).to_have_count(0)
+    expect(card.get_by_text('14 秒', exact=True)).to_have_count(0)
     page.evaluate('releaseSettings()')
-    expect(peer.get_by_text('≥ 5.987 m · 14 秒', exact=True)).to_have_count(0)
+    expect(peer.get_by_text('≥ 5.987 m', exact=True)).to_have_count(0)
+    expect(peer.get_by_text('14 秒', exact=True)).to_have_count(0)
     count = page.evaluate('wire.length')
     page.evaluate("""() => {
         deny = false;
@@ -157,7 +221,8 @@ def test_settings_denial_revokes_same_connection_peers_and_fences_late_success(b
     reload.click()
     expect(editor.locator('input[data-tank-id]')).to_have_value('9.123')
     summary.click()
-    expect(upper).to_have_value('5.987')
+    expect(saved_upper).to_be_visible()
+    expect(upper).to_have_attribute('aria-valuetext', '5.987 m')
 
 
 def test_scale_tab_has_explicit_shared_apply_and_fresh_readback(browser_page):
@@ -203,14 +268,14 @@ def test_settings_failures_stay_local_and_obsolete_denial_cannot_latch_a_reconne
     }""")
     summary = page.locator('.zone-thresholds summary')
     summary.click()
-    upper = page.get_by_role('spinbutton', name='Water zone · 高告警門檻')
+    upper = page.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
     expect(upper).to_have_value('2.75')
-    upper.fill('8.25')
+    upper.fill('4.25')
     page.evaluate(MOUNT_EDITOR)
     page.evaluate("""() => { editor.hass = {...hass,callWS:scaleWS}; transportMode = 'generic'; }""")
     page.get_by_role('tab', name='每桶量程').click()
     expect(page.get_by_text('無法安全讀取整合設定', exact=False)).to_be_visible()
-    expect(upper).to_have_value('8.25')
+    expect(upper).to_have_value('4.25')
     expect(upper).to_be_enabled()
     reload = page.get_by_role('button', name='重新讀取量程')
     page.evaluate("transportMode = 'hold'")
@@ -232,43 +297,106 @@ def test_settings_failures_stay_local_and_obsolete_denial_cannot_latch_a_reconne
     expect(page.locator('input[data-tank-id]')).to_be_enabled()
 
 
-def test_header_has_independent_high_setting_and_no_scale_input(browser_page):
+@pytest.mark.parametrize('low_configured', [False, True])
+def test_delay_only_edits_update_exactly_the_existing_rules(browser_page, low_configured):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("""low => {
+        if (low) server.zones[0].alarm = [0.25, 12];
+        server.zones[0].high_alarm = [2.75, 12];
+    }""", low_configured)
+    details = page.locator('.zone-thresholds')
+    details.locator('summary').click()
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    expect(delay).to_be_enabled()
+    expect(delay).to_have_value('12')
+    delay.press('ArrowRight')
+    details.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    expect(page.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    assert page.evaluate('server.zones[0].alarm') == ([0.25, 13] if low_configured else None)
+    assert page.evaluate('server.zones[0].high_alarm') == [2.75, 13]
+    assert page.evaluate("wire.filter(x => x.type.endsWith('/config_save')).map(x => x.changes)") == [
+        {'zones': [{'id': f'{1:032x}', 'alarm_delay_seconds': 13}]},
+    ]
+
+
+def test_save_does_not_confirm_a_delay_applied_to_only_one_rule(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""() => {
+        Object.assign(server.zones[0], {alarm: [0.25, 12], high_alarm: [2.75, 12]});
         hass.callWS = async msg => {
+            const reply = await ws(msg);
             if (msg.type.endsWith('/config_save')) {
-                for (const row of msg.changes.zones) {
-                    if (row.high_alarm === null) delete server.zones[0].high_alarm;
-                    else if ('high_alarm' in row) server.zones[0].high_alarm = row.high_alarm;
-                }
-                const old = server.revision;
-                const reply = await ws(msg);
-                if (old === reply.revision) server.revision = reply.revision = 'd'.repeat(64);
-                return reply;
+                server.zones[0].high_alarm[1] = reply.zones[0].high_alarm[1] = 12;
             }
-            return ws(msg);
+            return reply;
         };
         card.hass = hass;
     }""")
     details = page.locator('.zone-thresholds')
-    assert details.locator('input[data-tank-id]').count() == 0
     details.locator('summary').click()
-    high = page.get_by_role('checkbox', name='啟用高告警', exact=True)
-    expect(high).to_be_enabled()
-    high.check()
-    page.get_by_role('spinbutton', name='Water zone · 高告警門檻', exact=True).fill('2.79')
-    page.get_by_role('spinbutton', name='Water zone · 高告警延遲', exact=True).fill('13')
-    save = page.get_by_role('button', name='儲存共用門檻', exact=True)
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    expect(delay).to_be_enabled()
+    delay.press('ArrowRight')
+    save = details.get_by_role('button', name='儲存共用門檻', exact=True)
     save.click()
-    expect(page.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
-    high.uncheck()
-    save.click()
-    expect(page.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
-    assert page.evaluate("wire.filter(x => x.type.endsWith('/config_save')).map(x => x.changes)") == [
-        {'zones': [{'id': '0' * 31 + '1', 'high_alarm': [2.79, 13]}]},
-        {'zones': [{'id': '0' * 31 + '1', 'high_alarm': None}]},
-    ]
+    expect(details.get_by_text('無法確認', exact=False)).to_be_visible()
+    expect(delay).to_have_value('13')
+    expect(save).to_be_disabled()
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save')).length") == 1
+    assert page.evaluate("wire.at(-1).type.endsWith('/config_get')")
+
+
+@pytest.mark.parametrize('direction, field', [('低', 'alarm_lower_m'), ('高', 'high_alarm_upper_m')])
+def test_clearing_either_threshold_leaves_the_other_and_the_shared_delay(browser_page, direction, field):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("() => Object.assign(server.zones[0], {alarm: [0.25, 12], high_alarm: [2.75, 12]})")
+    details = page.locator('.zone-thresholds')
+    details.locator('summary').click()
+    clear = details.get_by_role('button', name=f'清除{direction}告警門檻', exact=True)
+    other = details.get_by_role('button', name=f'清除{"高" if direction == "低" else "低"}告警門檻', exact=True)
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    expect(clear).to_be_enabled()
+    clear.click()
+    expect(clear).to_be_disabled()
+    expect(delay).to_have_value('12')
+    other.click()
+    expect(delay).to_be_disabled()
+    details.get_by_role('button', name='取消修改', exact=True).click()
+    expect(clear).to_be_enabled()
+    expect(other).to_be_enabled()
+    expect(delay).to_have_value('12')
+    clear.click()
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))") == []
+    details.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', field: None}]}
+    zone = page.evaluate('server.zones[0]')
+    assert zone.get('alarm') == (None if direction == '低' else [0.25, 12])
+    assert zone.get('high_alarm') == (None if direction == '高' else [2.75, 12])
+
+
+def test_clearing_last_threshold_omits_the_draft_delay(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("() => { server.zones[0].alarm = [0.25, 12]; }")
+    details = page.locator('.zone-thresholds')
+    details.locator('summary').click()
+    delay = details.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
+    expect(delay).to_be_enabled()
+    delay.press('ArrowRight')
+    expect(delay).to_have_value('13')
+    details.get_by_role('button', name='清除低告警門檻', exact=True).click()
+    expect(delay).to_be_disabled()
+    details.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', 'alarm_lower_m': None}]}
+    expect(delay).to_be_disabled()
+    expect(details.locator('.chip').filter(has_text='告警延遲')).to_be_hidden()
 
 
 def test_high_alarm_readonly_counts_union_of_high_and_low(browser_page):

@@ -41,7 +41,7 @@ def test_no_public_topology_mutator_or_binding_picker(browser_page, surface):
         page.locator('input[data-tank-id]').wait_for()
     else:
         page.locator('.zone-thresholds summary').click()
-        page.get_by_role('slider', name='Water zone · 低告警延遲').wait_for()
+        page.get_by_role('slider', name='Water zone · 告警延遲').wait_for()
         assert page.locator('input[data-tank-id]').count() == 0
     assert page.get_by_role('textbox', name='水桶名稱', exact=True).count() == 0
     assert page.get_by_role('button', name='移除區域', exact=True).count() == 0
@@ -77,8 +77,10 @@ def test_unavailable_settings_never_open_a_writable_settings_draft(browser_page,
     else:
         page.locator('.zone-thresholds summary').click()
         page.get_by_text(status, exact=False).wait_for()
-        fields = page.locator('.zone-thresholds input')
-        assert fields.count() == 7
-        assert all(field.is_disabled() for field in fields.all())
+        fields = page.locator('.zone-thresholds input[type=range]')
+        assert fields.count() == 5
+        clears = page.locator('.zone-thresholds .clearable button')
+        assert clears.count() == 2
+        assert all(field.is_disabled() for field in [*fields.all(), *clears.all()])
         assert page.get_by_role('button', name='儲存共用門檻', exact=True).is_disabled()
     assert page.evaluate("!wire.some(x => x.type.endsWith('_save') || x.type.includes('/topology_'))")

@@ -23,6 +23,80 @@ from .topology_lifecycle import MARK, VERSION as TOPOLOGY_VERSION, enrollment_fe
 
 LEVEL_SENSOR = "level_sensor"
 ENTITY_FIELDS = {LEVEL_SENSOR: "sensor", "refill_switch": "switch", "alarm_switch": "switch"}
+_ZONE_ALARM_LEVELS = {"low": "alarm_lower_m", "high": "high_alarm_upper_m"}
+_ALARM_LEVEL_SLIDER = {"min": 0, "max": 5, "step": 0.05, "mode": "slider", "unit_of_measurement": "m"}
+_ALARM_DELAY_SLIDER = {"min": 1, "max": 60, "step": 1, "mode": "slider", "unit_of_measurement": "s"}
+
+
+class _AlarmSlider(NumberSelector):
+    """Accept an unchanged legacy value even when the UI range is narrower."""
+
+    def __init__(self, config, original):
+        super().__init__(config)
+        self._original = original
+
+    def __call__(self, value):
+        if type(value) not in (int, float) or value != value:
+            raise vol.Invalid("An alarm setting must be a number")
+        if value == self._original:
+            return self._original
+        try:
+            return super().__call__(value)
+        except OverflowError as err:
+            raise vol.Invalid("Alarm setting outside slider range") from err
+
+
+def _zone_parameter_fields(values, original):
+    fields = {
+        vol.Optional("refill_enabled", description={"suggested_value": values["refill_enabled"]}): BooleanSelector(),
+    }
+    for field in PAIRS["refill"]:
+        fields[vol.Optional(field, description={"suggested_value": values[field]})] = NumberSelector({"mode": "box"})
+    for field in (*_ZONE_ALARM_LEVELS.values(), "alarm_delay_seconds"):
+        value = values[field]
+        # A stock HA slider can display a thumb for an unset value; the blank
+        # number input (no suggested/default value) keeps it out of submissions.
+        marker = vol.Optional(field, description=None if value is None else {"suggested_value": value})
+        config = _ALARM_DELAY_SLIDER if field == "alarm_delay_seconds" else _ALARM_LEVEL_SLIDER
+        fields[marker] = _AlarmSlider(config, original[field])
+    clears = values.get("clear_alarm_thresholds")
+    fields[vol.Optional("clear_alarm_thresholds", description={"suggested_value": clears} if clears else None)] = (
+        SelectSelector({"options": list(_ZONE_ALARM_LEVELS), "multiple": True, "mode": "dropdown",
+                        "translation_key": "clear_alarm_thresholds"})
+    )
+    return fields
+
+
+def _zone_parameter_values(zone):
+    refill, low, high = (zone.get(name) for name in ("refill", "alarm", "high_alarm"))
+    shared = low if low is not None else high
+    return {
+        "refill_enabled": refill is not None,
+        **dict(zip(PAIRS["refill"], refill or (None, None), strict=True)),
+        "alarm_lower_m": low[0] if low is not None else None,
+        "high_alarm_upper_m": high[0] if high is not None else None,
+        "alarm_delay_seconds": shared[1] if shared is not None else None,
+    }
+
+
+def _zone_parameter_delta(zone, original, values):
+    delta = {}
+    refill = [values[field] for field in PAIRS["refill"]] if values["refill_enabled"] else None
+    if refill != zone["refill"]:
+        delta["refill"] = refill
+    # An untouched/blank slider is not a request to clear. Use the explicit
+    # clear action, which also wins over HA echoing a saved threshold.
+    clears = values.get("clear_alarm_thresholds", ())
+    for direction, field in _ZONE_ALARM_LEVELS.items():
+        value = None if direction in clears else values[field]
+        if value != original[field]:
+            delta[field] = value
+    delay = values["alarm_delay_seconds"]
+    if delay != original["alarm_delay_seconds"]:
+        if int(delay) != delay:
+            raise SettingsError("invalid_format")
+        delta["alarm_delay_seconds"] = int(delay)
+    return delta
 
 
 def _text_field(field: str, values: dict) -> dict:
@@ -302,30 +376,17 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                     raise AbortFlow("configuration_changed")
             elif tank is None:
                 raise AbortFlow("configuration_changed")
-            values = {}
             if zone_mode:
-                for kind, names in PAIRS.items():
-                    pair = zone.get(kind)
-                    values[f"{kind}_enabled"] = pair is not None
-                    values.update(zip(names, pair or (None, None), strict=True))
+                original = _zone_parameter_values(zone)
             else:
-                values.update(scale_enabled=tank["scale_max_m"] is not None, scale_max_m=tank["scale_max_m"])
+                original = {"scale_enabled": tank["scale_max_m"] is not None, "scale_max_m": tank["scale_max_m"]}
+            values = original | (user_input or {})
             if user_input is not None:
-                values.update(user_input)
-                delta = {}
                 if zone_mode:
-                    pairs = {kind: [values.get(name) for name in names] if values[f"{kind}_enabled"] else None
-                             for kind, names in PAIRS.items()}
-                    # Suggested values are not new edits. Diff the frozen Get,
-                    # preserving supported legacy numbers without relaxing Save caps.
-                    for kind, pair in pairs.items():
-                        previous = zone.get(kind)
-                        if pair != previous:
-                            delta[kind] = pair
+                    delta = _zone_parameter_delta(zone, original, values)
                 else:
                     scale = values.get("scale_max_m") if values["scale_enabled"] else None
-                    if scale != tank["scale_max_m"]:
-                        delta["scale_max_m"] = scale
+                    delta = {"scale_max_m": scale} if scale != tank["scale_max_m"] else {}
                 changes = ({"zones": [{"id": self._parameter_zone_id, **delta}]} if zone_mode and delta else
                            {"tanks": [{"id": self._parameter_tank_id, **delta}]} if delta else {})
                 message = {"type": f"{DOMAIN}/config_save", "if_revision": snapshot["revision"],
@@ -342,21 +403,20 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         except SettingsError as err:
             reason = str(err)
             if reason == "invalid_format":
-                errors = {"base": "invalid_parameters"}
+                field = "alarm_delay_seconds" if err.detail == "alarm_delay_requires_threshold" else "base"
+                errors = {field: err.detail or "invalid_parameters"}
             else:
                 raise AbortFlow("configuration_changed" if reason in ("stale_revision", "stale_source") else
                                 reason if reason in ("entry_not_loaded", "readback_required") else
                                 "topology_writer_unavailable") from err
-        fields = {}
+        self._require_fresh()
         if zone_mode:
-            for kind, names in PAIRS.items():
-                field = f"{kind}_enabled"
-                fields[vol.Optional(field, description={"suggested_value": values[field]})] = BooleanSelector()
-                for field in names:
-                    fields[vol.Optional(field, description={"suggested_value": values.get(field)})] = NumberSelector({"mode": "box"})
+            fields = _zone_parameter_fields(values, original)
         else:
-            fields[vol.Optional("scale_enabled", description={"suggested_value": values["scale_enabled"]})] = BooleanSelector()
-            fields[vol.Optional("scale_max_m", description={"suggested_value": values["scale_max_m"]})] = NumberSelector({"mode": "box"})
+            fields = {
+                vol.Optional("scale_enabled", description={"suggested_value": values["scale_enabled"]}): BooleanSelector(),
+                vol.Optional("scale_max_m", description={"suggested_value": values["scale_max_m"]}): NumberSelector({"mode": "box"}),
+            }
         return self.async_show_form(step_id=step_id, data_schema=vol.Schema(fields), errors=errors)
 
     def _require_fresh(self, *, require_writer: bool = True) -> ConfigEntry:

@@ -1,10 +1,14 @@
 """Thresholds through registered Settings WS, native Options, registry and timers."""
 
 import asyncio
+from hashlib import sha256
 import json
+import os
 import shutil
 import socket
+import subprocess
 import tempfile
+import types
 import unittest
 from importlib import import_module
 from pathlib import Path
@@ -14,7 +18,7 @@ from homeassistant import loader
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
@@ -26,6 +30,40 @@ DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 REFILL = {"refill_lower_m": 1.25, "refill_upper_m": 2.4}
 ALARM = {"alarm_lower_m": 1.25, "alarm_delay_seconds": 1}
+OLD_RELEASE = "7924650b48f281c7c68728467a5aed8a30ea7214"
+OLD_ARTIFACTS = {
+    "dashboard.js": "8f9e481d5fac4fe0bee4a3e397e8bc4cc196c29bba706ad7663be1c2c84651f6",
+    "settings.py": "6a70bba972cb0dbfe6b5ac69c61166970829e64d07a49cb34764d2ea974a2f33",
+}
+HIGH_DELAY_CAP = 2_147_483_647
+LEGACY_DELAY = HIGH_DELAY_CAP + 257.0
+
+
+def _old_release_unavailable(reason):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise AssertionError(reason)
+    raise unittest.SkipTest(reason)
+
+
+def _old_release_file(name):
+    """Load exact historical code, also usable in frozen trees without .git."""
+    missing = f"7924650 {name} unavailable; supply WATER_7924650_BASELINE"
+    if directory := os.environ.get("WATER_7924650_BASELINE"):
+        try:
+            content = (Path(directory) / name).read_bytes()
+        except FileNotFoundError:
+            _old_release_unavailable(missing)
+    else:
+        git = shutil.which("git")
+        if git is None:
+            _old_release_unavailable(missing)
+        result = subprocess.run([git, "show", f"{OLD_RELEASE}:custom_components/{DOMAIN}/{name}"],
+                                cwd=SOURCE.parents[1], capture_output=True, check=False)
+        if result.returncode:
+            _old_release_unavailable(missing)
+        content = result.stdout
+    assert sha256(content).hexdigest() == OLD_ARTIFACTS[name], name
+    return content
 
 
 class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
@@ -157,6 +195,215 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             while not (state := self.hass.states.get(entity_id)) or state.state != expected:
                 await asyncio.sleep(0.01)
 
+    async def seed_old_alarm_pairs(self, low_delay):
+        request, base = await self.settings()
+        saved = await request("save", **compare(base), changes={"zones": [
+            {"id": self.zone["id"], "refill": [0.5, 2], "alarm": [1.25, 30], "high_alarm": [1.25, 30]},
+        ]})
+        self.assertTrue(saved["success"], saved)
+        path = self.settings_path()
+        envelope = json.loads(path.read_bytes())
+        zone, = envelope["data"]["zones"]
+        # An image the old Store reader actually accepts: the high is legal
+        # and deliberately has a different delay from the inherited low.
+        zone["alarm"][1] = low_delay
+        zone["high_alarm"][1] = 35
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        return request
+
+    def old_release_store_reader(self):
+        name = f"custom_components.{DOMAIN}.settings_7924650"
+        old = types.ModuleType(name)
+        exec(compile(_old_release_file("settings.py"), "7924650:settings.py", "exec"), old.__dict__)
+        return old._read_disk
+
+    async def test_v1_exact_old_dashboard_reads_high_shadow_and_old_scale_save_reply(self):
+        node = shutil.which(os.environ.get("NODE", "node"))
+        if node is None:
+            _old_release_unavailable("Node required to execute the unchanged 7924650 dashboard")
+        shipped = self.root / "dashboard-7924650.js"
+        shipped.write_bytes(_old_release_file("dashboard.js"))
+        parser = """
+            const fs = require('node:fs'), vm = require('node:vm');
+            const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+            const context = vm.createContext({input, HTMLElement: class {}, window: {},
+                customElements: {get: () => undefined, define: () => {}}});
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            console.log(JSON.stringify(vm.runInContext(
+                'readSettingsDto(input, input.entry_id).zones[0]', context)));
+        """
+        async def read_zone(result):
+            parsed = await asyncio.to_thread(
+                subprocess.run, [node, "-e", parser, str(shipped)],
+                input=json.dumps(result), text=True, capture_output=True, timeout=15,
+            )
+            self.assertEqual(parsed.returncode, 0, parsed.stderr)
+            return json.loads(parsed.stdout)
+
+        for delay in (45, LEGACY_DELAY):
+            with self.subTest(delay=delay):
+                request = await self.seed_old_alarm_pairs(delay)
+                reply = await request("get")
+                self.assertTrue(reply["success"], reply)
+                saved = await request("save", **compare(reply["result"]), changes={"tanks": [
+                    {"id": self.tank, "scale_max_m": 4},
+                ]})
+                self.assertTrue(saved["success"], saved)
+                for result in (reply, saved):
+                    zone = await read_zone(result["result"])
+                    self.assertEqual(zone["alarm"], [1.25, delay])
+                    self.assertEqual(zone["high_alarm"], [1.25, min(delay, HIGH_DELAY_CAP)])
+                self.assertEqual(zone["tanks"][0]["scale_max_m"], 4)
+
+                base = saved["result"]
+                high = {"high_alarm": [2.25, min(delay, HIGH_DELAY_CAP)]}
+                low = {"alarm": [1.5, 16]}
+                for patch, expected_low, expected_high in (
+                    (high, [1.25, delay], high["high_alarm"]),
+                    (low, low["alarm"], [2.25, 16]),
+                    ({"high_alarm": None}, low["alarm"], None),
+                ):
+                    saved = await request("save", **compare(base), changes={"zones": [{"id": zone["id"], **patch}]})
+                    self.assertTrue(saved["success"], saved)
+                    fresh = await request("get")
+                    self.assertTrue(fresh["success"], fresh)
+                    self.assertEqual(saved["result"], fresh["result"])
+                    base = fresh["result"]
+                    zone = await read_zone(base)
+                    self.assertEqual({key: zone[key] for key in patch}, patch)
+                    self.assertEqual(zone["alarm"], expected_low)
+                    self.assertEqual(zone["high_alarm"], expected_high)
+
+    async def test_exact_old_store_reader_accepts_scale_save_with_legacy_shared_delay(self):
+        read_old = self.old_release_store_reader()
+        for delay in (45, LEGACY_DELAY):
+            with self.subTest(delay=delay):
+                request = await self.seed_old_alarm_pairs(delay)
+                path = self.settings_path()
+                key = self.entry.runtime_data.settings.store.key
+                self.assertEqual(read_old(path, key, self.entry.entry_id)["zones"][0]["high_alarm"], [1.25, 35])
+                base = (await request("get"))["result"]
+                saved = await request("save", **compare(base), changes={"tanks": [
+                    {"id": self.tank, "scale_max_m": 4.5},
+                ]})
+                self.assertTrue(saved["success"], saved)
+                old = read_old(path, key, self.entry.entry_id)
+                self.assertEqual(old["zones"][0]["alarm"], [1.25, delay])
+                self.assertEqual(old["zones"][0]["high_alarm"], [1.25, min(delay, HIGH_DELAY_CAP)])
+                self.assertEqual(old["tanks"][0]["scale_max_m"], 4.5)
+
+    async def test_legacy_high_shadow_does_not_shorten_either_native_timer(self):
+        self.set_depth("1.25")
+        request = await self.seed_old_alarm_pairs(LEGACY_DELAY)
+        module = import_module(f"custom_components.{DOMAIN}.binary_sensor")
+        schedule = module.async_call_later
+        delays = []
+
+        def capture(hass, delay, action):
+            delays.append(delay)
+            return schedule(hass, delay, action)
+
+        with patch.object(module, "async_call_later", capture):
+            base = (await request("get"))["result"]
+            self.assertEqual(delays, [LEGACY_DELAY, LEGACY_DELAY])
+            platform = self.entry.runtime_data.settings.platforms["binary_sensor"]
+            alarms = [platform.entities[self.entity("binary_sensor", f"{direction}_level_alarm")]
+                      for direction in ("low", "high")]
+            timers = [alarm._cancel_timer for alarm in alarms]
+            self.assertTrue(all(timers))
+            level = self.hass.states.get(self.registry.async_get_entity_id("sensor", DOMAIN, self.tank))
+            self.assertEqual(level.attributes["uninus_water_display"]["alarm"], (1.25, LEGACY_DELAY))
+            self.assertEqual(level.attributes["uninus_water_high_alarm"]["high_alarm"], (1.25, HIGH_DELAY_CAP))
+            saved = await request("save", **compare(base), changes={"tanks": [
+                {"id": self.tank, "scale_max_m": 4},
+            ]})
+            self.assertTrue(saved["success"], saved)
+            self.assertEqual([alarm._cancel_timer for alarm in alarms], timers)
+            self.assertEqual(delays, [LEGACY_DELAY, LEGACY_DELAY])
+            self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+            await self.hass.async_block_till_done()
+            self.assertEqual(delays, [LEGACY_DELAY] * 4)
+        self.assertFalse(self.calls)
+
+    async def test_no_implicit_shortening_when_clearing_the_overcap_low_rule(self):
+        request = await self.seed_old_alarm_pairs(LEGACY_DELAY)
+        base = (await request("get"))["result"]
+        zone_id = self.zone["id"]
+        physical = self.settings_path().read_bytes()
+        for edit in ({"alarm_lower_m": None}, {"alarm": None},
+                     {"alarm": None, "high_alarm": [1.25, HIGH_DELAY_CAP]}):
+            with self.subTest(edit=edit):
+                denied = await request("save", **compare(base), changes={"zones": [{"id": zone_id, **edit}]})
+                self.assertFalse(denied["success"], denied)
+                self.assertEqual(denied["error"]["code"], "invalid_format")
+                self.assertEqual(self.settings_path().read_bytes(), physical)
+                self.assertEqual((await request("get"))["result"], base)
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        denied = await self.submit(form, clear_alarm_thresholds=["low"], alarm_delay_seconds=LEGACY_DELAY)
+        self.assertEqual(denied["type"], FlowResultType.FORM, denied)
+        self.assertEqual(denied["errors"], {"base": "legacy_alarm_delay_requires_replacement"})
+        self.assertEqual(self.settings_path().read_bytes(), physical)
+        await self.save(denied, clear_alarm_thresholds=["low"], alarm_delay_seconds=12)
+        high_only, = (await request("get"))["result"]["zones"]
+        self.assertIsNone(high_only["alarm"])
+        self.assertEqual(high_only["high_alarm"], [1.25, 12])
+        self.assertEqual(self.effective_policy()["alarm_delay_seconds"], 12)
+        self.assertFalse(self.calls)
+
+    async def test_explicit_delay_requires_a_final_alarm_in_settings(self):
+        request, empty = await self.settings()
+        zone_id = self.zone["id"]
+        path = self.settings_path()
+        no_alarm = await request("save", **compare(empty), changes={"zones": [
+            {"id": zone_id, "alarm_delay_seconds": 9},
+        ]})
+        self.assertFalse(no_alarm["success"], no_alarm)
+        self.assertEqual(no_alarm["error"]["code"], "invalid_format")
+        self.assertFalse(path.exists())
+        configured = await request("save", **compare(empty), changes={"zones": [
+            {"id": zone_id, "alarm_lower_m": 1, "high_alarm_upper_m": 2, "alarm_delay_seconds": 9},
+        ]})
+        self.assertTrue(configured["success"], configured)
+        base = configured["result"]
+        physical = path.read_bytes()
+        clear = {"alarm_lower_m": None, "high_alarm_upper_m": None}
+        rejected = await request("save", **compare(base), changes={"zones": [
+            {"id": zone_id, **clear, "alarm_delay_seconds": 9},
+        ]})
+        self.assertFalse(rejected["success"], rejected)
+        self.assertEqual(rejected["error"]["code"], "invalid_format")
+        self.assertEqual(path.read_bytes(), physical)
+        self.assertEqual((await request("get"))["result"], base)
+
+    async def test_native_options_keeps_unpersistable_delay_visible_as_an_error(self):
+        request, empty = await self.settings()
+        zone_id = self.zone["id"]
+        path = self.settings_path()
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        denied = await self.submit(form, alarm_delay_seconds=9)
+        self.assertEqual(denied["type"], FlowResultType.FORM, denied)
+        self.assertEqual(denied["errors"], {"alarm_delay_seconds": "alarm_delay_requires_threshold"})
+        delay = next(key for key in denied["data_schema"].schema if str(key) == "alarm_delay_seconds")
+        self.assertEqual(delay.description["suggested_value"], 9)
+        self.assertFalse(path.exists())
+        self.assertEqual((await request("get"))["result"], empty)
+        await self.save(denied, alarm_lower_m=1, high_alarm_upper_m=2, alarm_delay_seconds=9)
+        base = (await request("get"))["result"]
+        self.assertEqual(base["zones"][0]["high_alarm"], [2, 9])
+        physical = path.read_bytes()
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        denied = await self.submit(form, clear_alarm_thresholds=["low", "high"], alarm_delay_seconds=8)
+        self.assertEqual(denied["type"], FlowResultType.FORM, denied)
+        self.assertEqual(denied["errors"], {"alarm_delay_seconds": "alarm_delay_requires_threshold"})
+        self.assertEqual(path.read_bytes(), physical)
+        # A standard HA full-form echo of the unchanged delay is omitted from
+        # the actual patch and must not prevent clearing both rules.
+        await self.save(denied, clear_alarm_thresholds=["low", "high"], alarm_delay_seconds=9)
+        zone, = (await request("get"))["result"]["zones"]
+        self.assertIsNone(zone["alarm"])
+        self.assertNotIn("high_alarm", zone)
+        self.assertFalse(self.calls)
+
     async def test_high_alarm_ws_persists_and_clears_optional_zone_pair(self):
         await self.save(await self.thresholds(), **REFILL, **ALARM)
         request, original = await self.settings()
@@ -169,7 +416,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             rejected = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": bad}]})
             self.assertEqual(rejected["error"]["code"], "invalid_format", (bad, rejected))
             self.assertEqual(self.settings_path().read_bytes(), old_bytes)
-        pair = [2.345, 2]
+        # An old writer can add a high pair using the existing shared delay.
+        pair = [2.345, ALARM["alarm_delay_seconds"]]
         saved = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": pair}]})
         self.assertTrue(saved["success"], saved)
         stored = json.loads(self.settings_path().read_bytes())["data"]["zones"]
@@ -189,30 +437,77 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cleared["success"], cleared)
         self.assertNotIn("high_alarm", cleared["result"]["zones"][0])
         self.assertNotIn("high_alarm", cleared["result"]["zones"][0]["tanks"][0])
+        self.assertEqual(cleared["result"]["zones"][0]["alarm"], [1.25, 1])
         self.assertFalse(self.calls)
 
-    async def test_high_alarm_native_options_opt_in_and_omitted_fields(self):
+    async def test_native_options_share_delay_and_clear_either_alarm_independently(self):
         zone_id = self.zone["id"]
-        form = await self.select("zone_parameters", zone_id=zone_id)
-        await self.save(form, alarm_enabled=True, **ALARM)
-        form = await self.select("zone_parameters", zone_id=zone_id)
-        fields = {str(key): key.description["suggested_value"] for key in form["data_schema"].schema}
-        self.assertEqual({key: fields[key] for key in fields if key.startswith("high_alarm_")}, {
-            "high_alarm_enabled": False, "high_alarm_upper_m": None, "high_alarm_delay_seconds": None,
-        })
+
+        async def open_form():
+            return await self.select("zone_parameters", zone_id=zone_id)
+
+        async def zone_settings():
+            return (await self.settings())[1]["zones"][0]
+
+        await self.save(await open_form(), **ALARM)
+        form = await open_form()
+        fields = {str(key): (key.description or {}).get("suggested_value") for key in form["data_schema"].schema}
+        self.assertEqual({name: fields[name] for name in ("alarm_lower_m", "high_alarm_upper_m", "alarm_delay_seconds")},
+                         {"alarm_lower_m": 1.25, "high_alarm_upper_m": None, "alarm_delay_seconds": 1})
         before = self.settings_path().read_bytes()
-        invalid = await self.submit(form, high_alarm_enabled=True, high_alarm_upper_m=2.1)
+        invalid = await self.submit(form, high_alarm_upper_m=2.1, alarm_delay_seconds=3.5)
         self.assertEqual(invalid["errors"], {"base": "invalid_parameters"})
         self.assertEqual(self.settings_path().read_bytes(), before)
-        await self.save(invalid, high_alarm_enabled=True, high_alarm_upper_m=2.1, high_alarm_delay_seconds=3)
-        self.assertEqual((await self.settings())[1]["zones"][0]["high_alarm"], [2.1, 3])
-        form = await self.select("zone_parameters", zone_id=zone_id)
-        await self.save(form, alarm_enabled=False)
-        zone, = (await self.settings())[1]["zones"]
+        await self.save(invalid, high_alarm_upper_m=2.1, alarm_delay_seconds=1)
+        zone = await zone_settings()
+        self.assertEqual(zone["alarm"], [1.25, 1])
+        self.assertEqual(zone["high_alarm"], [2.1, 1])
+        await self.save(await open_form(), alarm_delay_seconds=3)
+        zone = await zone_settings()
+        self.assertEqual(zone["alarm"], [1.25, 3])
+        self.assertEqual(zone["high_alarm"], [2.1, 3])
+        await self.save(await open_form(), clear_alarm_thresholds=["low"], **{
+            "alarm_lower_m": 1.25, "high_alarm_upper_m": 2.1, "alarm_delay_seconds": 3,
+        })
+        zone = await zone_settings()
         self.assertIsNone(zone["alarm"])
         self.assertEqual(zone["high_alarm"], [2.1, 3])
-        await self.save(await self.select("zone_parameters", zone_id=zone_id), high_alarm_enabled=False)
-        self.assertNotIn("high_alarm", (await self.settings())[1]["zones"][0])
+        await self.save(await open_form(), alarm_lower_m=0)
+        zone = await zone_settings()
+        self.assertEqual(zone["alarm"], [0, 3])
+        self.assertEqual(zone["high_alarm"], [2.1, 3])
+        await self.save(await open_form(), clear_alarm_thresholds=["high"])
+        zone = await zone_settings()
+        self.assertNotIn("high_alarm", zone)
+        self.assertEqual(zone["alarm"], [0, 3])
+        self.assertFalse(self.calls)
+
+    async def test_native_options_keep_grandfathered_values_in_full_form_posts(self):
+        request, base = await self.settings()
+        zone_id = self.zone["id"]
+        # These pairs were valid Settings writes before the new sliders.
+        saved = await request("save", **compare(base), changes={"zones": [
+            {"id": zone_id, "alarm": [6.123, 120], "high_alarm": [2.345, 120]},
+        ]})
+        self.assertTrue(saved["success"], saved)
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        fields = {str(key): (key.description or {}).get("suggested_value") for key in form["data_schema"].schema}
+        original = {"alarm_lower_m": 6.123, "high_alarm_upper_m": 2.345, "alarm_delay_seconds": 120}
+        self.assertEqual({key: fields[key] for key in original}, original)
+        # The stock frontend echoes all suggested values even in a refill-only edit.
+        await self.save(form, refill_enabled=True, **REFILL, **original)
+        zone, = (await self.settings())[1]["zones"]
+        self.assertEqual(zone["refill"], [1.25, 2.4])
+        self.assertEqual(zone["alarm"], [6.123, 120])
+        self.assertEqual(zone["high_alarm"], [2.345, 120])
+        for field, new_value in (("alarm_lower_m", 6.124), ("high_alarm_upper_m", 5.01), ("alarm_delay_seconds", 121)):
+            before = self.settings_path().read_bytes()
+            form = await self.select("zone_parameters", zone_id=zone_id)
+            with self.subTest(field=field):
+                with self.assertRaises(InvalidData):
+                    await self.submit(form, **{field: new_value})
+                self.assertEqual(self.settings_path().read_bytes(), before)
+            self.hass.config_entries.options.async_abort(form["flow_id"])
         self.assertFalse(self.calls)
 
     async def test_high_alarm_exact_boundary_and_continuous_interval(self):
@@ -304,7 +599,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(module, "async_call_later", capture):
             form = await self.select("zone_parameters", zone_id=self.zone["id"])
-            await self.save(form, high_alarm_enabled=True, high_alarm_upper_m=1.25, high_alarm_delay_seconds=30)
+            await self.save(form, high_alarm_upper_m=1.25, alarm_delay_seconds=30)
             high = self.entity("binary_sensor", "high_level_alarm")
             peer_high = self.entity("binary_sensor", "high_level_alarm", peer)
             self.assert_state(high, "off")

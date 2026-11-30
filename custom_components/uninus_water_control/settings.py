@@ -23,19 +23,27 @@ from .topology_lifecycle import (
 KEY = f"{DOMAIN}.settings"
 # Native Options stores provenance only; all numbers remain in this Store.
 LEGACY_PROVENANCE = "parameter_provenance"
-LEGACY_PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", "alarm_delay_seconds")}
-PAIRS = {**LEGACY_PAIRS, "high_alarm": ("high_alarm_upper_m", "high_alarm_delay_seconds")}
+ALARM_DELAY = "alarm_delay_seconds"
+LEGACY_PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", ALARM_DELAY)}
+PAIRS = {**LEGACY_PAIRS, "high_alarm": ("high_alarm_upper_m", ALARM_DELAY)}
 ALARM_ENTITY_KINDS = {"alarm": "low_level_alarm", "high_alarm": "high_level_alarm"}
+ALARM_THRESHOLDS = {kind: PAIRS[kind][0] for kind in ALARM_ENTITY_KINDS}
+FLAT_ALARM_FIELDS = {ALARM_DELAY, *ALARM_THRESHOLDS.values()}
 BINDINGS = ("level_sensor", "refill_switch", "alarm_switch")
 ENTRY = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 IDENT = re.compile(r"[0-9a-f]{32}")
 TOKEN = re.compile(r"[0-9a-f]{64}")
 MAX_SAFE_NUMBER = 2**53 - 1
+MAX_ALARM_DELAY_SECONDS = 2_147_483_647
 _LOGGER = logging.getLogger(__name__)
 
 
 class SettingsError(Exception):
     """A sanitized wire error."""
+
+    def __init__(self, code, *, detail=None):
+        super().__init__(code)
+        self.detail = detail  # Local Options form feedback, not a wire field.
 
 
 def matches(pattern, value):
@@ -46,8 +54,8 @@ def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _invalid():
-    raise SettingsError("invalid_format")
+def _invalid(*, detail=None):
+    raise SettingsError("invalid_format", detail=detail)
 
 
 def _fields(value, allowed, required=()):
@@ -80,23 +88,21 @@ def _wire_number(value):
 def _pair(kind, value, *, stored=False):
     if value is None:
         return None
-    # Only legacy policy kinds can contain older uncapped binary64 values.
-    stored = stored and kind in LEGACY_PAIRS
-    if (type(value) is not list or len(value) != 2
-            or not all(_number(number, stored=stored) for number in value)):
+    if type(value) is not list or len(value) != 2:
         _invalid()
     lower, upper = value
-    if kind == "refill" and lower < upper:
+    # The high threshold is newer and never had the wider legacy range.
+    if not _number(lower, stored=stored and kind in LEGACY_PAIRS):
+        _invalid()
+    if kind == "refill" and _number(upper, stored=stored) and lower < upper:
         return [_wire_number(lower), _wire_number(upper)]
-    if kind in ("alarm", "high_alarm") and upper >= 1 and int(upper) == upper:
-        if upper <= 2_147_483_647:
-            return [_wire_number(lower), upper if stored else int(upper)]
-        # v0.2.0 stored NumberSelector floats. A merge may carry forward that
-        # local value, but explicit changes (and all common pairs) stay capped.
-        # Keep its representation rather than turning a legacy float into a huge int.
-        if stored:
-            # Legacy zone policy: an existing delay above the int32 cap is kept
-            # with its original binary64 token rather than being turned into a huge int.
+    legacy_delay = stored and kind == "alarm"
+    if (kind in ALARM_ENTITY_KINDS and _number(upper, stored=legacy_delay)
+            and upper >= 1 and int(upper) == upper):
+        if upper <= MAX_ALARM_DELAY_SECONDS:
+            return [_wire_number(lower), upper if legacy_delay else int(upper)]
+        if legacy_delay:
+            # Keep the original NumberSelector delay in the low rule only.
             return [_wire_number(lower), _wire_number(upper)]
     _invalid()
 
@@ -105,9 +111,10 @@ def _zone_rows(edit_zones, stored):
     """Validate one per-zone threshold edit list (from a card/native flow edit)."""
     if type(edit_zones) is not list:
         _invalid()
+    fields = ("id", *PAIRS) if stored else ("id", *PAIRS, *FLAT_ALARM_FIELDS)
     result = {}
     for row in edit_zones:
-        _fields(row, ("id", *PAIRS), ("id", *LEGACY_PAIRS) if stored else ("id",))
+        _fields(row, fields, ("id", *LEGACY_PAIRS) if stored else ("id",))
         ident = row["id"]
         if not matches(IDENT, ident) or ident in result:
             _invalid()
@@ -115,6 +122,17 @@ def _zone_rows(edit_zones, stored):
         for kind in PAIRS:
             if kind in row:
                 target[kind] = _pair(kind, row[kind], stored=stored)
+        if flat := row.keys() & FLAT_ALARM_FIELDS:
+            if row.keys() & ALARM_ENTITY_KINDS.keys():
+                _invalid()
+            for field in flat:
+                value = row[field]
+                if field == ALARM_DELAY:
+                    if type(value) is not int or not 1 <= value <= MAX_ALARM_DELAY_SECONDS:
+                        _invalid()
+                elif value is not None and not _number(value):
+                    _invalid()
+                target[field] = value
     return result
 
 
@@ -242,11 +260,49 @@ def _legacy_zone_policy(tanks):
 
 
 def _zone_pairs(row):
-    """Keep the legacy wire shape and include a high pair only when configured."""
+    """Project Store/v1 pairs; an over-cap low carries the true shared delay."""
     pairs = {kind: row.get(kind) for kind in LEGACY_PAIRS}
     if (high := row.get("high_alarm")) is not None:
-        pairs["high_alarm"] = high
+        low = pairs["alarm"]
+        delay = low[1] if low is not None else high[1]
+        # The old dashboard and Store reader reject the entire image if its
+        # high pair exceeds int32. The bounded pair is not a runtime clock.
+        pairs["high_alarm"] = [high[0], min(delay, MAX_ALARM_DELAY_SECONDS)]
     return pairs
+
+
+def _merge_zone_pairs(current, edit):
+    """Merge alarm edits without losing an explicitly submitted legacy pair."""
+    if not edit.keys() & FLAT_ALARM_FIELDS:
+        # For old writers, choose the resulting low delay, or the remaining high.
+        merged = current | edit
+        old_low = current["alarm"]
+        if (old_low is not None and old_low[1] > MAX_ALARM_DELAY_SECONDS and merged["alarm"] is None
+                and (high := merged.get("high_alarm")) is not None
+                and ("high_alarm" not in edit or high[1] == MAX_ALARM_DELAY_SECONDS)):
+            # Echoing the compatibility delay with a new high threshold isn't
+            # a deliberate replacement. A flat delay edit can select the cap.
+            _invalid(detail="legacy_alarm_delay_requires_replacement")
+        projected = _zone_pairs(merged)
+        # Old cards compare each submitted pair against readback. Use the v1
+        # projection (including the capped high shadow and null clears), not
+        # the runtime delay, and leave omitted pairs free to follow the merge.
+        if any(projected.get(kind) != edit[kind] for kind in edit.keys() & PAIRS.keys()):
+            _invalid()
+        return projected
+    previous = current.get("alarm") or current.get("high_alarm")
+    delay = edit.get(ALARM_DELAY, previous[1] if previous is not None else 1)
+    merged = {"refill": edit.get("refill", current["refill"])}
+    for kind, field in ALARM_THRESHOLDS.items():
+        pair = current.get(kind)
+        threshold = edit.get(field, pair[0] if pair is not None else None)
+        merged[kind] = [threshold, delay] if threshold is not None else None
+    if merged["alarm"] is None:
+        if merged["high_alarm"] is None and ALARM_DELAY in edit:
+            _invalid(detail="alarm_delay_requires_threshold")
+        if merged["high_alarm"] is not None and delay > MAX_ALARM_DELAY_SECONDS:
+            _invalid(detail="legacy_alarm_delay_requires_replacement")
+    return _zone_pairs(merged)
 
 
 def _binding(tank, field):
@@ -489,8 +545,14 @@ class Settings:
 
     def with_thresholds(self, tank):
         policy = self.tank_view(tank)
-        return dict(tank, thresholds={k: v for kind, keys in PAIRS.items() if policy.get(kind) is not None
-                                     for k, v in zip(keys, policy[kind], strict=True)})
+        refill = policy["refill"]
+        thresholds = dict(zip(PAIRS["refill"], refill, strict=True)) if refill is not None else {}
+        for kind, field in ALARM_THRESHOLDS.items():
+            if (pair := policy.get(kind)) is not None:
+                thresholds[field] = pair[0]
+        if (shared := policy["alarm"] or policy.get("high_alarm")) is not None:
+            thresholds[ALARM_DELAY] = shared[1]
+        return dict(tank, thresholds=thresholds)
 
     def tokens(self):
         entry = self.entry
@@ -542,10 +604,7 @@ class Settings:
             policy = stored if stored is not None else _legacy_zone_policy(zone["tanks"])
             zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(policy)}
         for ident, edit in zone_edits.items():
-            row = zone_image[ident]
-            row.update(edit)
-            if row.get("high_alarm") is None:
-                row.pop("high_alarm", None)
+            zone_image[ident] = {"id": ident, **_merge_zone_pairs(zone_image[ident], edit)}
         for ident, edit in tank_edits.items():
             row = active.get(ident) or {"id": ident, "anchor": self._anchor(live_tanks[ident]),
                                         **self._legacy_policy(live_tanks[ident])}

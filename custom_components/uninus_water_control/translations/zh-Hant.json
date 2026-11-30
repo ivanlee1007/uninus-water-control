@@ -127,12 +127,13 @@
           "refill_enabled": "設定區域共用補水門檻",
           "refill_lower_m": "補水下限（公尺）",
           "refill_upper_m": "補水上限（公尺）",
-          "alarm_enabled": "設定區域共用低液位告警參數",
-          "alarm_lower_m": "低液位告警門檻（公尺）",
-          "alarm_delay_seconds": "低液位告警延遲（秒）",
-          "high_alarm_enabled": "設定區域共用高液位告警參數",
-          "high_alarm_upper_m": "高液位告警門檻（公尺）",
-          "high_alarm_delay_seconds": "高液位告警延遲（秒）"
+          "alarm_lower_m": "低液位告警門檻",
+          "high_alarm_upper_m": "高液位告警門檻",
+          "alarm_delay_seconds": "共用告警延遲",
+          "clear_alarm_thresholds": "清除已儲存的告警門檻"
+        },
+        "data_description": {
+          "clear_alarm_thresholds": "選擇低液位、高液位或兩者，儲存時就會清除所選門檻。將門檻滑桿的數值欄位留空，不會清除已儲存的門檻。"
         }
       }
     },
@@ -142,7 +143,9 @@
       "invalid_switch": "請選擇開關實體，或將此欄位留空。",
       "own_level_sensor": "請選擇來源感測器，勿選擇由此整合建立的水位感測器。",
       "confirm_required": "請開啟確認選項，才能移除所選項目。",
-      "invalid_parameters": "請輸入完整且有效的成對參數：補水下限須小於上限、告警延遲須為 1 到 2147483647 的整數秒，液位圖量程須大於零。沿用共用設定前，必須先設定共用值。",
+      "invalid_parameters": "請輸入有效參數。補水下限須小於上限。新的告警門檻須介於 0 至 5 公尺，共用延遲須介於 1 至 60 整數秒。液位圖量程須大於零。",
+      "alarm_delay_requires_threshold": "延遲未儲存。請至少設定一個告警門檻；若要清除兩個門檻，請勿修改延遲。",
+      "legacy_alarm_delay_requires_replacement": "低告警門檻未清除。若要保留高告警，請先選擇 1 至 60 秒的新共用延遲，再清除低告警門檻。",
       "one_manual_tank": "請先停用另一水箱的手動控制，再啟用此水箱。",
       "cutoff_required": "啟用前請先驗證輸出為獨用，且裝置具備獨立關斷保護。",
       "registered_output_required": "請選擇已登錄且啟用的開關。不可使用已知的虛擬開關或群組。",
@@ -174,6 +177,14 @@
     },
     "topology_recovery_required": {
       "message": "需要復原區域與水箱設定。請使用裝置側獨立關斷並確認實際狀態。請由管理員在「設定 → 系統 → 備份」完整還原相符的 Home Assistant 設定備份；還原可能覆蓋其他設定。請勿混用不同時間的備份。"
+    }
+  },
+  "selector": {
+    "clear_alarm_thresholds": {
+      "options": {
+        "low": "低液位告警門檻",
+        "high": "高液位告警門檻"
+      }
     }
   },
   "entity": {

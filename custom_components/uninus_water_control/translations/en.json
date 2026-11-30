@@ -127,12 +127,13 @@
           "refill_enabled": "Set zone shared refill thresholds",
           "refill_lower_m": "Refill lower threshold (m)",
           "refill_upper_m": "Refill upper threshold (m)",
-          "alarm_enabled": "Set zone shared low-level alarm parameters",
-          "alarm_lower_m": "Low-level alarm threshold (m)",
-          "alarm_delay_seconds": "Low-level alarm delay (seconds)",
-          "high_alarm_enabled": "Set zone shared high-level alarm parameters",
-          "high_alarm_upper_m": "High-level alarm threshold (m)",
-          "high_alarm_delay_seconds": "High-level alarm delay (seconds)"
+          "alarm_lower_m": "Low-level alarm threshold",
+          "high_alarm_upper_m": "High-level alarm threshold",
+          "alarm_delay_seconds": "Shared alarm delay",
+          "clear_alarm_thresholds": "Clear saved alarm thresholds"
+        },
+        "data_description": {
+          "clear_alarm_thresholds": "Select low, high, or both to clear them on save. Leaving a threshold slider blank does not clear a saved value."
         }
       }
     },
@@ -142,7 +143,9 @@
       "invalid_switch": "Select a switch entity or leave this field empty.",
       "own_level_sensor": "Choose a source sensor, not a level sensor created by this integration.",
       "confirm_required": "Turn on the confirmation to remove this selection.",
-      "invalid_parameters": "Enter complete valid pairs: refill lower must be below upper, alarm delay must be a whole number from 1 to 2147483647, and graph scale must be positive. Common settings must exist before a tank can use them.",
+      "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m, and a new shared delay must be a whole number from 1 to 60 seconds. Graph scale must be positive.",
+      "alarm_delay_requires_threshold": "The delay was not saved. Set at least one alarm threshold, or leave the delay unchanged when clearing both thresholds.",
+      "legacy_alarm_delay_requires_replacement": "The low threshold was not cleared. To keep the high alarm, choose a new shared delay from 1 to 60 seconds before clearing the low threshold.",
       "one_manual_tank": "Decommission the other tank before commissioning this tank.",
       "cutoff_required": "Verify the exclusive physical mapping and independent device cutoff before enabling control.",
       "registered_output_required": "Select an enabled, registered switch. Known virtual or grouped switches cannot be used.",
@@ -174,6 +177,14 @@
     },
     "topology_recovery_required": {
       "message": "Topology recovery required. Use the independent device cutoff and verify the physical state. An administrator must restore the matching Home Assistant settings backup as a whole in Settings → System → Backups; restore can replace other settings. Do not mix backup snapshots."
+    }
+  },
+  "selector": {
+    "clear_alarm_thresholds": {
+      "options": {
+        "low": "Low-level alarm threshold",
+        "high": "High-level alarm threshold"
+      }
     }
   },
   "entity": {

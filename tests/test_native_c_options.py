@@ -20,6 +20,32 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
     option = native.NativeWaterControlTest.option
     submit = native.NativeWaterControlTest.submit
 
+    async def test_zone_form_offers_matching_optional_sliders_without_defaults(self):
+        entry = await self.setup_controller()
+        zone_id = entry.data['zones'][0]['id']
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
+        fields = {str(key): (key, selector.serialize()) for key, selector in form['data_schema'].schema.items()}
+        self.assertEqual(set(fields), {'refill_enabled', 'refill_lower_m', 'refill_upper_m',
+                                      'alarm_lower_m', 'high_alarm_upper_m', 'alarm_delay_seconds',
+                                      'clear_alarm_thresholds'})
+        for name, config in (
+            ('alarm_lower_m', {'min': 0, 'max': 5, 'step': 0.05, 'mode': 'slider', 'unit_of_measurement': 'm'}),
+            ('high_alarm_upper_m', {'min': 0, 'max': 5, 'step': 0.05, 'mode': 'slider', 'unit_of_measurement': 'm'}),
+            ('alarm_delay_seconds', {'min': 1, 'max': 60, 'step': 1, 'mode': 'slider', 'unit_of_measurement': 's'}),
+        ):
+            key, selector = fields[name]
+            self.assertEqual(selector['selector']['number'], config)
+            self.assertNotIn('suggested_value', key.description or {})
+        result = await self.submit(form, refill_enabled=True, refill_lower_m=0.4, refill_upper_m=2)
+        self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
+        request, _ = await settings_client(self.hass, entry)
+        current = await request('get')
+        self.assertTrue(current['success'], current)
+        zone, = current['result']['zones']
+        self.assertEqual(zone['refill'], [0.4, 2])
+        self.assertIsNone(zone['alarm'])
+        self.assertNotIn('high_alarm', zone)
+
     async def test_common_and_tank_parameters_use_settings_engine_and_reopen(self):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
@@ -36,7 +62,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         zone_id = entry.data['zones'][0]['id']
         form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
         result = await self.submit(form, refill_enabled=True, refill_lower_m=0.4, refill_upper_m=1.8,
-                                   alarm_enabled=True, alarm_lower_m=0.2, alarm_delay_seconds=8)
+                                   alarm_lower_m=0.2, alarm_delay_seconds=8)
         self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
         current = await request('get')
         self.assertTrue(current['success'], current)
@@ -178,25 +204,32 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         response = await client.delete(flow_url, headers=human_headers)
         self.assertEqual(response.status, 200)
         self.assertEqual(path.read_bytes() if path.exists() else None, original_bytes)
-        fields = {'refill_enabled': True, 'refill_lower_m': 0.4, 'refill_upper_m': 2,
-                  'alarm_enabled': False}
+        fields = {'refill_enabled': True, 'refill_lower_m': 0.4, 'refill_upper_m': 2}
         flow_url, flow = await opened()
         zone_id = entry.runtime_data.zones[0]['id']
         form = await post(flow_url, {'zone_id': zone_id})
-        self.assertTrue({'high_alarm_enabled', 'high_alarm_upper_m', 'high_alarm_delay_seconds'} <=
-                        {field['name'] for field in form['data_schema']})
-        high_fields = {'high_alarm_enabled': True, 'high_alarm_upper_m': 2.75, 'high_alarm_delay_seconds': 30}
-        result = await post(flow_url, fields | high_fields)
+        serialized = {field['name']: field for field in form['data_schema']}
+        self.assertEqual(set(serialized), set(fields) | {'alarm_lower_m', 'high_alarm_upper_m', 'alarm_delay_seconds',
+                                                        'clear_alarm_thresholds'})
+        self.assertEqual(serialized['alarm_lower_m']['selector'], serialized['high_alarm_upper_m']['selector'])
+        self.assertEqual(serialized['alarm_delay_seconds']['selector']['number']['max'], 60)
+        alarm_fields = {'alarm_lower_m': 0.2, 'high_alarm_upper_m': 2.75, 'alarm_delay_seconds': 30}
+        result = await post(flow_url, fields | alarm_fields)
         self.assertEqual(result['type'], 'create_entry', result)
         physical = json.loads(path.read_bytes())['data']
         self.assertEqual(physical['zones'][0]['refill'], [0.4, 2])
+        self.assertEqual(physical['zones'][0]['alarm'], [0.2, 30])
         self.assertEqual(physical['zones'][0]['high_alarm'], [2.75, 30])
         flow_url, _ = await opened()
-        await post(flow_url, {'zone_id': zone_id})
+        form = await post(flow_url, {'zone_id': zone_id})
+        serialized = {field['name']: field for field in form['data_schema']}
+        for field, expected in alarm_fields.items():
+            self.assertEqual(serialized[field]['description']['suggested_value'], expected)
         result = await post(flow_url, fields | {'refill_upper_m': 2.1})
         self.assertEqual(result['type'], 'create_entry', result)
         physical = json.loads(path.read_bytes())['data']
         self.assertEqual(physical['zones'][0]['refill'], [0.4, 2.1])
+        self.assertEqual(physical['zones'][0]['alarm'], [0.2, 30])
         self.assertEqual(physical['zones'][0]['high_alarm'], [2.75, 30])
         before = path.read_bytes()
         flow_url, flow = await opened()
@@ -251,7 +284,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         original = await request('get')
         form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=entry.data['zones'][0]['id'])
         path = Path(entry.runtime_data.settings.store.path)
-        fields = {'refill_enabled': True, 'refill_lower_m': 0.5, 'refill_upper_m': 2, 'alarm_enabled': False}
+        fields = {'refill_enabled': True, 'refill_lower_m': 0.5, 'refill_upper_m': 2}
         saved = await request('save', **compare(original['result']), changes={'zones': [{'id': entry.data['zones'][0]['id'], 'refill': [0.4, 3]}]})
         self.assertTrue(saved['success'], saved)
         before = path.read_bytes()
@@ -342,7 +375,7 @@ async def owned_crud(root, entry_id):
         added_tank = zones[0]['tanks'][1]['id']
         await saved(await option('edit_tank', tank_id=added_tank), tank_name='正式桶名', level_sensor='sensor.fourth')
         await saved(await option('zone_parameters', zone_id=original['id']), refill_enabled=True,
-                    refill_lower_m=0.5, refill_upper_m=2, alarm_enabled=False)
+                    refill_lower_m=0.5, refill_upper_m=2)
         await saved(await option('tank_parameters', tank_id=added_tank), scale_enabled=True, scale_max_m=8)
         request, _ = await settings_client(hass, entry)
         viewed = await request('get')
@@ -443,9 +476,8 @@ class TestOwnedCOptions(IsolatedAsyncioTestCase):
 
 class TestCNativeTranslations(TestCase):
     def test_parameter_fields_and_menu_are_localized(self):
-        zone = {'refill_enabled', 'refill_lower_m', 'refill_upper_m', 'alarm_enabled',
-                'alarm_lower_m', 'alarm_delay_seconds', 'high_alarm_enabled', 'high_alarm_upper_m',
-                'high_alarm_delay_seconds'}
+        zone = {'refill_enabled', 'refill_lower_m', 'refill_upper_m', 'alarm_lower_m',
+                'high_alarm_upper_m', 'alarm_delay_seconds', 'clear_alarm_thresholds'}
         tank = {'scale_enabled', 'scale_max_m'}
         for locale in ('en', 'zh-Hant'):
             translations = json.loads((native.SOURCE / 'translations' / f'{locale}.json').read_text(encoding='utf-8'))
@@ -454,6 +486,10 @@ class TestCNativeTranslations(TestCase):
             self.assertTrue(options['step']['init']['menu_options'].get('tank_parameters'))
             for step_id, fields in [('zone_parameters', zone), ('save_parameters', tank)]:
                 self.assertEqual(set(options['step'].get(step_id, {}).get('data', {})), fields)
+            self.assertTrue(options['step']['zone_parameters']['data_description']['clear_alarm_thresholds'])
+            clear_labels = translations['selector']['clear_alarm_thresholds']['options']
+            self.assertEqual(set(clear_labels), {'low', 'high'})
+            self.assertTrue(all(clear_labels.values()))
             self.assertTrue(options['error'].get('invalid_parameters'))
             self.assertEqual(set(translations['entity']['binary_sensor']), {'low_level_alarm', 'high_level_alarm'})
 
