@@ -23,7 +23,9 @@ from .topology_lifecycle import (
 KEY = f"{DOMAIN}.settings"
 # Native Options stores provenance only; all numbers remain in this Store.
 LEGACY_PROVENANCE = "parameter_provenance"
-PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", "alarm_delay_seconds")}
+LEGACY_PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", "alarm_delay_seconds")}
+PAIRS = {**LEGACY_PAIRS, "high_alarm": ("high_alarm_upper_m", "high_alarm_delay_seconds")}
+ALARM_ENTITY_KINDS = {"alarm": "low_level_alarm", "high_alarm": "high_level_alarm"}
 BINDINGS = ("level_sensor", "refill_switch", "alarm_switch")
 ENTRY = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 IDENT = re.compile(r"[0-9a-f]{32}")
@@ -78,13 +80,15 @@ def _wire_number(value):
 def _pair(kind, value, *, stored=False):
     if value is None:
         return None
+    # Only legacy policy kinds can contain older uncapped binary64 values.
+    stored = stored and kind in LEGACY_PAIRS
     if (type(value) is not list or len(value) != 2
             or not all(_number(number, stored=stored) for number in value)):
         _invalid()
     lower, upper = value
     if kind == "refill" and lower < upper:
         return [_wire_number(lower), _wire_number(upper)]
-    if kind == "alarm" and upper >= 1 and int(upper) == upper:
+    if kind in ("alarm", "high_alarm") and upper >= 1 and int(upper) == upper:
         if upper <= 2_147_483_647:
             return [_wire_number(lower), upper if stored else int(upper)]
         # v0.2.0 stored NumberSelector floats. A merge may carry forward that
@@ -103,7 +107,7 @@ def _zone_rows(edit_zones, stored):
         _invalid()
     result = {}
     for row in edit_zones:
-        _fields(row, ("id", "refill", "alarm"), ("id",))
+        _fields(row, ("id", *PAIRS), ("id", *LEGACY_PAIRS) if stored else ("id",))
         ident = row["id"]
         if not matches(IDENT, ident) or ident in result:
             _invalid()
@@ -143,11 +147,6 @@ def _validate(edit, *, stored=False):
     _fields(edit, fields, fields if stored else ())
     zones = _zone_rows(edit.get("zones", []), stored)
     tanks = _tank_rows(edit.get("tanks", []), stored)
-    if stored:
-        for zone in zones.values():
-            for kind in PAIRS:
-                if kind not in zone:
-                    _invalid()
     return zones, tanks
 
 
@@ -227,7 +226,7 @@ def _legacy_zone_policy(tanks):
     tank in it carries the same effective pair; mixed or absent values stay unset.
     """
     policy = {}
-    for kind, keys in PAIRS.items():
+    for kind, keys in LEGACY_PAIRS.items():
         effective = set()
         for tank in tanks:
             saved = tank.get("thresholds", {})
@@ -240,6 +239,14 @@ def _legacy_zone_policy(tanks):
         else:
             policy[kind] = None
     return policy
+
+
+def _zone_pairs(row):
+    """Keep the legacy wire shape and include a high pair only when configured."""
+    pairs = {kind: row.get(kind) for kind in LEGACY_PAIRS}
+    if (high := row.get("high_alarm")) is not None:
+        pairs["high_alarm"] = high
+    return pairs
 
 
 def _binding(tank, field):
@@ -362,12 +369,8 @@ class Settings:
             zones = []
             for zone in topology["zones"]:
                 row = stored.get(zone["id"])
-                legacy = _legacy_zone_policy(zone["tanks"])
-                zones.append({
-                    "id": zone["id"],
-                    "refill": row["refill"] if row is not None else legacy.get("refill"),
-                    "alarm": row["alarm"] if row is not None else legacy.get("alarm"),
-                })
+                policy = row if row is not None else _legacy_zone_policy(zone["tanks"])
+                zones.append({"id": zone["id"], **_zone_pairs(policy)})
             rows = []
             for zone in topology["zones"]:
                 for tank in zone["tanks"]:
@@ -423,7 +426,7 @@ class Settings:
             return None
         for row in self.data["zones"]:
             if row["id"] == zone_id:
-                return {"refill": row["refill"], "alarm": row["alarm"]}
+                return _zone_pairs(row)
         return None
 
     def _zone_policy(self, zone):
@@ -480,13 +483,13 @@ class Settings:
     def tank_view(self, tank):
         policy = self._policy(tank)
         zone = self._zone_of_tank(tank)
-        effective = self._zone_policy(zone) if zone is not None else {"refill": None, "alarm": None}
+        effective = self._zone_policy(zone) if zone is not None else _zone_pairs({})
         return {"id": tank["id"], "name": tank["name"], "scale_max_m": policy.get("scale_max_m"),
-                "refill": effective["refill"], "alarm": effective["alarm"]}
+                **effective}
 
     def with_thresholds(self, tank):
         policy = self.tank_view(tank)
-        return dict(tank, thresholds={k: v for kind, keys in PAIRS.items() if policy[kind] is not None
+        return dict(tank, thresholds={k: v for kind, keys in PAIRS.items() if policy.get(kind) is not None
                                      for k, v in zip(keys, policy[kind], strict=True)})
 
     def tokens(self):
@@ -536,16 +539,13 @@ class Settings:
         zone_image = {}
         for zone in live_zones.values():
             stored = next((z for z in (self.data or {}).get("zones", []) if z["id"] == zone["id"]), None)
-            if stored:
-                zone_image[zone["id"]] = {"id": zone["id"], "refill": stored["refill"], "alarm": stored["alarm"]}
-            else:
-                legacy = _legacy_zone_policy(zone["tanks"])
-                zone_image[zone["id"]] = {"id": zone["id"], "refill": legacy["refill"], "alarm": legacy["alarm"]}
+            policy = stored if stored is not None else _legacy_zone_policy(zone["tanks"])
+            zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(policy)}
         for ident, edit in zone_edits.items():
             row = zone_image[ident]
-            for kind in PAIRS:
-                if kind in edit:
-                    row[kind] = edit[kind]
+            row.update(edit)
+            if row.get("high_alarm") is None:
+                row.pop("high_alarm", None)
         for ident, edit in tank_edits.items():
             row = active.get(ident) or {"id": ident, "anchor": self._anchor(live_tanks[ident]),
                                         **self._legacy_policy(live_tanks[ident])}
@@ -623,9 +623,7 @@ class Settings:
             zone_image = {}
             for zone in topology["zones"]:
                 stored = next((z for z in data.get("zones", []) if z["id"] == zone["id"]), None)
-                zone_image[zone["id"]] = {"id": zone["id"],
-                                         "refill": stored["refill"] if stored else None,
-                                         "alarm": stored["alarm"] if stored else None}
+                zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(stored or {})}
             zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": rows}, stored=True)
             candidate = {**data, "generation": uuid4().hex, "topology": topology,
                         "zones": list(zones.values()), "tanks": list(tanks.values())}

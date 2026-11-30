@@ -576,6 +576,7 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await expect(shell.get_by_role("link")).to_have_count(0)
             await enter_dashboard_edit(page, "Edit dashboard")
             modal, editor = await open_card_editor(page, "Edit")
+            await editor.get_by_role("tab", name="設備清單", exact=True).click()
             await expect(editor.get_by_role("heading", name="區域與水桶清單", exact=True)).to_be_visible()
             settings = editor.get_by_role("link", name="前往整合設定：區域與水桶", exact=True)
             async with context.expect_page() as opened:
@@ -752,6 +753,7 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(display.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_checked()
                     selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
                     selected_tank = next(t for t in selected_zone["tanks"] if t["id"] == tank_id)
+                    await display.get_by_role("tab", name="顯示範圍", exact=True).click()
                     accordion = display.locator(f'.accordion[data-zone-id="{selected_zone["id"]}"]')
                     if await accordion.locator(".acc-head").get_attribute("aria-expanded") == "false":
                         await accordion.locator(".acc-head").click()
@@ -769,17 +771,63 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                         "display_mode": "thin"}
                     assert yaml_saved == expected_yaml, (yaml_saved, expected_yaml)
                     modal, display = await open_card_editor(page, card_edit)
+                    await display.get_by_role("tab", name="顯示範圍", exact=True).click()
                     accordion = display.locator(f'.accordion[data-zone-id="{selected_zone["id"]}"]')
                     if await accordion.locator(".acc-head").get_attribute("aria-expanded") == "false":
                         await accordion.locator(".acc-head").click()
                     await expect(display.get_by_role("checkbox", name=selected_zone["name"], exact=True)).to_be_checked()
                     await expect(display.get_by_role("checkbox", name=f"{selected_zone['name']} · {selected_tank['name']}", exact=True)).to_be_checked()
+                    # Scale drafts are independent of Lovelace Save. Test a
+                    # trusted partial edit across sensor refresh and cancellation.
+                    await display.get_by_role("tab", name="每桶量程", exact=True).click()
+                    scale = display.locator(f'input[data-tank-id="{tank_id}"]')
+                    await expect(scale).to_be_enabled()
+                    old_value = await scale.input_value()
+                    await scale.fill(""); await scale.press_sequentially("7.")
+                    remembered = await scale.element_handle()
+                    await scale.evaluate("el=>{el.dataset.blurs=0;el.addEventListener('blur',()=>el.dataset.blurs++);}")
+                    sample = "160" if language == "en-US" else "161"
+                    hass.states.async_set(synthetic.entity_id, sample, synthetic.attributes)
+                    await expect(preview.get_by_role("button", name=f"一號水桶 · {int(sample)/100:.2f} m")).to_be_visible()
+                    await page.keyboard.type("125")
+                    await expect(scale).to_have_value("7.125")
+                    assert await scale.evaluate("(el,old)=>el===old&&el.getRootNode().activeElement===el&&el.dataset.blurs==='0'", remembered)
+                    if screenshots:
+                        await page.screenshot(path=screenshots / f"native-scale-editor-{language}.png")
                     await modal.get_by_role("button", name=cancel, exact=True).click()
                     await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
                     assert not messages(f"{DOMAIN}/config_save")
+                    assert (store.read_bytes() if store.exists() else None) == disk_before
+                    assert await read_settings(page, entry) == baseline
+
+                    modal, display = await open_card_editor(page, card_edit)
+                    await display.get_by_role("tab", name="每桶量程", exact=True).click()
+                    scale = display.locator(f'input[data-tank-id="{tank_id}"]')
+                    await expect(scale).to_be_enabled()
+                    await expect(scale).to_have_value(old_value)
+                    maximum = 2.75 if language == "en-US" else 3.25
+                    await scale.fill(str(maximum))
+                    editor_events = await page.evaluate("waterEditorEvents")
+                    await display.get_by_role("button", name="套用量程", exact=True).click()
+                    await expect(display.get_by_text("已套用並重新讀回確認。", exact=True)).to_be_visible()
+                    [scale_write] = messages(f"{DOMAIN}/config_save")
+                    assert (scale_write["version"], scale_write["entry_id"], scale_write["if_revision"], scale_write["if_source_snapshot"]) == (
+                        1, entry.entry_id, baseline["revision"], baseline["source_snapshot"])
+                    assert scale_write["changes"] == {"tanks": [{"id": tank_id, "scale_max_m": maximum}]}
+                    assert any(msg["id"] > scale_write["id"] and msg.get("entry_id") == entry.entry_id
+                               for msg in messages(f"{DOMAIN}/config_get"))
+                    assert await page.evaluate("waterEditorEvents") == editor_events
+                    await modal.get_by_role("button", name=cancel, exact=True).click()
+                    await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
+                    scaled = await read_settings(page, entry)
+                    expected_zones = deepcopy(baseline["zones"])
+                    scaled_tank = next(t for z in expected_zones for t in z["tanks"] if t["id"] == tank_id)
+                    scaled_tank["scale_max_m"] = maximum
+                    assert scaled["zones"] == expected_zones
+                    assert len(messages("lovelace/config/save")) == 1
                     await page.locator("hui-root .exit-edit-mode").click()
                     await expect(start).to_be_enabled()
-                    print(f"PASS {language}: native display-only Cancel/GUI/YAML/Save, zero private API or equipment calls")
+                    print(f"PASS {language}: native display-only Cancel/GUI/YAML/Save; separate tank-scale apply and durable readback")
 
                     # Zone-shared settings expander in the live card: chips read
                     # live values, trusted draft continuity/cancel, one CAS Save.
@@ -793,22 +841,9 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(details.locator(".summary-label")).to_be_visible()
                     await expect(details.locator(".chip").first).to_be_visible()
                     chips = details.locator(".chip")
-                    assert await chips.count() == 2
+                    assert await chips.count() == 3
                     await details.locator("summary").click()
-                    scale = zone_section.locator(f'.zone-thresholds-scale-row input[data-tank-id="{tank_id}"]')
-                    await expect(scale).to_be_visible()
-                    await expect(scale).to_be_enabled()
-                    old_value = await scale.input_value()
-                    await scale.fill(""); await scale.press_sequentially("7.")
-                    remembered = await scale.element_handle()
-                    await scale.evaluate("el=>{el.dataset.blurs=0;el.addEventListener('blur',()=>el.dataset.blurs++);}")
-                    sample = "166" if language == "en-US" else "167"
-                    hass.states.async_set(synthetic.entity_id, sample, synthetic.attributes)
-                    await expect(shell.get_by_role("button", name=f"一號水桶 · {int(sample)/100:.2f} m")).to_be_visible()
-                    await page.keyboard.type("125")
-                    await expect(scale).to_have_value("7.125")
-                    assert await scale.evaluate("(el,old)=>el===old&&el.getRootNode().activeElement===el&&el.dataset.blurs==='0'", remembered)
-                    assert not messages(f"{DOMAIN}/config_save")
+                    await expect(details.locator("input[data-tank-id]")).to_have_count(0)
                     widths[language] = await details.evaluate("""el=>{
                       const host=el.getBoundingClientRect();
                       const visible=[...el.querySelectorAll('input,select,button')].filter(x=>x.getClientRects().length);
@@ -818,45 +853,47 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     if screenshots:
                         await page.screenshot(path=screenshots / f"native-quick-{language}.png")
                     # Draft, then cancel: discard must not write anything.
-                    maximum = 2.75 if language == "en-US" else 3.25
-                    await scale.fill(str(maximum))
-                    await zone_section.get_by_role("button", name="取消修改", exact=True).click()
-                    await expect(scale).to_have_value(old_value)
-                    assert not messages(f"{DOMAIN}/config_save")
-                    assert (store.read_bytes() if store.exists() else None) == disk_before
-                    assert await read_settings(page, entry) == baseline
-                    # Re-enter the draft: set the shared thresholds + scale, then one CAS save.
-                    await scale.fill(""); await scale.press_sequentially("2.")
                     refill_min = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 補水下限"]')
+                    await expect(refill_min).to_be_enabled()
+                    old_refill_min = await refill_min.input_value()
+                    await refill_min.press("ArrowRight")
+                    await expect(refill_min).not_to_have_value(old_refill_min)
+                    await zone_section.get_by_role("button", name="取消修改", exact=True).click()
+                    await expect(refill_min).to_have_value(old_refill_min)
+                    assert messages(f"{DOMAIN}/config_save") == [scale_write]
+                    assert await read_settings(page, entry) == scaled
+                    # A second CAS applies only the shared thresholds.
                     await refill_min.evaluate("el => { el.value = '0.45'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
                     refill_max = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 補水上限"]')
                     await refill_max.evaluate("el => { el.value = '1.55'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
                     alarm_min = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 低告警門檻"]')
                     await alarm_min.evaluate("el => { el.value = '0.3'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
-                    alarm_delay = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 延遲"]')
+                    alarm_delay = zone_section.locator(f'[aria-label="{selected_zone["name"]} · 低告警延遲"]')
                     await alarm_delay.evaluate("el => { el.value = '11'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
-                    await scale.fill(str(maximum))
+                    await details.get_by_label("啟用高告警", exact=True).check()
+                    high_max = details.locator(f'[aria-label="{selected_zone["name"]} · 高告警門檻"]')
+                    high_delay = details.locator(f'[aria-label="{selected_zone["name"]} · 高告警延遲"]')
+                    high_limit = 1.65 if language == "en-US" else 1.67
+                    await high_max.fill(str(high_limit))
+                    await high_delay.fill("1")
                     await zone_section.get_by_role("button", name="儲存共用門檻", exact=True).click()
                     await expect(zone_section.get_by_text("已儲存並重新讀回確認。", exact=True)).to_be_visible()
-                    [write] = messages(f"{DOMAIN}/config_save")
+                    [_, write] = messages(f"{DOMAIN}/config_save")
                     assert len(messages("lovelace/config/save")) == 1
                     assert (write["version"],write["entry_id"],write["if_revision"],write["if_source_snapshot"]) == (
-                        1,entry.entry_id,baseline["revision"],baseline["source_snapshot"])
-                    assert "tanks" in write["changes"]
-                    assert [t["id"] for t in write["changes"]["tanks"]] == [tank_id]
-                    assert write["changes"]["tanks"][0]["scale_max_m"] == maximum
-                    assert all(z["id"] == selected_zone["id"] for z in write["changes"].get("zones", []))
-                    zone_changes = {z["id"]: z for z in write["changes"].get("zones", [])}
-                    if "refill" in zone_changes.get(selected_zone["id"], {}):
-                        assert zone_changes[selected_zone["id"]]["refill"] == [0.45, 1.55]
-                    if "alarm" in zone_changes.get(selected_zone["id"], {}):
-                        assert zone_changes[selected_zone["id"]]["alarm"] == [0.3, 11]
+                        1,entry.entry_id,scaled["revision"],scaled["source_snapshot"])
+                    expected_changes = {"id": selected_zone["id"], "high_alarm": [high_limit, 1]}
+                    for kind, pair in (("refill", [0.45, 1.55]), ("alarm", [0.3, 11])):
+                        if selected_zone[kind] != pair:
+                            expected_changes[kind] = pair
+                    assert write["changes"] == {"zones": [expected_changes]}
                     assert any(msg["id"]>write["id"] and msg.get("entry_id")==entry.entry_id for msg in messages(f"{DOMAIN}/config_get"))
                     persisted = await read_settings(page, entry)
                     persisted_zone = next(z for z in persisted["zones"] if z["id"]==selected_zone["id"])
                     persisted_tank = next(t for t in persisted_zone["tanks"] if t["id"]==tank_id)
                     assert persisted_zone["refill"] == [0.45,1.55]
                     assert persisted_zone["alarm"] == [0.3,11]
+                    assert persisted_zone["high_alarm"] == [high_limit, 1]
                     assert persisted_tank["scale_max_m"] == maximum
                     for before_zone, after_zone in zip(baseline["zones"],persisted["zones"],strict=True):
                         if before_zone["id"] == selected_zone["id"]:
@@ -866,13 +903,30 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     physical = store.read_bytes()
                     assert physical != disk_before
                     assert await page.evaluate(SETTINGS_CALL,{"type":"lovelace/config"}) == yaml_saved
-                    assert len(messages(f"{DOMAIN}/config_save")) == 1 and await read_settings(page,entry) == persisted
+                    assert len(messages(f"{DOMAIN}/config_save")) == 2 and await read_settings(page,entry) == persisted
                     assert store.read_bytes() == physical
                     await expect(shell.get_by_role("button", name="開始", exact=True)).to_be_enabled()
                     for card in (ordinary,shell):
                         await expect(card.get_by_role("meter",name=f"水位量程：0–{maximum} m")).to_be_visible()
+                    for card in (ordinary, shell):
+                        # An unopened peer must render the public live rule,
+                        # rather than borrowing the admin editor's saved copy.
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="高告警")).to_contain_text(f"≥ {high_limit} m")
+                    # Equality in a real centimetre source, delayed native
+                    # publication, and convergence to both open cards.
+                    projected = [s for s in hass.states.async_all("binary_sensor")
+                                 if s.attributes.get("uninus_water_thresholds", {}).get("kind") == "high_level_alarm"
+                                 and s.attributes["uninus_water_thresholds"]["tank_id"] == tank_id]
+                    assert len(projected) == 1 and projected[0].state == "off"
+                    hass.states.async_set(synthetic.entity_id, f"{high_limit * 100:.0f}", synthetic.attributes)
+                    for card in (ordinary, shell):
+                        await expect(card.get_by_text("告警中 1 桶", exact=True)).to_be_visible()
+                    assert hass.states.get(projected[0].entity_id).state == "on"
+                    hass.states.async_set(synthetic.entity_id, sample, synthetic.attributes)
+                    await expect(shell.get_by_text("告警中 1 桶", exact=True)).to_have_count(0)
+                    assert hass.states.get(projected[0].entity_id).state == "off"
                     assert not messages("call_service") and outputs.calls.empty()
-                    assert len(messages(f"{DOMAIN}/config_save")) == 1 and not messages(f"{DOMAIN}/topology_save")
+                    assert len(messages(f"{DOMAIN}/config_save")) == 2 and not messages(f"{DOMAIN}/topology_save")
                     assert not errors and not await page.evaluate("waterEditorErrors")
                     print(f"PASS {language}: zone-shared settings expander, durable readback, two cards converge")
 

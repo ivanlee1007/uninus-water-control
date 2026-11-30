@@ -129,7 +129,10 @@
           "refill_upper_m": "補水上限（公尺）",
           "alarm_enabled": "設定區域共用低液位告警參數",
           "alarm_lower_m": "低液位告警門檻（公尺）",
-          "alarm_delay_seconds": "低液位告警延遲（秒）"
+          "alarm_delay_seconds": "低液位告警延遲（秒）",
+          "high_alarm_enabled": "設定區域共用高液位告警參數",
+          "high_alarm_upper_m": "高液位告警門檻（公尺）",
+          "high_alarm_delay_seconds": "高液位告警延遲（秒）"
         }
       }
     },
@@ -196,6 +199,9 @@
     "binary_sensor": {
       "low_level_alarm": {
         "name": "{zone} · {tank} 低液位告警預覽"
+      },
+      "high_level_alarm": {
+        "name": "{zone} · {tank} 高液位告警預覽"
       }
     },
     "button": {

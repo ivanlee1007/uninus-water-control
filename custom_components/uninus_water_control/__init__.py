@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from .config_api import register
 from .inventory import DOMAIN, inventory
 from .manual import ACTIONS, ROLES, ManualController
-from .settings import Settings, SettingsError
+from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
 from .topology_lifecycle import MARK, VERSION
 
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
@@ -50,7 +50,8 @@ def _async_prune_levels(hass: HomeAssistant, entry: ConfigEntry, settings: Setti
     # Without an active settings owner, only remove rows for retired tanks.
     projected = [settings.with_thresholds(t) if settings else t for t in tanks]
     previews = {f"{t['id']}_refill_preview" for t in projected if settings is None or t["thresholds"].get("refill_lower_m") is not None}
-    alarms = {f"{t['id']}_low_level_alarm" for t in projected if settings is None or t["thresholds"].get("alarm_lower_m") is not None}
+    alarms = {f"{t['id']}_{kind}" for t in projected for policy, kind in ALARM_ENTITY_KINDS.items()
+              if settings is None or PAIRS[policy][0] in t["thresholds"]}
     manual = settings.manual if settings else entry.options.get("manual") or {}
     tank_id = manual.get("tank_id")
     roles = [role for role in ROLES if tank_id in active_ids and manual.get(role)]

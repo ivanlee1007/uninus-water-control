@@ -16,11 +16,12 @@ def test_lovelace_editor_emits_display_config_only(browser_page):
         document.querySelector('#area').append(editor);
     }""")
     page.get_by_role('switch', name='顯示詳細狀態', exact=True).click()
+    page.get_by_role('tab', name='顯示範圍', exact=True).click()
     page.get_by_role('checkbox', name='Water zone', exact=True).check(force=True)
     events = page.evaluate("activity.events.filter(e => e[0] === 'config-changed')")
     assert events[-1][1]['config'] == {'type': 'custom:uninus-water-dashboard', 'show_details': True,
                                      'zone_ids': ['0' * 31 + '1'], 'tank_ids': [], 'display_mode': 'thin'}
-    assert not page.evaluate("wire.some(m => m.type.endsWith('/config_save'))")
+    assert page.evaluate('wire') == []
 
 
 def test_display_selection_echo_reconfigures_existing_card_without_private_reads(browser_page):

@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.unit_conversion import DistanceConverter
 
 from .inventory import DOMAIN, Tank, Zone, inventory, level_source
-from .settings import IDENT, PAIRS, _binding, matches
+from .settings import IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
 
 LEVEL_UNITS = (UnitOfLength.METERS, UnitOfLength.CENTIMETERS, UnitOfLength.MILLIMETERS)
 _METRE_SHIFTS = {
@@ -128,18 +128,27 @@ class TankLevel(SensorEntity):
     def _refresh_display(self) -> bool:
         """Update only the public effective display fields."""
         policy = self._entry.runtime_data.settings.tank_view(self._tank)
-        display = {"version": 1, **{kind: tuple(policy[kind]) for kind in PAIRS
-                                   if policy[kind] is not None}}
+        display = {"version": 1, **{kind: tuple(policy[kind]) for kind in LEGACY_PAIRS
+                                   if policy.get(kind) is not None}}
         if policy["scale_max_m"] is not None:
             display["scale_max_m"] = policy["scale_max_m"]
         extra = self._attr_extra_state_attributes
-        key = "uninus_water_display"
-        old = extra.get(key)
-        if len(display) > 1:
-            extra[key] = display
-        else:
-            extra.pop(key, None)
-        return old != extra.get(key)
+        # Shipped v1 cards reject unknown keys inside their display attribute.
+        high_alarm = policy.get("high_alarm")
+        projections = {
+            "uninus_water_display": display if len(display) > 1 else None,
+            "uninus_water_high_alarm": {"version": 1, "high_alarm": tuple(high_alarm)} if high_alarm else None,
+        }
+        changed = False
+        for key, value in projections.items():
+            if extra.get(key) == value:
+                continue
+            changed = True
+            if value is None:
+                extra.pop(key, None)
+            else:
+                extra[key] = value
+        return changed
 
     @callback
     def async_apply_topology(self, zone, tank, zone_index, tank_index):
@@ -231,6 +240,10 @@ class ThresholdEntity(Entity):
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_available = False
+
+    @classmethod
+    def configured(cls, tank: Tank) -> bool:
+        return cls._policy_keys[0] in tank["thresholds"]
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, kind: str) -> None:
         self._entry = entry
@@ -355,10 +368,11 @@ class RefillPreview(ThresholdEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = ["refill_threshold", "between_thresholds", "stop_threshold"]
     _attr_native_value = None
+    kind = "refill_preview"
     _policy_keys = PAIRS["refill"]
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank) -> None:
-        super().__init__(entry, zone, tank, "refill_preview")
+        super().__init__(entry, zone, tank, self.kind)
         self._configure_thresholds(tank)
 
     def _configure_thresholds(self, tank):
@@ -379,21 +393,20 @@ class RefillPreview(ThresholdEntity, SensorEntity):
 
 async def async_reconcile_settings(hass, entry, settings):
     """Refresh only this entry's projections; do not reload platform owners."""
-    from .binary_sensor import LowLevelAlarm
+    from .binary_sensor import LEVEL_ALARMS
     from .button import ManualButton
 
     wanted = {"sensor": {}, "binary_sensor": {}}
+    projections = {"sensor": (RefillPreview,), "binary_sensor": LEVEL_ALARMS}
     levels = {}
     for zi, zone in enumerate(inventory(entry)):
         for ti, tank in enumerate(zone["tanks"]):
             levels[tank["id"]] = (zone, tank, zi, ti)
             effective = settings.with_thresholds(tank)
-            for domain, kind, cls, suffix in (
-                ("sensor", "refill", RefillPreview, "refill_preview"),
-                ("binary_sensor", "alarm", LowLevelAlarm, "low_level_alarm"),
-            ):
-                if PAIRS[kind][0] in effective["thresholds"]:
-                    wanted[domain][f"{tank['id']}_{suffix}"] = (cls, zone, effective)
+            for domain, classes in projections.items():
+                for cls in classes:
+                    if cls.configured(effective):
+                        wanted[domain][f"{tank['id']}_{cls.kind}"] = (cls, zone, effective)
     registry = er.async_get(hass)
     for platform in settings.platforms.values():
         for entity in platform.entities.values():
@@ -402,11 +415,11 @@ async def async_reconcile_settings(hass, entry, settings):
         if platform.domain == "button":
             continue
         upcoming = wanted[platform.domain]
-        suffix = "_refill_preview" if platform.domain == "sensor" else "_low_level_alarm"
+        suffixes = tuple(f"_{cls.kind}" for cls in projections[platform.domain])
         for row in er.async_entries_for_config_entry(registry, entry.entry_id):
             if row.platform != DOMAIN or row.domain != platform.domain:
                 continue
-            obsolete_preview = row.unique_id.endswith(suffix) and row.unique_id not in upcoming
+            obsolete_preview = row.unique_id.endswith(suffixes) and row.unique_id not in upcoming
             obsolete_level = platform.domain == "sensor" and matches(IDENT, row.unique_id) and row.unique_id not in levels
             if obsolete_preview or obsolete_level:
                 if row.entity_id in platform.entities:

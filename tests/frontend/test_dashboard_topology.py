@@ -6,7 +6,7 @@ Options suites. This module covers the replacement public display boundary.
 import pytest
 
 from test_dashboard_browser import browser_page  # noqa: F401
-from test_dashboard_editor import SETUP
+from test_dashboard_editor import SETUP, open_scale_editor
 
 
 def test_display_selection_cancel_does_not_enroll_or_add_a_tank(browser_page):
@@ -20,24 +20,29 @@ def test_display_selection_cancel_does_not_enroll_or_add_a_tank(browser_page):
       editor.setConfig({type:'custom:uninus-water-dashboard'});
       document.querySelector('#area').append(editor);
     }""")
+    page.get_by_role('tab', name='顯示範圍', exact=True).click()
     page.get_by_role('checkbox', name='Water zone · Tank 2', exact=True).check()
-    # Display-only edits must not write: the parameters panel may read via
-    # config_entries/get + config_get, but must never write via config_save.
-    assert page.evaluate("wire.every(m => m.type.endsWith('/config_get') || m.type === 'config_entries/get')")
+    assert page.evaluate('wire') == []
     assert page.get_by_role('button', name='新增水桶', exact=True).count() == 0
     assert page.get_by_role('button', name='編輯區域與水桶', exact=True).count() == 0
     page.evaluate("editor.remove()")
-    assert page.evaluate("wire.every(m => m.type.endsWith('/config_get') || m.type === 'config_entries/get')")
+    assert page.evaluate('wire') == []
     [event] = page.evaluate("activity.events.filter(e=>e[0]==='config-changed')")
     assert event[1]['config']['tank_ids'] == ['0'*31+'2']
     assert page.evaluate('server.zones[0].tanks.length') == 1
 
 
-def test_no_public_topology_mutator_or_binding_picker_in_zone_thresholds(browser_page):
+@pytest.mark.parametrize('surface', ['thresholds', 'scales'])
+def test_no_public_topology_mutator_or_binding_picker(browser_page, surface):
     page = browser_page
     page.evaluate(SETUP)
-    page.locator('.zone-thresholds summary').click()
-    page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）').wait_for()
+    if surface == 'scales':
+        open_scale_editor(page)
+        page.locator('input[data-tank-id]').wait_for()
+    else:
+        page.locator('.zone-thresholds summary').click()
+        page.get_by_role('slider', name='Water zone · 低告警延遲').wait_for()
+        assert page.locator('input[data-tank-id]').count() == 0
     assert page.get_by_role('textbox', name='水桶名稱', exact=True).count() == 0
     assert page.get_by_role('button', name='移除區域', exact=True).count() == 0
     assert page.locator('ha-entity-picker,ha-selector').count() == 0
@@ -50,7 +55,8 @@ def test_no_public_topology_mutator_or_binding_picker_in_zone_thresholds(browser
     ('unauthorized', '只有整合管理員可以讀取及套用設定'),
     (None, '無法驗證整合回傳的設定'),
 ], ids=['unavailable', 'entry-not-loaded', 'unauthorized', 'wrong-entry-readback'])
-def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, code, status):
+@pytest.mark.parametrize('surface', ['thresholds', 'scales'])
+def test_unavailable_settings_never_open_a_writable_settings_draft(browser_page, code, status, surface):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""code => {
@@ -63,9 +69,16 @@ def test_unavailable_settings_never_open_a_writable_quick_draft(browser_page, co
       };
       card = mount();
     }""", code)
-    page.locator('.zone-thresholds summary').click()
-    page.get_by_text(status, exact=False).wait_for()
-    assert page.get_by_role('spinbutton').count() == 1
-    assert page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）').is_disabled()
-    assert page.get_by_role('button', name='儲存共用門檻', exact=True).is_disabled()
+    if surface == 'scales':
+        open_scale_editor(page)
+        page.get_by_text(status, exact=False).wait_for()
+        assert page.locator('input[data-tank-id]').count() == 0
+        assert page.get_by_role('button', name='套用量程', exact=True).is_disabled()
+    else:
+        page.locator('.zone-thresholds summary').click()
+        page.get_by_text(status, exact=False).wait_for()
+        fields = page.locator('.zone-thresholds input')
+        assert fields.count() == 7
+        assert all(field.is_disabled() for field in fields.all())
+        assert page.get_by_role('button', name='儲存共用門檻', exact=True).is_disabled()
     assert page.evaluate("!wire.some(x => x.type.endsWith('_save') || x.type.includes('/topology_'))")

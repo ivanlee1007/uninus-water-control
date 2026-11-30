@@ -71,6 +71,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         for domain in ("switch", "homeassistant"):
             for service in ("turn_on", "turn_off", "toggle"):
                 hass.services.async_register(domain, service, record)
+        hass.services.async_register("notify", "send_message", record)
 
     def register_probe(self, unique, object_id):
         return self.registry.async_get_or_create("sensor", "p4_synthetic", unique, suggested_object_id=object_id).entity_id
@@ -155,6 +156,185 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(3):
             while not (state := self.hass.states.get(entity_id)) or state.state != expected:
                 await asyncio.sleep(0.01)
+
+    async def test_high_alarm_ws_persists_and_clears_optional_zone_pair(self):
+        await self.save(await self.thresholds(), **REFILL, **ALARM)
+        request, original = await self.settings()
+        old_zone, = original["zones"]
+        self.assertNotIn("high_alarm", old_zone)
+        self.assertNotIn("high_alarm", old_zone["tanks"][0])
+        zone_id = old_zone["id"]
+        old_bytes = self.settings_path().read_bytes()
+        for bad in ([2], [None, 1], [True, 1], [2, 0], [2, 1.5], [2, 2**31], [2**53, 1]):
+            rejected = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": bad}]})
+            self.assertEqual(rejected["error"]["code"], "invalid_format", (bad, rejected))
+            self.assertEqual(self.settings_path().read_bytes(), old_bytes)
+        pair = [2.345, 2]
+        saved = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": pair}]})
+        self.assertTrue(saved["success"], saved)
+        stored = json.loads(self.settings_path().read_bytes())["data"]["zones"]
+        self.assertEqual(stored, [{"id": zone_id, "refill": [1.25, 2.4], "alarm": [1.25, 1], "high_alarm": pair}])
+        self.assertEqual(saved["result"]["zones"], [old_zone | {"high_alarm": pair,
+                                                               "tanks": [old_zone["tanks"][0] | {"high_alarm": pair}]}])
+        self.assertEqual(saved["result"]["source_snapshot"], original["source_snapshot"])
+        self.assertNotEqual(saved["result"]["revision"], original["revision"])
+        stale = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": None}]})
+        self.assertEqual(stale["error"]["code"], "stale_revision")
+        await self.save(await self.scale(), scale_max_m=4)
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        request, reopened = await self.settings()
+        self.assertEqual(reopened["zones"][0]["high_alarm"], pair)
+        self.assertEqual(reopened["zones"][0]["tanks"][0]["scale_max_m"], 4)
+        cleared = await request("save", **compare(reopened), changes={"zones": [{"id": zone_id, "high_alarm": None}]})
+        self.assertTrue(cleared["success"], cleared)
+        self.assertNotIn("high_alarm", cleared["result"]["zones"][0])
+        self.assertNotIn("high_alarm", cleared["result"]["zones"][0]["tanks"][0])
+        self.assertFalse(self.calls)
+
+    async def test_high_alarm_native_options_opt_in_and_omitted_fields(self):
+        zone_id = self.zone["id"]
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        await self.save(form, alarm_enabled=True, **ALARM)
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        fields = {str(key): key.description["suggested_value"] for key in form["data_schema"].schema}
+        self.assertEqual({key: fields[key] for key in fields if key.startswith("high_alarm_")}, {
+            "high_alarm_enabled": False, "high_alarm_upper_m": None, "high_alarm_delay_seconds": None,
+        })
+        before = self.settings_path().read_bytes()
+        invalid = await self.submit(form, high_alarm_enabled=True, high_alarm_upper_m=2.1)
+        self.assertEqual(invalid["errors"], {"base": "invalid_parameters"})
+        self.assertEqual(self.settings_path().read_bytes(), before)
+        await self.save(invalid, high_alarm_enabled=True, high_alarm_upper_m=2.1, high_alarm_delay_seconds=3)
+        self.assertEqual((await self.settings())[1]["zones"][0]["high_alarm"], [2.1, 3])
+        form = await self.select("zone_parameters", zone_id=zone_id)
+        await self.save(form, alarm_enabled=False)
+        zone, = (await self.settings())[1]["zones"]
+        self.assertIsNone(zone["alarm"])
+        self.assertEqual(zone["high_alarm"], [2.1, 3])
+        await self.save(await self.select("zone_parameters", zone_id=zone_id), high_alarm_enabled=False)
+        self.assertNotIn("high_alarm", (await self.settings())[1]["zones"][0])
+        self.assertFalse(self.calls)
+
+    async def test_high_alarm_exact_boundary_and_continuous_interval(self):
+        self.set_depth("115.1999999999999999999", "cm")
+        request, base = await self.settings()
+        reply = await request("save", **compare(base), changes={"zones": [
+            {"id": self.zone["id"], "refill": [1.25, 2.4], "alarm": [1.25, 1], "high_alarm": [1.152, 1]},
+        ], "tanks": [{"id": self.tank, "scale_max_m": 4}]})
+        self.assertTrue(reply["success"], reply)
+        high = self.entity("binary_sensor", "high_level_alarm")
+        self.assert_state(high, "off")
+        await asyncio.sleep(1.1)
+        self.assert_state(high, "off")
+        self.set_depth("115.2", "cm")
+        await self.wait_for_state(high, "on")
+        self.assertEqual(self.hass.states.get(high).attributes["uninus_water_thresholds"], {
+            "version": 1, "zone_id": self.zone["id"], "tank_id": self.tank, "kind": "high_level_alarm",
+        })
+        level = self.registry.async_get_entity_id("sensor", DOMAIN, self.tank)
+        attributes = self.hass.states.get(level).attributes
+        self.assertEqual(attributes["uninus_water_display"], {
+            "version": 1, "refill": (1.25, 2.4), "alarm": (1.25, 1), "scale_max_m": 4,
+        })
+        self.assertEqual(attributes["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1.152, 1)})
+        self.set_depth("1151.999999999999999999", "mm")
+        await self.wait_for_state(high, "off")
+        self.set_depth("1152", "mm")
+        await asyncio.sleep(0.4)
+        self.set_depth("unavailable")
+        self.set_depth("1152", "mm")
+        await asyncio.sleep(0.75)
+        self.assert_state(high, "off")
+        await self.wait_for_state(high, "on")
+        self.set_depth("1152", "ft")
+        await self.wait_for_state(high, "unavailable")
+        cleared = await request("save", **compare(reply["result"]), changes={"zones": [
+            {"id": self.zone["id"], "high_alarm": None},
+        ]})
+        self.assertTrue(cleared["success"], cleared)
+        after = self.hass.states.get(level).attributes
+        self.assertNotIn("uninus_water_high_alarm", after)
+        self.assertEqual(after["uninus_water_display"], attributes["uninus_water_display"])
+        self.assertFalse(self.calls)
+
+    async def test_high_alarm_lifecycle_does_not_restart_low_and_vice_versa(self):
+        self.set_depth("1.25")
+        await self.save(await self.thresholds(), alarm_lower_m=1.25, alarm_delay_seconds=40)
+        low = self.entity("binary_sensor", "low_level_alarm")
+        platform = self.entry.runtime_data.settings.platforms["binary_sensor"]
+        low_timer = platform.entities[low]._cancel_timer
+        self.assertIsNotNone(low_timer)
+        request, base = await self.settings()
+        saved = await request("save", **compare(base), changes={"zones": [
+            {"id": self.zone["id"], "high_alarm": [1.25, 40]},
+        ]})
+        self.assertTrue(saved["success"], saved)
+        high = self.entity("binary_sensor", "high_level_alarm")
+        self.assert_state(high, "off")
+        self.assertIs(platform.entities[low]._cancel_timer, low_timer)
+        high_alarm = platform.entities[high]
+        high_timer = high_alarm._cancel_timer
+        self.assertIsNotNone(high_timer)
+        await self.save(await self.thresholds(), alarm_lower_m=1.26, alarm_delay_seconds=40)
+        self.assertIs(high_alarm._cancel_timer, high_timer)
+        low_timer = platform.entities[low]._cancel_timer
+        self.assertIsNotNone(low_timer)
+        request, base = await self.settings()
+        cleared = await request("save", **compare(base), changes={"zones": [
+            {"id": self.zone["id"], "high_alarm": None},
+        ]})
+        self.assertTrue(cleared["success"], cleared)
+        self.assertIsNone(self.entity("binary_sensor", "high_level_alarm"))
+        self.assertIsNone(self.hass.states.get(high))
+        self.assertIsNone(high_alarm._cancel_timer)
+        self.assertIs(platform.entities[low]._cancel_timer, low_timer)
+        self.assertFalse(self.calls)
+
+    async def test_high_alarm_zone_peers_rebind_reload_and_prune(self):
+        peer_source, peer = await self.add_peer()
+        self.set_depth("1.25")
+        self.set_depth("1.2", entity_id=peer_source)
+        module = import_module(f"custom_components.{DOMAIN}.binary_sensor")
+        schedule = module.async_call_later
+        jobs = []
+
+        def capture(hass, delay, action):
+            jobs.append(action)
+            return schedule(hass, delay, action)
+
+        with patch.object(module, "async_call_later", capture):
+            form = await self.select("zone_parameters", zone_id=self.zone["id"])
+            await self.save(form, high_alarm_enabled=True, high_alarm_upper_m=1.25, high_alarm_delay_seconds=30)
+            high = self.entity("binary_sensor", "high_level_alarm")
+            peer_high = self.entity("binary_sensor", "high_level_alarm", peer)
+            self.assert_state(high, "off")
+            self.assert_state(peer_high, "off")
+            old, = jobs
+            self.assertEqual((await self.settings())[1]["zones"][0]["tanks"][1]["high_alarm"], [1.25, 30])
+            row_id = self.registry.async_get(high).id
+            replacement = self.register_probe("replacement", "replacement_depth")
+            self.set_depth("1.25", entity_id=replacement)
+            await self.save(await self.select("edit_tank", tank_id=self.tank), tank_name="Rebound", level_sensor=replacement)
+            self.assertEqual(self.registry.async_get(high).id, row_id)
+            self.assertEqual(self.registry.async_get(high).translation_key, "high_level_alarm")
+            self.assertEqual(self.hass.states.get(high).attributes["friendly_name"], "North · Rebound high-level alarm preview")
+            _, rebound = jobs
+            old(dt_util.utcnow())
+            await self.hass.async_block_till_done()
+            self.assert_state(high, "off")
+            self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+            await self.hass.async_block_till_done()
+            self.assertEqual(self.registry.async_get(high).id, row_id)
+            _, _, reloaded = jobs
+            rebound(dt_util.utcnow())
+            await self.hass.async_block_till_done()
+            self.assert_state(high, "off")
+            await self.save(await self.select("remove_tank", tank_id=self.tank), confirm=True)
+            reloaded(dt_util.utcnow())
+            self.assertIsNone(self.registry.async_get(high))
+            self.assertIsNone(self.hass.states.get(high))
+            self.assert_state(peer_high, "off")
+        self.assertFalse(self.calls)
 
     async def test_scale_save_preserves_manual_fault_and_in_progress_alarm(self):
         from homeassistant.helpers.entity_platform import async_get_platforms

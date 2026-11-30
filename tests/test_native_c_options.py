@@ -181,11 +181,23 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         fields = {'refill_enabled': True, 'refill_lower_m': 0.4, 'refill_upper_m': 2,
                   'alarm_enabled': False}
         flow_url, flow = await opened()
-        await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
-        result = await post(flow_url, fields)
+        zone_id = entry.runtime_data.zones[0]['id']
+        form = await post(flow_url, {'zone_id': zone_id})
+        self.assertTrue({'high_alarm_enabled', 'high_alarm_upper_m', 'high_alarm_delay_seconds'} <=
+                        {field['name'] for field in form['data_schema']})
+        high_fields = {'high_alarm_enabled': True, 'high_alarm_upper_m': 2.75, 'high_alarm_delay_seconds': 30}
+        result = await post(flow_url, fields | high_fields)
         self.assertEqual(result['type'], 'create_entry', result)
         physical = json.loads(path.read_bytes())['data']
         self.assertEqual(physical['zones'][0]['refill'], [0.4, 2])
+        self.assertEqual(physical['zones'][0]['high_alarm'], [2.75, 30])
+        flow_url, _ = await opened()
+        await post(flow_url, {'zone_id': zone_id})
+        result = await post(flow_url, fields | {'refill_upper_m': 2.1})
+        self.assertEqual(result['type'], 'create_entry', result)
+        physical = json.loads(path.read_bytes())['data']
+        self.assertEqual(physical['zones'][0]['refill'], [0.4, 2.1])
+        self.assertEqual(physical['zones'][0]['high_alarm'], [2.75, 30])
         before = path.read_bytes()
         flow_url, flow = await opened()
         await post(flow_url, {'zone_id': entry.runtime_data.zones[0]['id']})
@@ -270,6 +282,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
 
 
 async def owned_crud(root, entry_id):
+    from hashlib import sha256
     from homeassistant import loader
     from homeassistant.config_entries import ConfigEntries
     from homeassistant.core import HomeAssistant
@@ -297,6 +310,9 @@ async def owned_crud(root, entry_id):
         image = Path(entry.runtime_data.settings.store.path)
         original = entry.runtime_data.zones[0]
         original_tank = original['tanks'][0]['id']
+        high_pair = [2.75, 15]
+        seeded = json.loads(image.read_bytes())['data']
+        assert seeded['zones'][0]['high_alarm'] == high_pair, 'Enrollment lost the verified legacy Store pair'
 
         async def option(operation, **target):
             menu = await bank.options.async_init(entry_id)
@@ -332,13 +348,14 @@ async def owned_crud(root, entry_id):
         viewed = await request('get')
         assert viewed['success'], viewed
         policy = viewed['result']['zones'][0]['tanks'][1]
-        assert policy['refill'] == [0.5, 2] and policy['scale_max_m'] == 8
+        assert policy['refill'] == [0.5, 2] and policy['scale_max_m'] == 8 and policy['high_alarm'] == high_pair
         await saved(await option('edit_tank', tank_id=added_tank), tank_name='正式桶名', level_sensor='sensor.fifth')
         current = await request('get')
         assert current['success'], current
         rebound = current['result']['zones'][0]['tanks'][1]
         assert rebound['scale_max_m'] == 8 and rebound['refill'] == [0.5, 2], (
             'Explicit native source edit erased the stable tank parameter record', rebound)
+        assert rebound['high_alarm'] == high_pair, rebound
         assert entry.runtime_data.roles['refill'].can_start()
         pending = await option('remove_tank', tank_id=original_tank)
         before = image.read_bytes()
@@ -352,6 +369,9 @@ async def owned_crud(root, entry_id):
         final = json.loads(image.read_bytes())['data']
         assert [t['id'] for z in final['topology']['zones'] for t in z['tanks']] == [added_tank]
         assert final['tanks'][0]['scale_max_m'] == 8
+        assert final['zones'][0]['high_alarm'] == high_pair
+        integrity = final.pop('integrity')
+        assert integrity == sha256(json.dumps(final, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         assert not calls and core.read_bytes() == before_core
         # Reuse the real middleware/view contract against an owned entry too;
         # only fixture ownership changes, not the assertions or native transport.
@@ -393,6 +413,13 @@ class TestOwnedCOptions(IsolatedAsyncioTestCase):
         await self.saved(await self.edit_tank(entry, tank_id), tank_name='Protected',
                          level_sensor=source.entity_id, refill_switch=output.entity_id,
                          commission_refill=True, confirm_device_cutoff=True)
+        request, _ = await settings_client(self.hass, entry)
+        original = await request('get')
+        self.assertTrue(original['success'], original)
+        zone_id = original['result']['zones'][0]['id']
+        saved = await request('save', **compare(original['result']),
+                              changes={'zones': [{'id': zone_id, 'high_alarm': [2.75, 15]}]})
+        self.assertTrue(saved['success'], saved)
         confirmed = await self.submit(await self.option(entry, migration.OPERATION), confirm_device_cutoff=True)
         self.assertEqual(confirmed['type'], FlowResultType.CREATE_ENTRY)
         root = Path(self.hass.config.config_dir)
@@ -417,15 +444,18 @@ class TestOwnedCOptions(IsolatedAsyncioTestCase):
 class TestCNativeTranslations(TestCase):
     def test_parameter_fields_and_menu_are_localized(self):
         zone = {'refill_enabled', 'refill_lower_m', 'refill_upper_m', 'alarm_enabled',
-                'alarm_lower_m', 'alarm_delay_seconds'}
+                'alarm_lower_m', 'alarm_delay_seconds', 'high_alarm_enabled', 'high_alarm_upper_m',
+                'high_alarm_delay_seconds'}
         tank = {'scale_enabled', 'scale_max_m'}
         for locale in ('en', 'zh-Hant'):
-            options = json.loads((native.SOURCE / 'translations' / f'{locale}.json').read_text(encoding='utf-8'))['options']
+            translations = json.loads((native.SOURCE / 'translations' / f'{locale}.json').read_text(encoding='utf-8'))
+            options = translations['options']
             self.assertTrue(options['step']['init']['menu_options'].get('zone_parameters'))
             self.assertTrue(options['step']['init']['menu_options'].get('tank_parameters'))
             for step_id, fields in [('zone_parameters', zone), ('save_parameters', tank)]:
                 self.assertEqual(set(options['step'].get(step_id, {}).get('data', {})), fields)
             self.assertTrue(options['error'].get('invalid_parameters'))
+            self.assertEqual(set(translations['entity']['binary_sensor']), {'low_level_alarm', 'high_level_alarm'})
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'owned':

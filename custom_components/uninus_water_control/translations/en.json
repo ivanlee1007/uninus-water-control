@@ -129,7 +129,10 @@
           "refill_upper_m": "Refill upper threshold (m)",
           "alarm_enabled": "Set zone shared low-level alarm parameters",
           "alarm_lower_m": "Low-level alarm threshold (m)",
-          "alarm_delay_seconds": "Low-level alarm delay (seconds)"
+          "alarm_delay_seconds": "Low-level alarm delay (seconds)",
+          "high_alarm_enabled": "Set zone shared high-level alarm parameters",
+          "high_alarm_upper_m": "High-level alarm threshold (m)",
+          "high_alarm_delay_seconds": "High-level alarm delay (seconds)"
         }
       }
     },
@@ -196,6 +199,9 @@
     "binary_sensor": {
       "low_level_alarm": {
         "name": "{zone} · {tank} low-level alarm preview"
+      },
+      "high_level_alarm": {
+        "name": "{zone} · {tank} high-level alarm preview"
       }
     },
     "button": {

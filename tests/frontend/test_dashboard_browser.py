@@ -932,6 +932,7 @@ def test_editor_has_no_nested_card_frames_but_keeps_scope_controls(browser_page)
     assert editor.locator(".inv-tank").evaluate_all(
         "rows => rows.length === 2 && rows.every(row => getComputedStyle(row).borderTopWidth === '0px')"
     )
+    editor.get_by_role("tab", name="顯示範圍", exact=True).click()
     scope = editor.get_by_role("button", name="Water zone", exact=False)
     scope.click()
     assert editor.get_by_role("checkbox", name="Water zone · Tank 1", exact=True).is_hidden()

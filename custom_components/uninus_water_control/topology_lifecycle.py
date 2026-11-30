@@ -63,7 +63,7 @@ def legacy_topology(entry):
 
 def validate_topology(topology, pair, number):
     """Validate every runtime-consumed field before projecting owned data."""
-    from .settings import BINDINGS, PAIRS, _fields, _invalid
+    from .settings import BINDINGS, LEGACY_PAIRS, _fields, _invalid
 
     fields = ('zones', 'manual', DISPLAY_SCALES)
     _fields(topology, fields, fields)
@@ -71,7 +71,7 @@ def validate_topology(topology, pair, number):
     if type(zones) is not list or not zones:
         _invalid()
     zone_ids, tanks = set(), {}
-    threshold_keys = {key for keys in PAIRS.values() for key in keys}
+    threshold_keys = {key for keys in LEGACY_PAIRS.values() for key in keys}
     binding_ids = tuple(f'{key}_registry_id' for key in BINDINGS)
     for zone in zones:
         _fields(zone, ('id', 'name', 'tanks'), ('id', 'name', 'tanks'))
@@ -97,7 +97,7 @@ def validate_topology(topology, pair, number):
                 if f'{field}_registry_id' in tank and not _uuid(tank[f'{field}_registry_id']):
                     _invalid()
             thresholds = _fields(tank.get('thresholds', {}), threshold_keys)
-            for kind, keys in PAIRS.items():
+            for kind, keys in LEGACY_PAIRS.items():
                 if any(key in thresholds for key in keys):
                     if not all(key in thresholds for key in keys):
                         _invalid()

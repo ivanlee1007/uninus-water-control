@@ -2,7 +2,9 @@
 
 import pytest
 
-from test_dashboard_browser import browser_page  # noqa: F401 - pytest fixture
+from test_dashboard_browser import browser_page, playwright  # noqa: F401 - pytest fixture
+
+expect = playwright.expect
 
 
 SETUP = """() => {
@@ -49,30 +51,44 @@ SETUP = """() => {
 }"""
 
 
+MOUNT_EDITOR = """() => {
+    window.editor = card.constructor.getConfigElement();
+    editor.hass = hass;
+    editor.setConfig({type:'custom:uninus-water-dashboard'});
+    document.querySelector('#area').append(editor);
+}"""
+
+
+def open_scale_editor(page):
+    page.evaluate(MOUNT_EDITOR)
+    page.get_by_role('tab', name='每桶量程', exact=True).click()
+
+
 def test_zone_thresholds_chips_render_shared_values_without_loading_settings(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     chips = page.locator('.zone-thresholds .chip')
     chips.first.wait_for()
-    assert chips.count() == 2
+    assert chips.count() == 3
+    assert chips.filter(has_text="高告警").get_by_text("未設定", exact=True).count() == 1
+    assert page.evaluate("wire") == []
     assert chips.filter(has_text="補水").get_by_text("– 1.5 m", exact=False).count() == 1
     assert chips.filter(has_text="低告警").get_by_text("未設定", exact=True).count() == 1
 
 
-def test_zone_thresholds_expand_loads_settings_and_drafts_then_saves(browser_page):
+def test_scale_tab_loads_settings_and_drafts_then_saves(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    details = page.locator('.zone-thresholds').first
-    details.locator('summary').click()
-    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
-    scale.wait_for()
+    open_scale_editor(page)
+    scale = page.locator('input[data-tank-id]')
+    expect(scale).to_be_enabled()
     assert scale.input_value() == ''
-    save = page.get_by_role('button', name='儲存共用門檻', exact=True)
+    save = page.get_by_role('button', name='套用量程', exact=True)
     assert save.is_disabled()
     scale.fill('2.75')
     assert save.is_enabled()
     save.click()
-    page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
+    page.get_by_text('已套用並重新讀回確認。', exact=True).wait_for()
     [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
     assert write['changes'] == {'tanks': [{'id': '0' * 31 + '2', 'scale_max_m': 2.75}]}
     assert write['if_revision'] == 'a' * 64
@@ -82,23 +98,31 @@ def test_zone_thresholds_expand_loads_settings_and_drafts_then_saves(browser_pag
 def test_zone_thresholds_save_requires_admin_and_operates_only_configured_mode(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    details = page.locator('.zone-thresholds').first
+    summary = page.locator('.zone-thresholds summary')
     page.evaluate("""() => { card.preview = true; }""")
-    assert details.locator('summary').is_visible()
+    summary.click()
+    low = page.get_by_role('slider', name='Water zone · 低告警延遲', exact=True)
+    assert low.is_disabled()
+    assert page.evaluate('wire') == []
+    summary.click()
     page.evaluate("""() => { card.preview = false; }""")
-    details.locator('summary').click()
-    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
-    scale.wait_for()
-    assert scale.is_enabled()
-    page.evaluate("""() => { card.hass = {...hass, user:{id:'user', is_admin:false}}; }""")
-    assert scale.is_disabled()
-    page.evaluate("""() => { card.hass = {...hass, user:{id:'admin', is_admin:true}}; }""")
-    scale.fill('2.75')
+    summary.click()
+    expect(low).to_be_enabled()
+    page.evaluate("""() => { card.hass = {...hass, user:{id:'admin', is_admin:false}}; }""")
+    summary.click()
+    assert low.is_disabled()
+    assert page.evaluate('wire.length') == 2
+    page.evaluate("""() => { card.hass = hass; }""")
+    summary.click()
+    expect(low).to_be_enabled()
+    low.press('ArrowRight')
     page.get_by_role('button', name='儲存共用門檻', exact=True).click()
     page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
+    [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
+    assert write['changes'] == {'zones': [{'id': '0' * 31 + '1', 'alarm': [0, 2]}]}
 
 
-def test_zone_thresholds_stale_save_surfaces_error_keeps_draft_and_cas(browser_page):
+def test_scale_save_surfaces_stale_revision_and_keeps_draft_and_cas(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate("""() => {
@@ -109,29 +133,32 @@ def test_zone_thresholds_stale_save_surfaces_error_keeps_draft_and_cas(browser_p
             throw {code: 'stale_revision'};
         };
     }""")
-    details = page.locator('.zone-thresholds').first
-    details.locator('summary').click()
-    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
-    scale.wait_for()
+    open_scale_editor(page)
+    scale = page.locator('input[data-tank-id]')
+    expect(scale).to_be_enabled()
     scale.fill('2.75')
-    page.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    page.get_by_role('button', name='套用量程', exact=True).click()
     page.get_by_text('設定已被變更', exact=False).wait_for()
     assert scale.input_value() == '2.75'
     [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
     assert write['if_revision'] == 'a' * 64
 
 
-def test_zone_thresholds_cancel_resets_draft_to_saved(browser_page):
+def test_scale_tab_exit_discards_only_unapplied_draft(browser_page):
     page = browser_page
     page.evaluate(SETUP)
-    details = page.locator('.zone-thresholds').first
-    details.locator('summary').click()
-    scale = page.get_by_role('spinbutton', name='試驗桶 水位顯示量程上限（m）', exact=True)
-    scale.wait_for()
+    open_scale_editor(page)
+    scale = page.locator('input[data-tank-id]')
+    expect(scale).to_be_enabled()
     scale.fill('2.75')
-    page.get_by_text('草稿', exact=False).wait_for()
-    page.get_by_role('button', name='取消修改', exact=True).click()
+    apply = page.get_by_role('button', name='套用量程', exact=True)
+    expect(apply).to_be_enabled()
+    page.get_by_role('tab', name='顯示', exact=True).click()
+    assert scale.count() == 0
+    page.get_by_role('tab', name='每桶量程', exact=True).click()
+    expect(scale).to_be_enabled()
     assert scale.input_value() == ''
+    assert not page.evaluate("wire.some(x => x.type.endsWith('_save'))")
 
 
 def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):

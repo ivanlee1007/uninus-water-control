@@ -307,12 +307,11 @@ async def same_name_replacement(page, entry_id, image, registry, hass, source, p
 
 
 async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes):
-    shell = page.locator(f'hui-panel-view {gui.CARD_TAG}:visible')
-    zone_section = shell.locator('section.zone').first
-    details = zone_section.locator('.zone-thresholds').first
-    await expect(details).to_be_visible(timeout=10000)
-    await details.locator('summary').click()
-    draft = zone_section.locator(f'.zone-thresholds-scale-row input[data-tank-id="{tank_id}"]')
+    await enter_dashboard_edit(page, 'Edit dashboard')
+    modal, editor = await gui.open_card_editor(page, 'Edit')
+    await editor.get_by_role('tab', name='每桶量程', exact=True).click()
+    draft = editor.locator(f'input[data-tank-id="{tank_id}"]')
+    await expect(draft).to_be_enabled()
     await draft.fill('2.75')
     before = await gui.read_settings(page, entry)
     assert not writes
@@ -322,18 +321,22 @@ async def revision_conflict(page, ctx, dashboard, image, entry, tank_id, writes)
     await other.close()
     assert latest['revision'] != before['revision'] and latest['source_snapshot'] == before['source_snapshot']
     physical = image.read_bytes()
-    apply = zone_section.get_by_role('button', name='儲存共用門檻', exact=True)
+    apply = editor.get_by_role('button', name='套用量程', exact=True)
     await apply.click()
-    await expect(zone_section.get_by_text('設定已被變更', exact=False)).to_be_visible()
+    await expect(editor.get_by_text('設定已被變更', exact=False)).to_be_visible()
     write, = writes
     assert write['type'] == f'{gui.DOMAIN}/config_save'
     assert (write['if_revision'], write['if_source_snapshot']) == (before['revision'], before['source_snapshot'])
     assert write['changes'] == {'tanks': [{'id': tank_id, 'scale_max_m': 2.75}]}
     assert image.read_bytes() == physical and await draft.input_value() == '2.75'
-    await zone_section.get_by_role('button', name='取消修改', exact=True).click()
-    await expect(draft).to_have_value('')
+    await expect(apply).to_be_disabled()
+    await editor.get_by_role('button', name='重新讀取量程', exact=True).click()
+    await expect(draft).to_have_value('4.75')
+    await modal.get_by_role('button', name='Cancel', exact=True).click()
+    await expect(modal).to_have_count(0)
+    await page.locator('hui-root .exit-edit-mode').click()
     assert len(writes) == 1 and image.read_bytes() == physical
-    print('NATIVE_CONFLICT_OK real zone-thresholds expander stale_revision, original CAS/draft preserved, explicit discard, zero replay', flush=True)
+    print('NATIVE_CONFLICT_OK real per-tank scale tab stale_revision, original CAS/draft preserved, explicit refresh, zero replay', flush=True)
 
 
 if __name__ == '__main__':
