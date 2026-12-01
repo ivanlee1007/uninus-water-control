@@ -15,6 +15,8 @@ from homeassistant.setup import async_setup_component
 DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 URL = f"/{DOMAIN}/dashboard.js"
+INTERNAL = "http://192.168.1.223:8123"
+VERSIONED = f"{URL}?v=0.9.9"
 
 
 class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
@@ -51,45 +53,57 @@ class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
     def items(self):
         return self.hass.data[LOVELACE_DATA].resources.async_items()
 
-    async def test_registers_missing_resource(self):
-        await self.async_setup_stack()
-        items = self.items()
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["url"], f"{URL}?v=0.9.8")
-        self.assertEqual(items[0]["type"], "module")
+    def resources(self):
+        return self.hass.data[LOVELACE_DATA].resources
 
-    async def test_is_idempotent_and_ignores_foreign_hosts(self):
-        await self.async_setup_stack()
-        self.assertEqual(len(self.items()), 1)
-        # A manually added duplicate at the same path must not be duplicated.
-        await self.hass.data[LOVELACE_DATA].resources.async_create_item({"res_type": "module", "url": URL})
-        await self.hass.data[LOVELACE_DATA].resources.async_create_item(
-            {"res_type": "module", "url": f"https://cdn.example.com{URL}"})
-        # Re-running the ensure step directly: duplicates of our own path are not
-        # auto-removed (user data), but the foreign host must stay untouched.
+    def urls(self):
+        return [item["url"] for item in self.items()]
+
+    async def ensure(self):
         from custom_components.uninus_water_control import _async_ensure_dashboard_resource
 
         await _async_ensure_dashboard_resource(self.hass)
-        items = self.items()
-        self.assertEqual(len(items), 3)
-        self.assertEqual([item["url"] for item in items if item["url"].startswith("https://cdn.example.com")],
-                         [f"https://cdn.example.com{URL}"])
-        versioned = [item["url"] for item in items if item["url"] == f"{URL}?v=0.9.8"]
-        self.assertEqual(len(versioned), 1)
+
+    async def test_registers_missing_resource(self):
+        await self.async_setup_stack()
+        self.assertEqual(self.urls(), [VERSIONED])
+        self.assertEqual(self.items()[0]["type"], "module")
+
+    async def test_converges_duplicate_own_resources(self):
+        # A stale unversioned copy of our own module collapses into the versioned
+        # one; a resource from a foreign host is left untouched.
+        await self.async_setup_stack()
+        await self.resources().async_create_item({"res_type": "module", "url": URL})
+        await self.resources().async_create_item({"res_type": "module", "url": f"https://cdn.example.com{URL}"})
+        await self.ensure()
+        self.assertEqual(self.urls(), [VERSIONED, f"https://cdn.example.com{URL}"])
+
+    async def test_matches_absolute_url_on_internal_host(self):
+        # The live box stored the resource as an absolute URL to its own address
+        # (twice) while `server_host` was unset. That is ours: adopt + dedupe it,
+        # never create a duplicate alongside.
+        self.hass.config.internal_url = INTERNAL
+        await self.async_setup_stack()
+        await self.resources().async_create_item({"res_type": "module", "url": f"{INTERNAL}{URL}"})
+        await self.resources().async_create_item({"res_type": "module", "url": f"{INTERNAL}{URL}"})
+        await self.ensure()
+        self.assertEqual(self.urls(), [VERSIONED])
+
+    async def test_ignores_foreign_host_without_own_address(self):
+        # With no server_host / internal / external URL configured, an absolute
+        # URL on a foreign host is not ours: leave it alone and do not duplicate.
+        await self.async_setup_stack()
+        await self.resources().async_create_item({"res_type": "module", "url": f"https://cdn.example.com{URL}"})
+        await self.ensure()
+        self.assertEqual(self.urls(), [VERSIONED, f"https://cdn.example.com{URL}"])
 
     async def test_updates_unversioned_manual_resource(self):
         await self.async_setup_stack()
-        self.assertEqual(len(self.items()), 1)
-        self.assertEqual(self.items()[0]["url"], f"{URL}?v=0.9.8")
-        # Downgrade the stored copy to the manual (unversioned) form, as a user would have.
         item = self.items()[0]
-        await self.hass.data[LOVELACE_DATA].resources.async_update_item(item["id"], {"res_type": "module", "url": URL})
-        self.assertEqual(self.items()[0]["url"], URL)
-        from custom_components.uninus_water_control import _async_ensure_dashboard_resource
-
-        await _async_ensure_dashboard_resource(self.hass)
-        self.assertEqual(len(self.items()), 1)
-        self.assertEqual(self.items()[0]["url"], f"{URL}?v=0.9.8")
+        await self.resources().async_update_item(item["id"], {"res_type": "module", "url": URL})
+        self.assertEqual(self.urls(), [URL])
+        await self.ensure()
+        self.assertEqual(self.urls(), [VERSIONED])
 
     async def test_skips_yaml_mode_without_error(self):
         # Lovelace must be set up before the frontend (which depends on it and

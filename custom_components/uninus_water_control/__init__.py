@@ -72,7 +72,24 @@ def _ours(hass: HomeAssistant, url: str) -> bool:
         return False
     if not parts.netloc:
         return True
-    return parts.netloc == hass.config.server_host
+    # Absolute URL: accept it only when it targets our own instance. `server_host`
+    # is frequently unset, so also compare against the internal/external URLs
+    # (a resource saved as http://<our host>/… is ours even without server_host).
+    own = [getattr(hass.config, "server_host", None)]
+    for field in ("internal_url", "external_url"):
+        value = getattr(hass.config, field, None)
+        if value:
+            own.append(urlsplit(value).netloc)
+    own = [value for value in own if value]
+    if not own:
+        return False
+    for value in own:
+        if parts.netloc == value:
+            return True
+        own_host = urlsplit(f"http://{value}").hostname
+        if parts.hostname and parts.hostname == own_host:
+            return True
+    return False
 
 
 async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
@@ -105,15 +122,24 @@ async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
         return
     desired = f"{DASHBOARD_RESOURCE}?v={_integration_version()}"
     try:
-        for item in resources.async_items():
-            if item.get("url") == desired:
-                return
-            if _ours(hass, item.get("url") or ""):
-                await resources.async_update_item(item["id"], {"res_type": "module", "url": desired})
-                _LOGGER.info("Updated dashboard resource to version %s", _integration_version())
-                return
-        await resources.async_create_item({"res_type": "module", "url": desired})
-        _LOGGER.info("Registered dashboard resource %s", desired)
+        items = [item for item in resources.async_items()]
+        ours = [item for item in items if _ours(hass, item.get("url") or "")]
+        # Prefer a copy already at the desired version; otherwise adopt the first.
+        keep = next((item for item in ours if item.get("url") == desired), None)
+        if keep is None:
+            keep = ours[0] if ours else None
+        if keep is None:
+            await resources.async_create_item({"res_type": "module", "url": desired})
+            _LOGGER.info("Registered dashboard resource %s", desired)
+            return
+        if keep.get("url") != desired:
+            await resources.async_update_item(keep["id"], {"res_type": "module", "url": desired})
+        # Converge to exactly one copy: redundant duplicates of our own module
+        # would otherwise load the card twice.
+        for item in ours:
+            if item["id"] != keep["id"]:
+                await resources.async_delete_item(item["id"])
+        _LOGGER.info("Converged dashboard resource to %s", desired)
     except Exception:  # noqa: BLE001 - registration is best effort
         _LOGGER.exception("Could not register the dashboard resource; add it manually under Settings > Dashboards > Resources: %s", desired)
 
