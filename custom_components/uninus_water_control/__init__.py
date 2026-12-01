@@ -1,12 +1,13 @@
 """Uninus Water Control: inventory, monitoring and commissioned manual control."""
 
+import asyncio
 import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import EVENT_HOMEASSISTANT_STARTED, HomeAssistant, CoreState, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 
@@ -54,15 +55,34 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 def _async_schedule_resource_registration(hass: HomeAssistant) -> None:
-    """Register the dashboard resource once Core has finished starting."""
+    """Register the dashboard resource once the Lovelace resource collection is ready.
 
-    def _ensure(_event=None) -> None:
-        hass.async_create_task(_async_ensure_dashboard_resource(hass))
+    A one-shot ``EVENT_HOMEASSISTANT_STARTED`` listener can be missed when the
+    core restarts quickly (the event fires before this listener registers), which
+    silently skips registration. Instead, run a background task that waits (bounded)
+    for the resource collection so the card's module resource converges on every
+    start regardless of component startup ordering.
+    """
+    from homeassistant.components.lovelace.const import LOVELACE_DATA
 
-    if hass.state is CoreState.running:
-        hass.async_create_task(_async_ensure_dashboard_resource(hass))
-    else:
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _ensure)
+    async def _ensure_when_ready() -> None:
+        # Lovelace is a core component, ready on the live host by the time this
+        # runs (the core is still `starting`). The bounded retry covers the rare
+        # case where our setup briefly precedes it on a quick core restart.
+        for _ in range(10):
+            lovelace = hass.data.get(LOVELACE_DATA)
+            if lovelace is not None and getattr(lovelace, "resources", None) is not None:
+                break
+            # Core already fully up with Lovelace still absent (a minimal core, as
+            # in the subprocess tests): it will not appear, so stop and let the
+            # ensure below skip cleanly. This keeps every integration setup
+            # cost-free on a core without Lovelace, so the full suite stays fast.
+            if hass.state is CoreState.running:
+                break
+            await asyncio.sleep(0.5)
+        await _async_ensure_dashboard_resource(hass)
+
+    hass.async_create_task(_ensure_when_ready())
 
 
 def _ours(hass: HomeAssistant, url: str) -> bool:
@@ -108,6 +128,11 @@ async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
     resource_mode = getattr(lovelace, "resource_mode", None)
     if resource_mode is None:
         resource_mode = getattr(lovelace, "mode", None)
+    _LOGGER.info(
+        "Dashboard resource registration: mode=%s, collection=%s",
+        resource_mode,
+        "available" if resources is not None else "missing",
+    )
     if resource_mode != MODE_STORAGE or resources is None:
         _LOGGER.warning(
             "Dashboard resource registration skipped (Lovelace storage mode unavailable). "
