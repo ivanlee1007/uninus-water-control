@@ -1,10 +1,12 @@
 """Uninus Water Control: inventory, monitoring and commissioned manual control."""
 
+import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import EVENT_HOMEASSISTANT_STARTED, HomeAssistant, CoreState, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 
@@ -14,18 +16,29 @@ from .manual import ACTIONS, ROLES, ManualController
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
 from .topology_lifecycle import MARK, VERSION
 
+_LOGGER = logging.getLogger(__name__)
+
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+URL_BASE = f"/{DOMAIN}"
+DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
+
+
+def _integration_version() -> str:
+    try:
+        return str(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8").split('"version"')[1].split('"')[1])
+    except (IndexError, OSError, ValueError):
+        return "0"
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Expose the single public module when Core has an HTTP server."""
+    """Expose the single public module and its dashboard resource."""
     register(hass)
     if hass.http is not None:
         from aiohttp import web
         from homeassistant.helpers.http import HomeAssistantView
 
         class DashboardModuleView(HomeAssistantView):
-            url = f"/{DOMAIN}/dashboard.js"
+            url = f"{URL_BASE}/dashboard.js"
             name = f"{DOMAIN}:dashboard"
             requires_auth = False
 
@@ -36,7 +49,73 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 )
 
         hass.http.register_view(DashboardModuleView)
+    _async_schedule_resource_registration(hass)
     return True
+
+
+def _async_schedule_resource_registration(hass: HomeAssistant) -> None:
+    """Register the dashboard resource once Core has finished starting."""
+
+    def _ensure(_event=None) -> None:
+        hass.async_create_task(_async_ensure_dashboard_resource(hass))
+
+    if hass.state is CoreState.running:
+        hass.async_create_task(_async_ensure_dashboard_resource(hass))
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _ensure)
+
+
+def _ours(hass: HomeAssistant, url: str) -> bool:
+    """True only for resources that point at this integration's own module."""
+    parts = urlsplit(url)
+    if parts.path != DASHBOARD_RESOURCE:
+        return False
+    if not parts.netloc:
+        return True
+    return parts.netloc == hass.config.server_host
+
+
+async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
+    """Create or update the Lovelace module resource so the card loads itself.
+
+    Mirrors the documented pattern for integrations that ship a card: serve the
+    file over HTTP, then register it in the storage-mode resource collection.
+    Registration is idempotent and never blocks or fails integration setup.
+    """
+    from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
+
+    lovelace = hass.data.get(LOVELACE_DATA)
+    resources = getattr(lovelace, "resources", None)
+    # Core 2026.x renamed the dataclass field from `mode` to `resource_mode`;
+    # read whichever exists so registration works across both.
+    resource_mode = getattr(lovelace, "resource_mode", None)
+    if resource_mode is None:
+        resource_mode = getattr(lovelace, "mode", None)
+    if resource_mode != MODE_STORAGE or resources is None:
+        _LOGGER.warning(
+            "Dashboard resource registration skipped (Lovelace storage mode unavailable). "
+            "Add it manually under Settings > Dashboards > Resources: %s",
+            DASHBOARD_RESOURCE,
+        )
+        return
+    try:
+        await resources.async_get_info()
+    except Exception:  # noqa: BLE001 - registration is best effort
+        _LOGGER.exception("Could not load the Lovelace resource collection; the dashboard card will not load automatically")
+        return
+    desired = f"{DASHBOARD_RESOURCE}?v={_integration_version()}"
+    try:
+        for item in resources.async_items():
+            if item.get("url") == desired:
+                return
+            if _ours(hass, item.get("url") or ""):
+                await resources.async_update_item(item["id"], {"res_type": "module", "url": desired})
+                _LOGGER.info("Updated dashboard resource to version %s", _integration_version())
+                return
+        await resources.async_create_item({"res_type": "module", "url": desired})
+        _LOGGER.info("Registered dashboard resource %s", desired)
+    except Exception:  # noqa: BLE001 - registration is best effort
+        _LOGGER.exception("Could not register the dashboard resource; add it manually under Settings > Dashboards > Resources: %s", desired)
 
 
 @callback

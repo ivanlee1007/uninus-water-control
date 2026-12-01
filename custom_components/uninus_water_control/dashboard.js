@@ -92,6 +92,7 @@ const STYLE = `
   .pill.high { background:var(--high-bg); color:var(--high); }
   .pill.wait { background:var(--wait-bg); color:var(--wait); }
   .notice { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:9px 12px; margin-bottom:10px; }
+  .scale-hint { border-color:var(--warning-color,#b26a00); }
   .zones { display:grid; gap:18px; align-items:start; }
   .zone { display:block; min-width:0; }
   .zone-head { margin:2px 2px 10px; gap:10px; }
@@ -618,6 +619,7 @@ class UninusWaterDashboard extends HTMLElement {
 
   #layout;
   #notice;
+  #scaleHint;
 
   #global;
   #globalAlarmCount = 0;
@@ -631,6 +633,8 @@ class UninusWaterDashboard extends HTMLElement {
   #sessionEpoch = 0;
   #zoneOwner;
   #zoneFlights = new Map();
+  #zoneRetries = new Map();
+  #zoneRetryTimers = new Map();
   #settingsAuthority = new SettingsAuthority((denied) => this.#clearZoneSettings(denied));
   #confirmation;
   #dialog;
@@ -653,7 +657,10 @@ class UninusWaterDashboard extends HTMLElement {
     this.#layout = element("div", "zones");
     this.#notice = element("div", "notice");
     this.#notice.setAttribute("role", "status");
-    this.#shell.append(this.#notice, this.#layout);
+    this.#scaleHint = element("div", "notice scale-hint");
+    this.#scaleHint.setAttribute("role", "status");
+    this.#scaleHint.hidden = true;
+    this.#shell.append(this.#notice, this.#scaleHint, this.#layout);
 
     this.#global = globalPill;
     root.append(style, this.#shell);
@@ -744,6 +751,8 @@ class UninusWaterDashboard extends HTMLElement {
 
   disconnectedCallback() {
     this.#settingsAuthority.disconnect();
+    for (const timer of this.#zoneRetryTimers.values()) clearTimeout(timer);
+    this.#zoneRetryTimers.clear();
     this.#closeConfirmation();
     this.#clearPanelFeedback();
   }
@@ -1064,7 +1073,11 @@ class UninusWaterDashboard extends HTMLElement {
   #renderZoneThresholdsControls(state) {
     const editing = this.#zoneEditing(state);
     const { low, high, delay } = this.#zoneAlarmValues(state);
-    for (const s of state.sliders) s.input.disabled = !editing || (s === state.alarmDelay && delay === null);
+    const { complete: scaled } = this.#zoneScale(state);
+    for (const s of state.sliders) {
+      const refillSlider = s === state.sliders[0] || s === state.sliders[1];
+      s.input.disabled = !editing || (refillSlider && !scaled) || (s === state.alarmDelay && delay === null);
+    }
     state.alarmMin.clear.disabled = !editing || low === null;
     state.alarmMax.clear.disabled = !editing || high === null;
     const validation = this.#zoneValidation(state);
@@ -1076,15 +1089,39 @@ class UninusWaterDashboard extends HTMLElement {
 
   #zoneValidation(state) {
     const { low, high, delay } = this.#zoneAlarmValues(state);
+    const changes = this.#zoneChanges(state);
+    if (changes.refill) {
+      const { cap, complete } = this.#zoneScale(state);
+      if (!complete) {
+        return "此區仍有水桶未設定水位量程；請先在卡片編輯器「每桶量程」設定並套用，才能調整補水門檻。";
+      }
+      if (cap !== null && changes.refill.some((value) => value > cap)) {
+        return `補水門檻不能超出桶水位量程（0–${cap} m）；請調低門檻，或先在「每桶量程」增大量程。`;
+      }
+    }
     if (low === null && high !== null && delay > MAX_ALARM_DELAY) {
       return "保留高告警時，請先選擇新的告警延遲，再清除低告警門檻。";
     }
-    const valid = Object.entries(this.#zoneChanges(state)).every(([key, value]) => {
+    const valid = Object.entries(changes).every(([key, value]) => {
       if (key === "refill") return validWriteRefill(value);
       if (key === "alarm_delay_seconds") return Number.isInteger(value) && value >= 1 && value <= 60;
       return value === null || (Number.isFinite(value) && value >= 0 && value <= 5);
     });
     return valid ? "" : "請輸入有效的下限/上限與正整數延遲。";
+  }
+
+  #zoneScale(state) {
+    const zone = zonesFrom(this.#hass?.states ?? {}).find((entry) => entry.id === state.zoneId);
+    if (!zone || !zone.tanks.length) return { cap: null, complete: false };
+    let cap = null;
+    let complete = true;
+    for (const tank of zone.tanks) {
+      const scale = displayFrom(tank.entity, this.#hass?.states?.[tank.entity])?.scale;
+      if (scale === undefined) { complete = false; continue; }
+      cap = cap === null ? scale : Math.min(cap, scale);
+    }
+    const scaled = complete && cap !== null;
+    return { cap: scaled ? cap : null, complete: scaled };
   }
 
   async #loadZoneThresholds(state) {
@@ -1112,10 +1149,14 @@ class UninusWaterDashboard extends HTMLElement {
       if (!savedZone) throw settingsError("entry_not_loaded");
       state.saved = { entry, revision: dto.revision, source_snapshot: dto.source_snapshot,
         refill: savedZone.refill, ...alarmPatchFields(savedZone.alarm, savedZone.high_alarm) };
+      this.#zoneRetries.delete(state.zoneId);
       text(state.notice, "");
       this.#applyZoneValues(state);
     } catch (error) {
-      if (current()) text(state.notice, settingsMessage(error, "無法讀取共用設定；請重新展開。"));
+      if (current()) {
+        text(state.notice, settingsMessage(error, "無法讀取共用設定；請重新展開。"));
+        this.#scheduleZoneReload(state);
+      }
     } finally {
       this.#finishZoneFlight(state);
     }
@@ -1125,6 +1166,22 @@ class UninusWaterDashboard extends HTMLElement {
     this.#zoneFlights.delete(state.zoneId);
     const current = this.#zones.get(state.zoneId)?.thresholds;
     if (current) this.#renderZoneThresholdsControls(current);
+  }
+
+  #scheduleZoneReload(state) {
+    // Settings can become readable after a topology handoff or Core restart;
+    // retry on a timer instead of leaving the thresholds locked forever.
+    if (this.#zoneRetries.get(state.zoneId, 0) >= 6) return;
+    this.#zoneRetries.set(state.zoneId, (this.#zoneRetries.get(state.zoneId) ?? 0) + 1);
+    if (this.#zoneRetryTimers.has(state.zoneId)) clearTimeout(this.#zoneRetryTimers.get(state.zoneId));
+    const interval = (typeof window !== "undefined" && Number(window.UNINUS_ZONE_RETRY_MS)) || 10_000;
+    this.#zoneRetryTimers.set(state.zoneId, setTimeout(() => {
+      this.#zoneRetryTimers.delete(state.zoneId);
+      const current = this.#zoneRequestOwner(state);
+      if (this.isConnected && !state.saved && !this.#zoneFlights.has(state.zoneId) && current()) {
+        void this.#loadZoneThresholds(state);
+      }
+    }, interval));
   }
 
   async #saveZoneThresholds(state) {
@@ -1471,11 +1528,22 @@ class UninusWaterDashboard extends HTMLElement {
     if (!this.isConnected || !this.#configured) return;
     const states = this.#hass?.states;
     this.#shell.toggleAttribute("data-dark", this.#hass?.themes?.darkMode === true);
+    const allZones = zonesFrom(states ?? {});
     const zones = this.#displayZones(states ?? {});
     this.#globalAlarmCount = 0;
     this.#globalRunningCount = 0;
+    const scopeHidden = allZones.some((zone) => zone.tanks.length) && zones.length === 0;
     this.#notice.hidden = zones.length > 0;
-    text(this.#notice, states ? "沒有可顯示的水桶。" : "正在載入總覽卡片…");
+    text(this.#notice, states ? (scopeHidden
+      ? "目前顯示範圍未包含任何水桶；請在卡片編輯器調整顯示範圍。"
+      : "沒有可顯示的水桶。") : "正在載入總覽卡片…");
+    const unscaled = zones.flatMap((zone) => zone.tanks)
+      .map((tank) => displayFrom(tank.entity, states[tank.entity]))
+      .filter((display) => display?.scale === undefined).length;
+    this.#scaleHint.hidden = !(zones.length && unscaled);
+    text(this.#scaleHint, unscaled
+      ? `${unscaled} 桶尚未設定水位量程；請在卡片編輯器的「每桶量程」設定並套用後，水位與共用門檻才會顯示及生效。`
+      : "");
     this.#updateCards(zones, states ?? {});
   }
 
@@ -1807,6 +1875,9 @@ const SETTINGS_MESSAGES = {
   readback_required: "無法確認是否已套用；請重新讀取並核對，不要重送草稿。",
   invalid_readback: "無法驗證整合回傳的設定；請重新讀取並核對。",
   settings_unavailable: "無法安全讀取整合設定；請由管理員檢查整合或備份。",
+  topology_restart_required: "Topology 移轉等待新的 Home Assistant 程序。請重啟一次 Core 完成移轉；完成前卡片設定保持鎖定。",
+  topology_not_enrolled: "此整合尚未完成 Topology 移轉。請先由整合設定執行移轉，完成後即可調整設定。",
+  topology_recovery_required: "Topology 需要恢復。請先使用獨立裝置斷路，並還原對應的備份。",
 };
 
 const settingsMessage = (error, fallback) => Object.hasOwn(SETTINGS_MESSAGES, error?.code) ? SETTINGS_MESSAGES[error.code] : fallback;
