@@ -22,6 +22,7 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 URL_BASE = f"/{DOMAIN}"
 DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
+_RESOURCE_LOCK = f"{DOMAIN}.dashboard_resource_lock"
 
 
 def _integration_version() -> str:
@@ -113,6 +114,12 @@ def _ours(hass: HomeAssistant, url: str) -> bool:
 
 
 async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
+    """Serialize startup and config-entry repairs of the shared resource."""
+    async with hass.data.setdefault(_RESOURCE_LOCK, asyncio.Lock()):
+        await _async_converge_dashboard_resource(hass)
+
+
+async def _async_converge_dashboard_resource(hass: HomeAssistant) -> None:
     """Create or update the Lovelace module resource so the card loads itself.
 
     Mirrors the documented pattern for integrations that ship a card: serve the
@@ -157,7 +164,7 @@ async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
             await resources.async_create_item({"res_type": "module", "url": desired})
             _LOGGER.info("Registered dashboard resource %s", desired)
             return
-        if keep.get("url") != desired:
+        if keep.get("url") != desired or keep.get("type") != "module":
             await resources.async_update_item(keep["id"], {"res_type": "module", "url": desired})
         # Converge to exactly one copy: redundant duplicates of our own module
         # would otherwise load the card twice.
@@ -238,6 +245,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
     runtime.activate()
     runtime.auto.activate()
+    # Config-entry setup runs again on a warm reinstall; component setup does
+    # not. Repair the collection before reporting the new entry as loaded.
+    from homeassistant.components.lovelace.const import LOVELACE_DATA
+
+    if hass.http is not None and hass.data.get(LOVELACE_DATA) is not None:
+        await _async_ensure_dashboard_resource(hass)
     return True
 
 
