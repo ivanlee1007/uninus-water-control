@@ -733,7 +733,7 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     alarm = tank.locator('[data-manual-role="alarm"]')
     start = refill.locator('[data-action="start"]')
     stop = refill.locator('[data-action="stop"]')
-    reset = tank.locator('.manual-status-row [data-action="reset"]')
+    reset = tank.locator('[data-control-details="refill"] [data-action="reset"]')
     dialog = page.get_by_role("dialog")
     assert refill.get_by_role("button").count() == 2
     assert reset.is_hidden()
@@ -812,6 +812,118 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     }""")
     assert tank.get_by_text("告警輸出：未知", exact=True).is_visible()
     assert page.evaluate("calls.length") == 3
+
+
+def test_alarm_fault_reset_is_scoped_to_the_expanded_alarm_row(browser_page):
+    page = browser_page
+    page.evaluate("""() => {
+        window.wire = (tank, action, phase = 'fault', overrides = {}, role = 'alarm') => {
+            const state = action === 'status' ? phase : 'unknown';
+            const entity_id = `${action === 'status' ? 'sensor' : 'button'}.probe_${tank}_${role}_${action}`;
+            return {entity_id, state, attributes: {uninus_water_manual: {version: 1, tank_id: id(tank), role, action,
+                ...(action === 'status' ? {phase, requested: 'off', actual: 'off', pending_on: false,
+                    pending_off: false, fault: phase === 'fault' ? 'on_unconfirmed' : null,
+                    max_runtime_seconds: 60, can_start: false} : {}), ...overrides}}};
+        };
+        window.states = {'sensor.p1': projection(1), 'sensor.p2': projection(2)};
+        window.put = (entity) => { states[entity.entity_id] = entity; };
+        for (const tank of [1, 2]) {
+            put(wire(tank, 'status', tank === 1 ? 'fault' : 'idle'));
+            for (const action of ['start', 'stop', 'reset']) put(wire(tank, action));
+        }
+        put(wire(1, 'reset', 'fault', {}, 'refill'));
+        window.calls = [];
+        const service = (...args) => {
+            calls.push(args);
+            return new Promise((resolve, reject) => { window.settle = {resolve, reject}; });
+        };
+        window.push = (extra = {}) => { card.hass = {...snapshot({...states}), connected: true,
+            callService: service, user: {id: 'member', is_active: true, is_admin: false}, ...extra}; };
+        window.card = normalCard();
+        card.setConfig(card.constructor.getStubConfig());
+        push();
+        document.querySelector('#area').append(card);
+    }""")
+    first, second = (page.locator(f'.tank[data-tank-id="{n:032x}"]') for n in (1, 2))
+    alarm = first.locator('[data-control-details="alarm"]')
+    row = alarm.locator('.manual-status-row')
+    reset = row.get_by_role('button', name='清除警報故障', exact=True)
+    assert not reset.is_visible()
+    first.locator('.diagnostics-toggle').click()
+    second.locator('.diagnostics-toggle').click()
+    assert row.get_by_text('狀態：故障', exact=True).is_visible()
+    assert reset.is_visible(), 'alarm fault must offer its own reset beside the fault status'
+    assert reset.is_enabled()
+    assert reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
+    assert page.get_by_role('button', name='清除警報故障', exact=True).count() == 1
+    assert alarm.get_by_role('button').count() == 1
+    assert first.locator('[data-manual-role="alarm"]').get_by_role('button').count() == 0
+
+    # The ordinary compact row stays inline; narrow layout wraps without overflow.
+    for width, wrap in ((300, False), (190, True)):
+        page.evaluate("width => { document.querySelector('#area').style.width = `${width}px`; }", width)
+        assert reset.evaluate("""(el, wrap) => {
+            const status = el.previousElementSibling.getBoundingClientRect(), button = el.getBoundingClientRect();
+            const row = el.parentElement.getBoundingClientRect();
+            return button.left >= row.left && button.right <= row.right &&
+                (wrap ? button.top >= status.bottom : button.left >= status.right && button.top < status.bottom);
+        }""", wrap)
+    page.evaluate("() => { document.querySelector('#area').style.width = '300px'; }")
+
+    page.evaluate("() => { put(wire(1, 'status', 'fault', {pending_off:true})); push(); }")
+    assert reset.is_disabled()
+    page.evaluate("() => { put(wire(1, 'status', 'fault', {actual:'unknown'})); push(); }")
+    assert reset.is_disabled()
+    page.evaluate("() => { put(wire(1, 'status')); card.preview = true; }")
+    assert reset.is_disabled()
+    reset.dispatch_event('click')
+    page.evaluate("() => { card.preview = false; push({connected:false}); }")
+    assert reset.is_disabled()
+    page.evaluate("() => { push({user:{id:'member', is_active:false}}); }")
+    assert reset.is_disabled()
+    page.evaluate("() => { push(); }")
+    assert reset.is_enabled()
+    first.locator('.diagnostics-toggle').click()
+    row.locator('[data-action="reset"]').dispatch_event('click')
+    assert page.evaluate('calls') == []
+    first.locator('.diagnostics-toggle').click()
+
+    reset.click()
+    assert page.evaluate('calls') == [['button', 'press', {}, {'entity_id': 'button.probe_1_alarm_reset'}]]
+    assert reset.is_disabled()
+    assert alarm.get_by_role('status').inner_text() == '正在送出警報故障清除請求…'
+    reset.dispatch_event('click')
+    assert page.evaluate('calls.length') == 1
+    page.evaluate("() => { settle.reject(new Error('private failure')); }")
+    playwright.expect(alarm.get_by_role('status')).to_have_text('未確認警報故障已清除。')
+    assert page.get_by_text('private failure').count() == 0
+    assert row.get_by_text('狀態：故障', exact=True).is_visible()
+
+    reset.click()
+    page.evaluate("""() => {
+        put({...wire(1, 'reset'), entity_id:'button.renamed_alarm_reset'});
+        delete states['button.probe_1_alarm_reset'];
+        push();
+    }""")
+    assert reset.is_disabled(), 'a renamed target must retain its logical pending lock'
+    page.evaluate("() => { settle.reject(new Error('retired target')); }")
+    playwright.expect(reset).to_be_enabled()
+    assert not alarm.get_by_text('未確認警報故障已清除。').is_visible()
+    page.evaluate("() => { put(wire(1, 'reset')); push(); }")
+    assert not reset.is_visible(), 'duplicate alarm bindings must fail closed'
+    page.evaluate("() => { delete states['button.probe_1_alarm_reset']; push(); }")
+    reset.click()
+    assert page.evaluate('calls.at(-1)') == ['button', 'press', {}, {'entity_id': 'button.renamed_alarm_reset'}]
+    page.evaluate("() => { settle.resolve(); }")
+    playwright.expect(reset).to_be_enabled()
+    assert row.get_by_text('狀態：故障', exact=True).is_visible(), 'transport success is not status readback'
+    reset.focus()
+    page.evaluate("() => { put(wire(1, 'status', 'idle')); push(); }")
+    assert not reset.is_visible()
+    assert first.locator('.diagnostics-toggle').evaluate("el => el === el.getRootNode().activeElement")
+    page.evaluate("() => { put(wire(1, 'status', 'fault', {fault:'restart_required'})); push(); }")
+    assert not reset.is_visible()
+    assert page.evaluate('calls.length') == 3
 
 
 def test_approved_console_has_two_truthful_action_slots(browser_page):

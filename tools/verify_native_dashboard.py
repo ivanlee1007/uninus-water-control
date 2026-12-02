@@ -323,13 +323,34 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
     assert hass.states.get(native[("refill", "status")]).attributes[MANUAL]["fault"] is None
     await expect(tank.locator(".level")).to_be_focused()
     await expect(reset).to_have_count(0)
+
+    alarm = tank.locator('[data-control-details="alarm"]')
+    alarm_row = alarm.locator('.manual-status-row')
+    alarm_reset = alarm_row.get_by_role('button', name='清除警報故障', exact=True)
+    await expect(alarm_reset).to_have_count(0)
+    hass.states.async_set(OUTPUTS['alarm'], 'on')  # Unrequested synthetic feedback.
+    await outputs.expect('alarm', 'off')  # The runtime's independent safety stop.
+    await expect(alarm_row.get_by_text('狀態：故障', exact=True)).to_be_visible()
+    assert (await feedback('alarm', 'off'))['fault'] == 'unexpected_on'
+    await expect(alarm_reset).to_be_visible()
+    await expect(alarm_reset).to_be_enabled()
+    assert await alarm_reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
+    await expect(alarm.get_by_role('button')).to_have_count(1)
+    await expect(other.get_by_role('button', name='清除警報故障', exact=True)).to_have_count(0)
+    await alarm_reset.click()
+    await expect(alarm_row.get_by_text('狀態：待命', exact=True)).to_be_visible()
+    status = hass.states.get(native[('alarm', 'status')]).attributes[MANUAL]
+    assert status['fault'] is None and status['requested'] == status['actual'] == 'off', status
+    await expect(alarm_reset).to_have_count(0)
+    await expect(toggle).to_be_focused()
+
     await toggle.click()  # Leave diagnostics in their original collapsed state for the preview scenario.
     assert outputs.calls.empty()
     assert [(m.get("domain"), m.get("service"), m.get("target"), m.get("service_data")) for m in calls] == [
         ("button", "press", {"entity_id": native[(role, action)]}, {})
-        for role, action in (("refill", "start"), ("refill", "stop"), ("refill", "reset"))
+        for role, action in (("refill", "start"), ("refill", "stop"), ("refill", "reset"), ("alarm", "reset"))
     ], calls
-    print("PASS: native Options commissioning readback; bundled HA Start/Stop/Reset clicks; exact button.press targets; independent synthetic feedback; 告警輸出 is display-only; other tank controls visibly disabled")
+    print("PASS: native Options commissioning readback; bundled HA refill Start/Stop/Reset and contextual alarm Reset; exact button.press targets; independent synthetic feedback; no alarm Start/Stop; other tank controls visibly disabled")
 
 
 async def verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir):

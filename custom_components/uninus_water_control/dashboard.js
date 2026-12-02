@@ -20,9 +20,8 @@ const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
 const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
-// 補水 offers Start/Stop on the card and fault reset in details; 告警 role
-// is display-only (its output report remains in details).
 const ACTION_LABEL = { start: "開始", stop: "停止", reset: "解除故障鎖定" };
+const ALARM_RESET_LABEL = "清除警報故障";
 const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "未知" };
 const REPORT = { on: "開", off: "關", unknown: "未知" };
 const FAULT_TEXT = {
@@ -887,7 +886,8 @@ class UninusWaterDashboard extends HTMLElement {
 
   #allowed(panel, binding, action) {
     const { buttons, status } = binding;
-    if (!this.#operationView() || typeof this.#hass.callService !== "function" || this.#hass.connected === false ||
+    if ((panel.role === "alarm" && action !== "reset") ||
+        !this.#operationView() || typeof this.#hass.callService !== "function" || this.#hass.connected === false ||
         this.#hass.user?.is_active === false ||
         !buttons[action] || this.#busy(panel, action, buttons[action])) return false;
     // Stop is never gated on the status of ON or on a Start transport flight.
@@ -1040,6 +1040,7 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   async #press(panel, action) {
+    if (panel.role === "alarm" && panel.details.closest(".diagnostics")?.hidden !== false) return;
     const binding = this.#binding(panel);
     if (!binding || binding.key !== panel.key || !this.#allowed(panel, binding, action)) return;
     const target = binding.buttons[action];
@@ -1524,40 +1525,37 @@ class UninusWaterDashboard extends HTMLElement {
     statusRow.append(phase);
     const requested = element("div");
     const timing = element("div");
-    let pending, fault, message;
+    const message = element("div", "manual-message");
+    message.setAttribute("role", "status");
+    const panel = { tankId, role, host, output, details, phase, requested, timing, message,
+      tankHost: slot.host, readout: slot.readout, detailsToggle: slot.pill };
+    // Alarms remain display-only except for a contextual fault reset.
+    panel.buttons = Object.fromEntries((role === "refill" ? ACTIONS : ["reset"]).map((action) => {
+      const control = button(`btn-${action}`);
+      control.dataset.action = action;
+      control.addEventListener("click", () => void this.#press(panel, action));
+      if (action === "reset") {
+        text(control, role === "alarm" ? ALARM_RESET_LABEL : ACTION_LABEL.reset);
+        statusRow.append(control);
+      } else {
+        // The icon is selected from two static SVG fragments, never entity data.
+        const icon = action === "start" ? '<path d="m8 5 11 7-11 7Z"/>' : '<rect x="6" y="6" width="12" height="12" rx="1"/>';
+        control.innerHTML = `<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`;
+        const label = element("span");
+        text(label, ACTION_LABEL[action]);
+        control.append(label);
+        host.append(control);
+      }
+      return [action, control];
+    }));
     if (role === "refill") {
-      pending = element("div", "manual-pending");
-      fault = element("div", "manual-fault");
-      message = element("div", "manual-message");
-      message.setAttribute("role", "status");
+      panel.pending = element("div", "manual-pending");
+      panel.fault = element("div", "manual-fault");
+      host.append(panel.pending, panel.fault, message);
     }
-    const panel = { tankId, role, host, output, details, phase, requested, timing,
-      tankHost: slot.host, readout: slot.readout };
-    // Only the refill role exposes Start/Stop/Reset buttons; the alarm role is
-    // display-only (its output report remains in details).
-    if (role === "refill") {
-      panel.buttons = Object.fromEntries(ACTIONS.map((action) => {
-        const control = button(`btn-${action}`);
-        control.dataset.action = action;
-        control.addEventListener("click", () => void this.#press(panel, action));
-        if (action === "reset") {
-          text(control, ACTION_LABEL[action]);
-          statusRow.append(control);
-        } else {
-          const icon = action === "start" ? '<path d="m8 5 11 7-11 7Z"/>' : '<rect x="6" y="6" width="12" height="12" rx="1"/>';
-          control.innerHTML = `<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`;
-          const label = element("span");
-          text(label, ACTION_LABEL[action]);
-          control.append(label);
-          host.append(control);
-        }
-        return [action, control];
-      }));
-      panel.pending = pending; panel.fault = fault; panel.message = message;
-      host.append(pending, fault, message);
-    }
-    // Commands, pending feedback and fault warnings remain on the card face.
-    details.append(output, statusRow, requested, timing);
+    details.append(output, statusRow);
+    if (role === "alarm") details.append(message);
+    details.append(requested, timing);
     return panel;
   }
 
@@ -1580,7 +1578,7 @@ class UninusWaterDashboard extends HTMLElement {
       status?.pending_on || status?.pending_off || ["starting", "running", "stopping", "fault", "unknown"].includes(status?.phase);
     const reason = !this.#operationView() ? "編輯預覽不能操作設備" :
       !binding ? "未提供受控按鈕（尚未啟用或無法讀取）" : !status ? "無法取得控制狀態" : "目前不可操作";
-    if (buttons) {
+    if (role === "refill") {
       const { stop } = buttons;
       const startBusy = this.#busy(panel, "start", binding?.buttons.start);
       const stopBusy = this.#busy(panel, "stop", binding?.buttons.stop);
@@ -1605,6 +1603,16 @@ class UninusWaterDashboard extends HTMLElement {
       text(panel.fault, status?.fault ? `故障：${Object.hasOwn(FAULT_TEXT, status.fault) ? FAULT_TEXT[status.fault] : "未知"}` : "");
       text(panel.message, panel.feedback ? panel.feedback.action === "stop" ? "正在送出停止請求…" : "正在送出按鈕請求…" :
         panel.rejected ? "未確認按鈕請求。" : panel.startWait ? "等待狀態更新…" : "");
+    } else {
+      const { reset } = buttons;
+      reset.hidden = status?.phase !== "fault" || !status.fault || status.fault === "restart_required" || !binding?.buttons.reset;
+      const disabled = reset.hidden || !this.#allowed(panel, binding, "reset");
+      if (reset.disabled !== disabled) reset.disabled = disabled;
+      reset.title = disabled ? reason : "";
+      if (focused === reset && disabled) panel.detailsToggle.focus({ preventScroll: true });
+      if (reset.hidden) panel.rejected = false;
+      text(panel.message, panel.feedback ? "正在送出警報故障清除請求…" :
+        panel.rejected ? "未確認警報故障已清除。" : "");
     }
     const actual = binding ? REPORT[status?.actual ?? "unknown"] : "未提供";
     text(panel.output, `${OUTPUT[role]}：${actual}`);
