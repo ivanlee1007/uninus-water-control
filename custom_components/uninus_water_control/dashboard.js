@@ -148,7 +148,7 @@ const STYLE = `
     min-height:44px; border:0; border-radius:5px; background:transparent; cursor:pointer;
   }
   .level:hover .value { text-decoration:underline; }
-  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:76px; height:88px; flex:none;
+  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:47px; height:88px; flex:none;
     border:1px solid var(--panel-line); border-radius:8px; background:var(--panel); }
   .vessel::after { content:''; position:absolute; inset:0;
     background:repeating-linear-gradient(0deg, transparent 0 13px, rgba(255,255,255,.55) 13px 14px); pointer-events:none; }
@@ -164,19 +164,20 @@ const STYLE = `
     background-size:36px 28px,30px 24px,42px 32px; animation:water-bubbles 2.4s linear infinite; }
   @keyframes water-shimmer { from { transform:translateX(-110%); } to { transform:translateX(110%); } }
   @keyframes water-bubbles { from { background-position:0 0,0 0,0 0; } to { background-position:0 -28px,0 -24px,0 -32px; } }
-  .vessel-marker,.marker-swatch { color:#fbe6a0; border-top:2px dashed currentColor; border-bottom:2px solid #14283e; }
-  .vessel-marker { position:absolute; width:calc(50% - 2px); z-index:4; pointer-events:none; transform:translateY(50%); }
-  .vessel-marker[data-edge="top"] { transform:translateY(100%); }
-  .vessel-marker[data-edge="bottom"] { transform:none; }
-  .vessel-marker.low { left:0; }
-  .vessel-marker.high { right:0; }
-  .vessel-marker.high,.high .marker-swatch { color:#fff; border-top-style:solid; border-bottom-color:#004944; }
-  .level-stack { flex:1; min-width:0; }
-  .level-stack .level { width:100%; }
-  .gauge-key { display:grid; gap:3px; margin-top:4px; }
-  .marker-label { display:flex; align-items:baseline; gap:4px; min-width:0; color:var(--ink); font-size:12px;
-    font-weight:750; line-height:1.35; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-  .marker-swatch { display:inline-block; flex:0 0 12px; align-self:start; margin-top:.5em; }
+  .vessel-marker { position:absolute; inset-inline:0; height:1px; z-index:4;
+    border-top:1px solid #fff; box-shadow:0 0 0 1px rgba(20,40,55,.18); pointer-events:none; }
+  .vessel-marker.low { bottom:clamp(0px, var(--low-mark), 100% - 1px); }
+  .vessel-marker.high { bottom:clamp(0px, var(--high-mark), 100% - 1px); }
+  .vessel { --low-badge:clamp(5px, var(--low-mark), 100% - 5px); --high-badge-min:5px; }
+  .vessel[data-both-markers] {
+    --low-badge:clamp(5px, var(--low-mark), 100% - 17px);
+    --high-badge-min:calc(var(--low-badge) + 12px);
+  }
+  .marker-label { position:absolute; left:50%; z-index:5; transform:translate(-50%,50%);
+    font-size:7px; font-weight:800; color:#fff; padding:1px 3px; border-radius:4px; line-height:8px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:max-content; max-width:100%; }
+  .marker-label.low { bottom:var(--low-badge); background:#FF3038; }
+  .marker-label.high { bottom:clamp(var(--high-badge-min), var(--high-mark), 100% - 5px); background:#086352; }
   .vessel.alert { border-color:var(--high-border); animation:vessel-throb 1.35s ease-in-out infinite; }
   @keyframes vessel-throb { 0%,100% { box-shadow:0 0 0 0 rgba(255,48,56,0); } 50% { box-shadow:0 0 0 1px rgba(255,48,56,.55),0 0 14px rgba(255,48,56,.35); } }
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
@@ -255,7 +256,7 @@ const STYLE = `
   .shell[data-mode="dense"] .tank { border-radius:12px; padding:10px 11px; box-shadow:none; }
   .shell[data-mode="dense"] .tank .flex { gap:6px; }
   .shell[data-mode="dense"] .level { min-height:0; }
-  .shell[data-mode="dense"] :is(.vessel,.gauge-key) { display:none; }
+  .shell[data-mode="dense"] .vessel { display:none; }
   .shell[data-mode="dense"] .reading { font-size:18px; }
   .shell[data-mode="dense"] .readout { margin:3px 0 6px; gap:8px; }
   .shell[data-mode="dense"] .relation { font-size:.72rem; margin-top:3px; }
@@ -275,7 +276,9 @@ const STYLE = `
   }
   @container water-console (max-width:480px) {
     button { font-size:13px; }
-    .vessel { width:62px; height:74px; }
+    .vessel { width:32px; height:66px; }
+    /* Keep six-character meter labels readable in the 30px inner gauge across system fonts. */
+    .marker-label { font-family:monospace; padding-inline:1px; }
     .reading { font-size:22px; }
     .zone-thresholds-panel { padding:3px 10px 11px; }
     .tank .pill { font-size:10px; }
@@ -364,20 +367,22 @@ function updateGauge(slot, depth, display, running, config) {
   slot.rangeMessage.hidden = !outside;
   text(slot.rangeMessage, outside ? "超出顯示量程" : "");
   const refill = display?.refill;
-  let anyMarker = false;
-  for (const [index, { key, caption, line, label, labelText }] of slot.markers.entries()) {
+  const descriptions = [];
+  for (const [index, { kind, key, caption, line, label }] of slot.markers.entries()) {
     const value = refill?.[index];
     const shown = measurable && config[key] !== false && value !== undefined && value >= 0 && value <= max;
     line.hidden = label.hidden = !shown;
     if (shown) {
-      // Each bound has its own horizontal lane; close values keep their exact heights.
-      line.style.bottom = `${value / max * 100}%`;
-      line.dataset.edge = value === max ? "top" : value === 0 ? "bottom" : "";
-      text(labelText, `${caption} ${value} m`);
-      anyMarker = true;
+      // Only the badge is displaced to avoid overlap; the line stays calibrated.
+      slot.vessel.style.setProperty(`--${kind}-mark`, `${value / max * 100}%`);
+      text(label, `${value.toFixed(2).replace(/\.00$/, "")} m`);
+      label.title = `${caption} ${value} m`;
+      descriptions.push(label.title);
     }
   }
-  slot.gaugeKey.hidden = !anyMarker;
+  slot.vessel.toggleAttribute("data-both-markers", descriptions.length === 2);
+  if (descriptions.length) slot.vessel.setAttribute("aria-description", descriptions.join("，"));
+  else slot.vessel.removeAttribute("aria-description");
   // Color: full >= refill high, alert < refill low, else normal (cyan).
   const value = measurable ? depth.value : undefined;
   const full = measurable && refill && value >= refill[1];
@@ -554,30 +559,37 @@ function button(className) {
 // components are registered and used. Outside that context (frontend tests,
 // sandbox previews) the same markup is rendered as semantic fallbacks with
 // identical roles/labels, so both environments stay accessible and correct.
-const nativeSwitch = (checked, labelText) => {
+const syncSwitch = (sw, checked) => {
+  if (sw.tagName === "HA-SWITCH") {
+    if (sw.checked !== checked) sw.checked = checked;
+    return;
+  }
+  sw.setAttribute("aria-checked", String(checked));
+  sw.classList.toggle("on", checked);
+};
+const nativeSwitch = (labelText) => {
   if (customElements.get("ha-switch")) {
     const sw = element("ha-switch");
     sw.setAttribute("aria-label", labelText);
-    sw.checked = !!checked;
+    if ("accessibleLabel" in sw) sw.accessibleLabel = labelText;
     return sw;
   }
   const sw = element("button", "switch-fallback");
   sw.type = "button";
   sw.setAttribute("role", "switch");
   sw.setAttribute("aria-label", labelText);
-  sw.setAttribute("aria-checked", String(!!checked));
-  sw.classList.toggle("on", !!checked);
   return sw;
 };
 const wireSwitch = (sw, onChange) => {
   if (sw.tagName === "HA-SWITCH") {
-    sw.addEventListener("change", () => onChange(sw.checked));
+    // Both MWC and Web Awesome have committed the host's boolean on change.
+    sw.addEventListener("change", () => {
+      if (typeof sw.checked === "boolean") onChange(sw.checked);
+    });
     return;
   }
   sw.addEventListener("click", () => {
     const on = !sw.classList.contains("on");
-    sw.classList.toggle("on", on);
-    sw.setAttribute("aria-checked", String(on));
     onChange(on);
   });
 };
@@ -1621,18 +1633,13 @@ class UninusWaterDashboard extends HTMLElement {
     vessel.setAttribute("aria-valuemin", "0");
     const water = element("span", "water");
     vessel.append(water);
-    const gaugeKey = element("div", "gauge-key");
     const markers = REFILL_MARKERS.map(({ kind, key, caption }) => {
       const line = element("span", `vessel-marker ${kind}`);
       line.setAttribute("aria-hidden", "true");
-      const label = element("div", `marker-label ${kind}`);
-      const swatch = element("span", "marker-swatch");
-      swatch.setAttribute("aria-hidden", "true");
-      const labelText = element("span");
-      label.append(swatch, labelText);
-      vessel.append(line);
-      gaugeKey.append(label);
-      return { key, caption, line, label, labelText };
+      const label = element("span", `marker-label ${kind}`);
+      label.setAttribute("aria-hidden", "true");
+      vessel.append(line, label);
+      return { kind, key, caption, line, label };
     });
     const reading = element("span", "reading");
     const value = element("span", "value");
@@ -1641,9 +1648,7 @@ class UninusWaterDashboard extends HTMLElement {
     const relation = element("span", "dim relation");
     reading.append(value, unit, relation);
     readout.append(reading);
-    const levelStack = element("div", "level-stack");
-    levelStack.append(readout, gaugeKey);
-    measurement.append(vessel, levelStack);
+    measurement.append(vessel, readout);
     const rangeMessage = element("p", "dim range-warning");
     const commands = element("div", "commands");
     const autoMode = element("div", "auto-mode");
@@ -1679,7 +1684,7 @@ class UninusWaterDashboard extends HTMLElement {
     host.append(header, measurement, rangeMessage, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
-    const slot = { host, title, pill, readout, vessel, water, markers, gaugeKey, value, unit, relation,
+    const slot = { host, title, pill, readout, vessel, water, markers, value, unit, relation,
       range, rangeMessage, previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
     dip.addEventListener("click", () => slot.toggleAuto());
     autoReload.addEventListener("click", () => slot.reloadAuto());
@@ -2165,6 +2170,8 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #selected = "display";
   #signature;
   #configKey;
+  #displaySwitches = new Map();
+  #displayMode;
   #scaleHassReady = false;
   #scaleOwner;
   #scaleEpoch = 0;
@@ -2490,18 +2497,20 @@ class UninusWaterDashboardEditor extends HTMLElement {
     this.#renderDisplay(zones, states, manual);
   }
 
-  #renderDisplay(zones, states, manual) {
-    const focus = this.shadowRoot.activeElement;
-    const focusKey = focus?.dataset.editorFocus;
+  #initDisplayOptions() {
     const displayCard = element("section", "editor-section");
-    const detailsRow = element("div", "row");
-    const detailsLabel = element("p", "lbl");
-    text(detailsLabel, "顯示詳細狀態");
-    detailsRow.append(detailsLabel);
-    const detailsSwitch = nativeSwitch(this.#config.show_details, "顯示詳細狀態");
-    detailsSwitch.dataset.editorFocus = "details";
-    wireSwitch(detailsSwitch, (checked) => this.#change("show_details", checked));
-    detailsRow.append(detailsSwitch);
+    const switchRow = (key, label, defaultChecked) => {
+      const row = element("div", "row");
+      const caption = element("p", "lbl");
+      text(caption, label);
+      const control = nativeSwitch(label);
+      this.#displaySwitches.set(key, { control, defaultChecked });
+      wireSwitch(control, (checked) => {
+        if (this.isConnected && checked !== (this.#config[key] ?? defaultChecked)) this.#change(key, checked);
+      });
+      row.append(caption, control);
+      return row;
+    };
     const modeRow = element("div", "row");
     const modeLabels = element("div");
     const modeLabel = element("p", "lbl");
@@ -2510,24 +2519,29 @@ class UninusWaterDashboardEditor extends HTMLElement {
     text(modeHint, "只影響本卡片的呈現，不改整合設定或任何控制；門檻標記顯示於細型卡片的水位表。");
     modeLabels.append(modeLabel, modeHint);
     modeRow.append(modeLabels);
-    const modeControl = nativeSegmented([
+    this.#displayMode = nativeSegmented([
       ["thin", "細型卡片"],
       ["dense", "濃縮面板"],
     ], this.#config.display_mode, (mode) => this.#change("display_mode", mode), "卡片顯示模式");
-    for (const [index, choice] of [...modeControl.querySelectorAll('button[role="radio"]')].entries()) {
-      choice.dataset.editorFocus = `mode:${index}`;
-    }
-    modeRow.append(modeControl);
-    displayCard.append(detailsRow, modeRow);
+    modeRow.append(this.#displayMode);
+    displayCard.append(switchRow("show_details", "顯示詳細狀態", false), modeRow);
     for (const { key, label } of REFILL_MARKERS) {
-      const row = element("div", "row");
-      const caption = element("p", "lbl");
-      text(caption, label);
-      const toggle = nativeSwitch(this.#config[key] !== false, label);
-      toggle.dataset.editorFocus = key;
-      wireSwitch(toggle, (checked) => this.#change(key, checked));
-      row.append(caption, toggle);
-      displayCard.append(row);
+      displayCard.append(switchRow(key, label, true));
+    }
+    this.#panes.get("display").append(displayCard);
+  }
+
+  #renderDisplay(zones, states, manual) {
+    const focus = this.shadowRoot.activeElement;
+    const focusKey = focus?.dataset.editorFocus;
+    // A native switch may render its focus target asynchronously. Keep it
+    // mounted through edits and HA config echoes; never refocus a new switch.
+    if (!this.#displayMode) this.#initDisplayOptions();
+    for (const [key, { control, defaultChecked }] of this.#displaySwitches) {
+      syncSwitch(control, this.#config[key] ?? defaultChecked);
+    }
+    for (const choice of this.#displayMode.children) {
+      choice.setAttribute("aria-checked", String(choice.dataset.value === this.#config.display_mode));
     }
 
     const note = element("p", "note");
@@ -2603,7 +2617,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       rangeCard.append(offline);
     }
     const inventoryCard = this.#renderInventory(zones, states, manual);
-    this.#panes.get("display").replaceChildren(displayCard);
+
     this.#panes.get("scope").replaceChildren(rangeCard);
     this.#panes.get("inventory").replaceChildren(inventoryCard);
     if (focusKey) {

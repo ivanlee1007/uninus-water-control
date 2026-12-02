@@ -296,23 +296,29 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
         update([1.23456789, 1.23456791]);
     }""")
     tank = page.locator(".tank").first
-    assert tank.get_by_text("低補水 1.23456789 m", exact=True).is_visible()
-    assert tank.get_by_text("高補水 1.23456791 m", exact=True).is_visible()
-    for width in (260, 740, 1020):
+    for width, size in ((260, [32, 66]), (740, [47, 88]), (1020, [47, 88])):
         page.locator("#area").evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
         assert page.locator("#area").bounding_box()["width"] == width
+        assert tank.locator(".vessel").evaluate("v => [v.offsetWidth, v.offsetHeight]") == size
+        assert tank.locator(".gauge-key").count() == 0
         assert tank.evaluate("""tank => {
-            const vessel = tank.querySelector('.vessel').getBoundingClientRect();
-            const [low, high] = [...tank.querySelectorAll('.vessel-marker')].map(n => n.getBoundingClientRect());
-            const [lowLabel, highLabel] = [...tank.querySelectorAll('.marker-label')].map(n => n.getBoundingClientRect());
-            const right = tank.getBoundingClientRect().right;
-            return vessel.width >= 60 && low.left >= vessel.left && high.right <= vessel.right &&
-                low.right <= high.left + 0.5 &&
+            const gauge = tank.querySelector('.vessel');
+            const vessel = gauge.getBoundingClientRect();
+            const [low, high] = [...gauge.querySelectorAll('.vessel-marker')].map(n => n.getBoundingClientRect());
+            const [lowLabel, highLabel] = [...gauge.querySelectorAll('.marker-label')].map(n => n.getBoundingClientRect());
+            return lowLabel.top >= highLabel.bottom && [lowLabel, highLabel].every(rect =>
+                rect.top >= vessel.top && rect.bottom <= vessel.bottom &&
+                Math.abs((rect.left + rect.right - vessel.left - vessel.right) / 2) <= 1) &&
                 Math.abs((low.top + low.bottom) / 2 - (vessel.bottom - vessel.height * 1.23456789 / 2.5)) <= 2 &&
                 Math.abs((high.top + high.bottom) / 2 - (vessel.bottom - vessel.height * 1.23456791 / 2.5)) <= 2 &&
-                lowLabel.bottom <= highLabel.top && highLabel.right <= right && lowLabel.right <= right &&
-                [...tank.querySelectorAll('.marker-label,.readout,.commands')].every(n => n.scrollWidth <= n.clientWidth + 1);
+                [...gauge.querySelectorAll('.vessel-marker')].every(n => getComputedStyle(n).borderTopStyle === 'solid') &&
+                [...gauge.querySelectorAll('.marker-label')].every(n => n.scrollWidth <= n.clientWidth + 1);
         }"""), width
+        assert tank.locator(".marker-label:visible").all_text_contents() == ["1.23 m", "1.23 m"]
+        assert tank.locator(".marker-label.low").get_attribute("title") == "低補水 1.23456789 m"
+        assert tank.locator(".marker-label.high").get_attribute("title") == "高補水 1.23456791 m"
+        assert tank.locator(".marker-label.low").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(255, 48, 56)"
+        assert tank.locator(".marker-label.high").evaluate("el => getComputedStyle(el).backgroundColor") != "rgb(255, 48, 56)"
         if evidence_dir := os.environ.get("P2_EVIDENCE_DIR"):
             directory = Path(evidence_dir)
             directory.mkdir(parents=True, exist_ok=True)
@@ -321,6 +327,9 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
     for refill, scale, reading, visible in (
         ([-0.1, 2.5], 2.5, "1.24", ["高補水 2.5 m"]),
         ([0, 2.6], 2.5, "1.24", ["低補水 0 m"]),
+        ([0, 2.5], 2.5, "1.24", ["低補水 0 m", "高補水 2.5 m"]),
+        ([0, 0.001], 2.5, "1.24", ["低補水 0 m", "高補水 0.001 m"]),
+        ([2.499, 2.5], 2.5, "1.24", ["低補水 2.499 m", "高補水 2.5 m"]),
         ([2.6, 2.7], 2.5, "1.24", []),
         (None, 2.5, "1.24", []),
         ([0.5, 2], None, "1.24", []),
@@ -328,7 +337,13 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
     ):
         page.evaluate("args => update(...args)", [refill, scale, reading])
         assert tank.locator(".vessel-marker:visible").count() == len(visible)
-        assert tank.locator(".marker-label:visible").all_text_contents() == visible
+        assert tank.locator(".marker-label:visible").evaluate_all("labels => labels.map(label => label.title)") == visible
+        assert tank.evaluate("""tank => {
+            const vessel = tank.querySelector('.vessel').getBoundingClientRect();
+            const rects = [...tank.querySelectorAll('.marker-label:not([hidden])')].map(n => n.getBoundingClientRect());
+            return rects.every(rect => rect.top >= vessel.top && rect.bottom <= vessel.bottom) &&
+                (rects.length < 2 || rects[0].top >= rects[1].bottom);
+        }""")
 
 
 def test_refill_marker_display_switches_are_independent_card_booleans(browser_page):
@@ -352,13 +367,14 @@ def test_refill_marker_display_switches_are_independent_card_booleans(browser_pa
     switches = [page.get_by_role("switch", name=f"顯示補水{kind}門檻", exact=True) for kind in ("低", "高")]
     assert all(control.is_checked() for control in switches)
     markers = page.locator(".marker-label:visible")
-    assert markers.all_text_contents() == ["低補水 0.5 m", "高補水 2 m"]
+    marker_titles = lambda: markers.evaluate_all("labels => labels.map(label => label.title)")
+    assert marker_titles() == ["低補水 0.5 m", "高補水 2 m"]
     for index, checked, expected in (
         (0, False, ["高補水 2 m"]), (1, False, []), (0, True, ["低補水 0.5 m"]),
     ):
         switches[index].click()
         assert switches[index].is_checked() is checked
-        assert markers.all_text_contents() == expected
+        assert marker_titles() == expected
     configs = page.evaluate("activity.events.filter(([name]) => name === 'config-changed').map(([, data]) => data.config)")
     assert len(configs) == 3
     assert [(cfg.get("show_refill_low_marker"), cfg.get("show_refill_high_marker")) for cfg in configs] == [
@@ -369,6 +385,55 @@ def test_refill_marker_display_switches_are_independent_card_booleans(browser_pa
     for key in ("show_refill_low_marker", "show_refill_high_marker"):
         with pytest.raises(playwright.Error, match=f"Invalid {key}"):
             page.evaluate("key => card.setConfig({...config, [key]: 'false'})", key)
+
+
+@pytest.mark.parametrize("key,label,initial", [
+    ("show_details", "顯示詳細狀態", True),
+    ("show_refill_low_marker", "顯示補水低門檻", None),
+    ("show_refill_high_marker", "顯示補水高門檻", None),
+])
+def test_native_style_switch_keeps_its_input_and_notifies_host_once(browser_page, key, label, initial):
+    page = browser_page
+    page.evaluate("""([key, initial]) => {
+        // HA 20261028.4's Web Awesome base creates the focus target asynchronously
+        // and emits composed change from the switch host after updateComplete.
+        customElements.define('ha-switch', class extends HTMLElement {
+            checked = false;
+            constructor() { super(); this.attachShadow({mode:'open'}); }
+            connectedCallback() {
+                queueMicrotask(() => {
+                    const input = document.createElement('input');
+                    input.type = 'checkbox';
+                    input.checked = this.checked;
+                    input.setAttribute('role', 'switch');
+                    input.setAttribute('aria-label', this.getAttribute('aria-label'));
+                    input.addEventListener('click', () => {
+                        this.checked = input.checked;
+                        queueMicrotask(() => this.dispatchEvent(new Event('change', {bubbles:true, composed:true})));
+                    });
+                    this.shadowRoot.append(input);
+                });
+            }
+            focus(options) { this.shadowRoot.querySelector('input').focus(options); }
+        });
+        const config = {type:'custom:uninus-water-dashboard'};
+        if (initial !== null) config[key] = initial;
+        window.editor = customElements.get('uninus-water-dashboard').getConfigElement();
+        editor.setConfig(config);
+        editor.addEventListener('config-changed', e => editor.setConfig(e.detail.config));
+        document.querySelector('#area').append(editor);
+    }""", [key, initial])
+    switch = page.get_by_role("switch", name=label, exact=True)
+    assert switch.is_checked()
+    switch.evaluate("input => { window.originalInput = input; }")
+    playwright.expect(switch).to_be_visible()
+    for checked in (False, True):
+        switch.press("Space")
+        playwright.expect(switch).to_be_checked(checked=checked)
+        assert switch.evaluate("input => input === originalInput && input.getRootNode().activeElement === input")
+        assert page.evaluate("activity.events.filter(e=>e[0]==='config-changed').at(-1)?.[1].config") [key] is checked
+    switch.evaluate("input => input.getRootNode().host.dispatchEvent(new Event('change'))")
+    assert page.evaluate("activity.events.filter(e=>e[0]==='config-changed').length") == 2
 
 
 def test_tank_readout_uses_a_vessel_without_claiming_a_measured_scale(browser_page):
