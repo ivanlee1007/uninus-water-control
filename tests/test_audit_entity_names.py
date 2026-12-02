@@ -64,9 +64,10 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
         request, _ = await settings_client(hass, entry)
         base = await request('get')
         self.assertTrue(base['success'], base)
-        saved = await request('save', **compare(base['result']), changes={'zones': [{
-            'id': zone['id'], 'refill': [1.0, 2.0], 'alarm': [1.0, 30],
-        }]})
+        saved = await request('save', **compare(base['result']), changes={
+            'zones': [{'id': zone['id'], 'refill': [1.0, 2.0], 'alarm': [1.0, 30]}],
+            'tanks': [{'id': tank['id'], 'scale_max_m': 3}],
+        })
         self.assertTrue(saved['success'], saved)
         await hass.async_block_till_done()
         settings = entry.runtime_data.settings

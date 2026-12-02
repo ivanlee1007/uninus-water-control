@@ -22,6 +22,10 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
 
     async def test_zone_form_offers_matching_optional_sliders_without_defaults(self):
         entry = await self.setup_controller()
+        tank_id = entry.data['zones'][0]['tanks'][0]['id']
+        calibration = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
+        calibrated = await self.submit(calibration, scale_enabled=True, scale_max_m=2)
+        self.assertEqual(calibrated['type'], FlowResultType.CREATE_ENTRY, calibrated)
         zone_id = entry.data['zones'][0]['id']
         form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
         fields = {str(key): (key, selector.serialize()) for key, selector in form['data_schema'].schema.items()}
@@ -58,7 +62,13 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         cancelled = form['flow_id']
         self.hass.config_entries.options.async_abort(cancelled)
         self.assertFalse(path.exists())
-        zone_id = entry.data['zones'][0]['id']
+        zone = entry.data['zones'][0]
+        tank_id = zone['tanks'][0]['id']
+        seeded = await request('save', **compare(baseline['result']), changes={
+            'tanks': [{'id': tank_id, 'scale_max_m': 2}],
+        })
+        self.assertTrue(seeded['success'], seeded)
+        zone_id = zone['id']
         form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone_id)
         result = await self.submit(form, refill_enabled=True, refill_lower_m=0.4, refill_upper_m=1.8,
                                    alarm_lower_m=0.2, low_alarm_enabled=True)
@@ -68,7 +78,6 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         self.assertEqual(current['result']['zones'][0]['refill'], [0.4, 1.8])
         self.assertEqual(current['result']['zones'][0]['alarm'], [0.2, 1])
         self.assertTrue(current['result']['zones'][0]['low_alarm_enabled'])
-        tank_id = entry.data['zones'][0]['tanks'][0]['id']
         form = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
         result = await self.submit(form, scale_enabled=True, scale_max_m=4)
         self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
@@ -204,6 +213,10 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         response = await client.delete(flow_url, headers=human_headers)
         self.assertEqual(response.status, 200)
         self.assertEqual(path.read_bytes() if path.exists() else None, original_bytes)
+        tank, = entry.runtime_data.settings.view()['zones'][0]['tanks']
+        if tank['scale_max_m'] is None:
+            await saved_inventory(await inventory_form('tank_parameters', tank_id=tank['id']),
+                                  {'scale_enabled': True, 'scale_max_m': 3})
         fields = {'refill_enabled': True, 'refill_lower_m': 0.4, 'refill_upper_m': 2}
         flow_url, flow = await opened()
         zone_id = entry.runtime_data.zones[0]['id']
@@ -285,10 +298,14 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
         original = await request('get')
-        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=entry.data['zones'][0]['id'])
+        zone = entry.data['zones'][0]
+        form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone['id'])
         path = Path(entry.runtime_data.settings.store.path)
         fields = {'refill_enabled': True, 'refill_lower_m': 0.5, 'refill_upper_m': 2}
-        saved = await request('save', **compare(original['result']), changes={'zones': [{'id': entry.data['zones'][0]['id'], 'refill': [0.4, 3]}]})
+        saved = await request('save', **compare(original['result']), changes={
+            'zones': [{'id': zone['id'], 'refill': [0.4, 3]}],
+            'tanks': [{'id': zone['tanks'][0]['id'], 'scale_max_m': 3}],
+        })
         self.assertTrue(saved['success'], saved)
         before = path.read_bytes()
         rejected = await self.submit(form, **fields)
@@ -377,9 +394,10 @@ async def owned_crud(root, entry_id):
         zones = entry.runtime_data.zones
         added_tank = zones[0]['tanks'][1]['id']
         await saved(await option('edit_tank', tank_id=added_tank), tank_name='正式桶名', level_sensor='sensor.fourth')
+        await saved(await option('tank_parameters', tank_id=original_tank), scale_enabled=True, scale_max_m=2)
+        await saved(await option('tank_parameters', tank_id=added_tank), scale_enabled=True, scale_max_m=8)
         await saved(await option('zone_parameters', zone_id=original['id']), refill_enabled=True,
                     refill_lower_m=0.5, refill_upper_m=2)
-        await saved(await option('tank_parameters', tank_id=added_tank), scale_enabled=True, scale_max_m=8)
         request, _ = await settings_client(hass, entry)
         viewed = await request('get')
         assert viewed['success'], viewed

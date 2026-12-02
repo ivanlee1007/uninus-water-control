@@ -137,8 +137,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
     async def thresholds(self, tank=None):
         return await self.setting_target("thresholds", tank)
 
-    async def scale(self):
-        return await self.setting_target("scale")
+    async def scale(self, tank=None):
+        return await self.setting_target("scale", tank)
 
     async def submit_setting(self, target, **fields):
         request, base, kind, ident = target
@@ -274,8 +274,10 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         request, base = await self.settings()
         saved = await request("save", **compare(base), changes={"zones": [
             {"id": self.zone["id"], "refill": [0.5, 2], "alarm": [1.25, 30], "high_alarm": [1.25, 30]},
-        ]})
+        ], "tanks": [{"id": self.tank, "scale_max_m": 3}]})
         self.assertTrue(saved["success"], saved)
+        # Keep the historical image uncalibrated for the later scale-only save.
+        await self.save(await self.scale())
         path = self.settings_path()
         envelope = json.loads(path.read_bytes())
         zone, = envelope["data"]["zones"]
@@ -428,9 +430,12 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_high_alarm_ws_persists_and_clears_optional_zone_pair(self):
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **REFILL, **ALARM)
+        await self.save(await self.scale())
         request, original = await self.settings()
         old_zone, = original["zones"]
+        self.assertIsNone(old_zone["tanks"][0]["scale_max_m"])
         self.assertNotIn("high_alarm", old_zone)
         self.assertNotIn("high_alarm", old_zone["tanks"][0])
         zone_id = old_zone["id"]
@@ -506,6 +511,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_native_options_keep_grandfathered_values_in_full_form_posts(self):
+        await self.save(await self.select("tank_parameters", tank_id=self.tank), scale_enabled=True, scale_max_m=3)
         request, base = await self.settings()
         zone_id = self.zone["id"]
         # These pairs were valid Settings writes before the new sliders.
@@ -648,7 +654,9 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.select("edit_tank", tank_id=self.tank),
                         tank_name="Storage", level_sensor=self.probe, refill_switch=output,
                         commission_refill=True, confirm_device_cutoff=True)
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **REFILL, alarm_lower_m=1, alarm_delay_seconds=3)
+        await self.save(await self.scale())
         owner = self.entry.runtime_data
         options = self.entry.options
         level = self.registry.async_get_entity_id("sensor", DOMAIN, self.tank)
@@ -692,7 +700,9 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"]["scale_max_m"], 2.5)
 
     async def test_display_scale_is_independent_of_thresholds_and_projects_on_level_only(self):
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **REFILL, **ALARM)
+        await self.save(await self.scale())
         level = self.registry.async_get_entity_id("sensor", DOMAIN, self.tank)
         form = await self.scale()
         rejected = await self.submit_setting(form, scale_max_m=0)
@@ -711,6 +721,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"]["scale_max_m"], 2.5)
         await self.save(await self.scale())
+        self.assertIsNone((await self.settings())[1]["zones"][0]["tanks"][0]["scale_max_m"])
         self.assertNotIn("display_scales_m", self.entry.data)
         self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25})
         self.assertFalse(self.calls)
@@ -739,6 +750,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
     async def test_native_refill_preview_persists_and_compares_both_inclusive_bounds(self):
         self.assertIsNone(self.entity("sensor", "refill_preview"))
         self.assertIsNone(self.entity("binary_sensor", "low_level_alarm"))
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **REFILL)
         entity = self.entity("sensor", "refill_preview")
         self.assertIsNone(self.entity("binary_sensor", "low_level_alarm"))
@@ -819,6 +831,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_fractional_source_units_preserve_exact_boundary_and_nearby_values(self):
+        await self.save(await self.scale(), scale_max_m=0.5)
         self.set_depth("0.07", "cm")
         await self.save(await self.thresholds(), **{
             **ALARM, "alarm_lower_m": 0.0007, "refill_lower_m": 0.0007, "refill_upper_m": 0.0009,
@@ -847,6 +860,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_peers_rename_rebind_and_remove_without_transferring_registry_identity(self):
         peer_source, peer = await self.add_peer()
+        await self.save(await self.scale(), scale_max_m=3)
+        await self.save(await self.scale(peer), scale_max_m=2.5)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         await self.save(await self.thresholds(peer), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
@@ -921,6 +936,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_nested_restore_cannot_replay_an_older_invalid_frame_after_the_new_sample(self):
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
@@ -968,6 +984,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
         # Register before P4: its synchronous callbacks see the nested sample first.
         self.listen_depth(restore)
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
@@ -991,6 +1008,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
         self.set_depth("3")
         self.listen_depth(restore)
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
@@ -1014,6 +1032,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
                 self.set_depth("2.5")
 
         self.listen_depth(restore)
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
@@ -1047,6 +1066,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(buttons))
         self.assertIsNone(self.entity("sensor", "refill_preview"))
         self.assertIsNone(self.entity("binary_sensor", "low_level_alarm"))
+        await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         self.set_depth("1.24")
         await self.hass.async_block_till_done()

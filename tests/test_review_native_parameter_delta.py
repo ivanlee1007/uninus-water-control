@@ -18,13 +18,13 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
     option = native.NativeWaterControlTest.option
     submit = native.NativeWaterControlTest.submit
 
-    async def legacy(self, delay=2147483648.0, magnitude=0.3):
+    async def legacy(self, delay=2147483648.0, magnitude=0.3, *, scale=2.0):
         entry = await self.setup_controller()
         data = deepcopy(dict(entry.data))
         tank = data['zones'][0]['tanks'][0]
         tank['thresholds'] = {'alarm_lower_m': magnitude, 'alarm_delay_seconds': delay,
                               'refill_lower_m': -magnitude, 'refill_upper_m': magnitude}
-        data['display_scales_m'] = {tank['id']: 2.0}
+        data['display_scales_m'] = {tank['id']: scale}
         self.hass.config_entries.async_update_entry(entry, data=data)
         self.assertTrue(await self.hass.config_entries.async_reload(entry.entry_id))
         await self.hass.async_block_till_done()
@@ -92,7 +92,7 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         self.assertEqual(zone['refill'], [0.4, 0.5])
 
     async def test_refill_edit_is_whole_pair_and_low_threshold_clear_is_none(self):
-        entry, ident, request = await self.legacy()
+        entry, ident, request = await self.legacy(scale=4.0)
         base = (await request('get'))['result']
         zone_id = base['zones'][0]['id']
         form = await self.opened(entry)
@@ -113,8 +113,12 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         entry = await self.setup_controller()
         request, _ = await settings_client(self.hass, entry)
         before = (await request('get'))['result']
-        zone_id = (await request('get'))['result']['zones'][0]['id']
-        self.assertTrue((await request('save', **compare(before), changes={'zones': [{'id': zone_id, 'refill': [0, 2]}]}))['success'])
+        zone = before['zones'][0]
+        zone_id = zone['id']
+        self.assertTrue((await request('save', **compare(before), changes={
+            'zones': [{'id': zone_id, 'refill': [0, 2]}],
+            'tanks': [{'id': zone['tanks'][0]['id'], 'scale_max_m': 2}],
+        }))['success'])
         # Explicit fixture: a supported old stored zone pair, not a new API edit.
         settings = entry.runtime_data.settings
         image = deepcopy(settings.data)

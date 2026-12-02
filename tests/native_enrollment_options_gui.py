@@ -59,6 +59,45 @@ async def configure(page, label='Configure'):
     return page.locator('dialog-data-entry-flow')
 
 
+async def rename_zone_form(page, name):
+    dialog = await configure(page)
+    await dialog.get_by_text('Rename zone', exact=True).click()
+    await expect(dialog.locator('[slot="title"]').filter(has_text='Choose a zone or tank')).to_be_visible()
+    picker = dialog.locator('ha-selector-select ha-select')
+    await picker.click()
+    await picker.get_by_role('option', name=f'1 · {name}', exact=True).click()
+    await dialog.get_by_role('button', name='Submit', exact=True).click()
+    await expect(dialog.locator('[slot="title"]').filter(has_text='Rename zone')).to_be_visible()
+    field = dialog.locator('ha-selector-text input')
+    await expect(dialog.get_by_text('Zone name', exact=True)).to_be_visible()
+    await expect(field).to_be_visible()
+    await expect(field).to_be_editable()
+    await expect(field).to_have_value(name)
+    return dialog, field
+
+
+async def verify_zone_rename(page, entry, core):
+    original, = entry.options.get('zones', entry.data['zones'])
+    renamed = 'North Annex'
+    assert original['name'] != renamed
+    # Restore the fixture's original name on the second real submit; the
+    # enrollment/backup scenarios downstream still use the same topology.
+    for before, after in ((original['name'], renamed), (renamed, original['name'])):
+        dialog, field = await rename_zone_form(page, before)
+        await field.click()
+        await field.fill('')
+        await field.press_sequentially(after)
+        await expect(field).to_have_value(after)
+        await dialog.get_by_role('button', name='Submit', exact=True).click()
+        saved = dialog.get_by_text('Options successfully saved.', exact=True)
+        await expect(saved).to_be_visible()
+        await dialog.get_by_role('button', name='Finish', exact=True).click()
+        await expect(saved).to_be_hidden()
+        expected = {**original, 'name': after}
+        row = await migration.disk_row(core, entry.entry_id, lambda row: row['options'].get('zones') == [expected])
+        assert row['options']['zones'] == entry.options['zones'] == [expected]
+
+
 def restore_owned_test_settings(root):
     """Use native restore where it runs, exact offline archive contents on Windows."""
     assert root.resolve().is_relative_to(Path(gettempdir()).resolve())
@@ -147,6 +186,10 @@ async def run(root, entry_id, mode):
             page = await ctx.new_page()
             page.set_default_timeout(9000)
             await gui.native_login(page, url + PATH)
+            if mode == 'initial':
+                await verify_zone_rename(page, entry, core)
+                print(f"PASS: native Rename zone edit, save and reopen (frontend {version('home-assistant-frontend')})",
+                      flush=True)
             if mode in ('initial', 'prepared', 'active', 'recovery', 'restored'):
                 dialog = await configure(page)
                 if mode in ('initial', 'active', 'restored'):

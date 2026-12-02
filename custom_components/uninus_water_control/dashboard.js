@@ -36,6 +36,17 @@ const REFILL_LABEL = {
   unavailable: "補水預覽無法取得",
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
+const REFILL_MAX_M = 5;
+const refillValueText = (value) => {
+  const twoDecimals = value.toFixed(2);
+  return `${Number(twoDecimals) === value ? twoDecimals : value} m`;
+};
+function refillRangeMax(cap) {
+  // Chromium serializes native range values to 15 significant digits. Truncate
+  // only the UI endpoint so rounding cannot make it exceed the physical cap.
+  const [mantissa, exponent] = cap.toExponential().split("e");
+  return Number(`${mantissa.slice(0, 16)}e${exponent}`);
+}
 const ALARM_FIELDS = [
   { level: "alarm_lower_m", flag: "low_alarm_enabled", direction: "低", sign: "<" },
   { level: "high_alarm_upper_m", flag: "high_alarm_enabled", direction: "高", sign: ">" },
@@ -192,13 +203,12 @@ const STYLE = `
   .zone-alarm-enable { display:flex; align-items:center; gap:6px; min-height:32px; }
   .zone-thresholds-row label { font-size:12px; color:var(--muted-line); font-weight:650; white-space:nowrap; }
   .zone-thresholds-row input[type=range] { padding:0; min-height:30px; accent-color:var(--accent); width:100%; border:0; background:transparent; cursor:pointer; }
-  .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+  .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; overflow-wrap:anywhere; }
   .zone-thresholds-help { font-size:11px; color:var(--muted); margin:6px 2px 0; line-height:1.5; }
   .zone-thresholds-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:11px; flex-wrap:wrap; }
   .zone-thresholds-notice { font-size:11px; color:var(--muted); margin-right:auto; line-height:1.4; }
   .zone-thresholds-actions button, .zone-thresholds-row button { min-height:32px; font-size:12px; font-weight:700; padding:5px 13px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--ink); }
   .zone-thresholds-row button { padding-inline:6px; }
-  .zone-thresholds-row output.alarm-value { white-space:normal; overflow-wrap:anywhere; }
   .zone-thresholds-actions button.save { background:var(--accent); border-color:var(--accent); color:#fff; }
   .zone-thresholds-actions button:disabled, .zone-thresholds-row button:disabled { opacity:.5; cursor:not-allowed; }
   .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
@@ -1099,13 +1109,15 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   #updateRefillDraft(state, kind) {
+    const baseline = this.#zoneRefillValues(state);
     const draft = this.#ensureDraft(state);
-    if (draft.refill === undefined) {
-      const live = state.live?.refill ?? state.saved?.refill;
-      draft.refill = live ? [live[0], live[1]] : [parseFloat(state.sliders[0].input.value), parseFloat(state.sliders[1].input.value)];
-    }
-    if (kind === "min") draft.refill[0] = parseFloat(state.sliders[0].input.value);
-    else draft.refill[1] = parseFloat(state.sliders[1].input.value);
+    draft.refill ??= baseline ? [...baseline] : [0, 0];
+    const index = kind === "min" ? 0 : 1;
+    draft.refill[index] = state.sliders[index].input.valueAsNumber;
+  }
+
+  #zoneRefillValues(state) {
+    return state.draft?.refill ?? (state.saved ? state.saved.refill : state.live?.refill);
   }
 
   #zoneAlarmValues(state) {
@@ -1134,14 +1146,13 @@ class UninusWaterDashboard extends HTMLElement {
 
 
   #syncZoneThresholds(state) {
-    const saved = state.saved, draft = state.draft;
-    const refillShow = draft?.refill ?? state.live?.refill ?? saved?.refill;
+    const refillShow = this.#zoneRefillValues(state);
     const alarms = this.#zoneAlarmValues(state);
     text(state.chipRefillValue, refillShow ? chipRefillText(refillShow) : "未設定");
     text(state.summaryLabel, this.#zoneDraftIsDirty(state) ? "共用門檻（草稿）" : "共用門檻");
     if (refillShow) {
-      state.sliders[0].output.textContent = `${refillShow[0].toFixed(2)} m`;
-      state.sliders[1].output.textContent = `${refillShow[1].toFixed(2)} m`;
+      text(state.sliders[0].output, refillValueText(refillShow[0]));
+      text(state.sliders[1].output, refillValueText(refillShow[1]));
     } else {
       state.sliders[0].output.textContent = "— m";
       state.sliders[1].output.textContent = "— m";
@@ -1160,8 +1171,6 @@ class UninusWaterDashboard extends HTMLElement {
 
   #applyZoneValues(state) {
     const saved = state.saved;
-    state.sliders[0].input.value = String(saved?.refill?.[0] ?? 0);
-    state.sliders[1].input.value = String(saved?.refill?.[1] ?? 0);
     for (const { slider, level } of state.alarms) slider.input.value = String(saved?.[level] ?? 0);
     this.#syncZoneThresholds(state);
   }
@@ -1173,12 +1182,29 @@ class UninusWaterDashboard extends HTMLElement {
   #renderZoneThresholdsControls(state) {
     const editing = this.#zoneEditing(state);
     const alarms = this.#zoneAlarmValues(state);
-    const { complete: scaled } = this.#zoneScale(state);
-    for (const s of state.sliders) {
-      const refillSlider = s === state.sliders[0] || s === state.sliders[1];
-      s.input.disabled = !editing || (refillSlider && !scaled);
+    const { cap, complete: scaled } = this.#zoneScale(state);
+    const refill = this.#zoneRefillValues(state);
+    const max = refillRangeMax(cap ?? REFILL_MAX_M);
+    const maxAttribute = String(max);
+    // Keep the existing step where it reaches the exact endpoint. A native
+    // range rounds an off-grid max down, so use continuous input otherwise.
+    const step = Math.round(max * 20) / 20 === max ? "0.05" : "any";
+    const refillDisabled = !editing || !scaled;
+    for (const [index, slider] of state.sliders.slice(0, 2).entries()) {
+      const { input } = slider;
+      const value = refill?.[index] ?? 0;
+      if (input.step !== step || input.max !== maxAttribute || slider.refillValue !== value) {
+        if (input.step !== step) input.step = step;
+        if (input.max !== maxAttribute) input.max = maxAttribute;
+        // The browser may clamp the thumb. Retain the exact model until the
+        // user edits that bound; restore it if a later scale permits it.
+        if (input.valueAsNumber !== value) input.value = String(value);
+        slider.refillValue = value;
+      }
+      if (input.disabled !== refillDisabled) input.disabled = refillDisabled;
     }
     for (const { checkbox, slider, level } of state.alarms) {
+      slider.input.disabled = !editing;
       checkbox.disabled = !editing;
       slider.clear.disabled = !editing || alarms[level] === null;
     }
@@ -1197,8 +1223,8 @@ class UninusWaterDashboard extends HTMLElement {
       if (!complete) {
         return "此區仍有水桶未設定水位量程；請先在卡片編輯器「每桶量程」設定並套用，才能調整補水門檻。";
       }
-      if (cap !== null && changes.refill.some((value) => value > cap)) {
-        return `補水門檻不能超出桶水位量程（0–${cap} m）；請調低門檻，或先在「每桶量程」增大量程。`;
+      if (changes.refill.some((value) => value < 0 || value > cap)) {
+        return `依水位量程限制，補水門檻必須在 0–${cap} m 之間。`;
       }
     }
     const missing = ALARM_FIELDS.find(({ level, flag }) => alarms[flag] && alarms[level] === null);
@@ -1222,7 +1248,7 @@ class UninusWaterDashboard extends HTMLElement {
       cap = cap === null ? scale : Math.min(cap, scale);
     }
     const scaled = complete && cap !== null;
-    return { cap: scaled ? cap : null, complete: scaled };
+    return { cap: scaled ? Math.min(cap, REFILL_MAX_M) : null, complete: scaled };
   }
 
   async #loadZoneThresholds(state) {
@@ -1388,8 +1414,8 @@ class UninusWaterDashboard extends HTMLElement {
       sliders.append(row);
       return { input, output, clear, alarmField };
     };
-    const refillMin = makeSlider("refill-min", "補水下限", 0, 5, 0.05);
-    const refillMax = makeSlider("refill-max", "補水上限", 0, 5, 0.05);
+    const refillMin = makeSlider("refill-min", "補水下限", 0, REFILL_MAX_M, 0.05);
+    const refillMax = makeSlider("refill-max", "補水上限", 0, REFILL_MAX_M, 0.05);
     const alarms = ALARM_FIELDS.map((fields, index) => {
       const { direction, level } = fields;
       const label = element("label", "zone-alarm-enable");
