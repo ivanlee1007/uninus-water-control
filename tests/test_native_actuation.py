@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import voluptuous as vol
 from homeassistant import auth, loader
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import Context, HomeAssistant, ServiceCall
@@ -268,6 +269,71 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["type"], FlowResultType.FORM)
             self.assertEqual(result["errors"], error)
             self.assertEqual(dict(self.entry.options), {})
+        self.assertEqual(self.effects, [])
+
+    async def test_native_options_and_start_accept_refill_at_1800_seconds(self):
+        await self.configure()
+        values = {"commission_refill": True, "commission_alarm": True, "confirm_device_cutoff": True}
+        for field, seconds in (("refill_max_runtime_seconds", 1801), ("alarm_max_runtime_seconds", 301)):
+            form = await self.tank_form()
+            with self.assertRaises(vol.Invalid):
+                await self.hass.config_entries.options.async_configure(
+                    form["flow_id"], self.tank_fields(**values, **{field: seconds})
+                )
+            self.hass.config_entries.options.async_abort(form["flow_id"])
+            self.assertEqual(dict(self.entry.options), {})
+            self.assertEqual(self.effects, [])
+        result = await self.submit_tank(**values, refill_max_runtime_seconds=1800, alarm_max_runtime_seconds=300)
+        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
+        await self.hass.async_block_till_done()
+        self.assertIsNotNone(self.registry.async_get_entity_id("button", DOMAIN, f"{self.tank}_refill_start"))
+        await self.wait_status("refill", phase="idle", max_runtime_seconds=1800, can_start=True)
+        await self.wait_status("alarm", phase="idle", max_runtime_seconds=300, can_start=True)
+        await self.press("refill", "start")
+        await self.next_call(self.refill, "on")
+        await self.wait_status("refill", phase="running", actual="on")
+        await self.press("refill", "stop")
+        await self.next_call(self.refill, "off")
+        await self.wait_status("refill", phase="idle", actual="off")
+        self.assertEqual(self.effects, [(self.refill, "on"), (self.refill, "off")])
+
+    async def test_native_options_reopens_the_saved_commissioning_for_this_tank_only(self):
+        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.wait_status("refill", phase="idle", max_runtime_seconds=60)
+        manager = self.hass.config_entries.options
+
+        def assert_suggestions(form, *, refill, alarm):
+            markers = {key.schema: key for key in form["data_schema"].schema}
+            self.assertIs(markers["commission_refill"].description["suggested_value"], refill)
+            self.assertIs(markers["commission_alarm"].description["suggested_value"], alarm)
+            cutoff = markers["confirm_device_cutoff"]
+            self.assertIs(cutoff.default, vol.UNDEFINED)
+            self.assertFalse((cutoff.description or {}).get("suggested_value", False))
+
+        form = await self.tank_form()
+        assert_suggestions(form, refill=True, alarm=False)
+        rejected = await manager.async_configure(
+            form["flow_id"], self.tank_fields(commission_refill=False, commission_alarm=True)
+        )
+        self.assertEqual(rejected["errors"], {"confirm_device_cutoff": "cutoff_required"})
+        assert_suggestions(rejected, refill=False, alarm=True)
+        manager.async_abort(rejected["flow_id"])
+
+        spare = self.registry.async_get_or_create("sensor", "test_probe", "spare", suggested_object_id="spare")
+        self.hass.states.async_set(spare.entity_id, "1.25", {"unit_of_measurement": "m"})
+        menu = await manager.async_init(self.entry.entry_id)
+        zone_form = await manager.async_configure(menu["flow_id"], {"next_step_id": "add_tank"})
+        zone_id = self.entry.data["zones"][0]["id"]
+        add = await manager.async_configure(zone_form["flow_id"], {"zone_id": zone_id})
+        saved = await manager.async_configure(add["flow_id"], {"tank_name": "Uncommissioned", "level_sensor": spare.entity_id})
+        self.assertEqual(saved["type"], FlowResultType.CREATE_ENTRY, saved)
+        await self.hass.async_block_till_done()
+        original = self.tank
+        self.tank, = (tank["id"] for tank in self.entry.options["zones"][0]["tanks"] if tank["id"] != original)
+        other = await self.tank_form()
+        assert_suggestions(other, refill=False, alarm=False)
+        manager.async_abort(other["flow_id"])
+        self.assertEqual(self.entry.options["manual"]["tank_id"], original)
         self.assertEqual(self.effects, [])
 
     async def test_max_runtime_sends_native_off(self):

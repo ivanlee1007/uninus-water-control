@@ -23,7 +23,15 @@ from .inventory import (
 )
 from .manual import DEFAULT_SECONDS, ROLES, output_conflicts, output_row, source_conflicts
 from .settings import LEGACY_PROVENANCE, PAIRS, Settings, SettingsError
-from .topology_lifecycle import MARK, VERSION as TOPOLOGY_VERSION, enrollment_fence, request_enrollment, valid_witness, witness
+from .topology_lifecycle import (
+    MARK,
+    MAX_RUNTIME_SECONDS,
+    VERSION as TOPOLOGY_VERSION,
+    enrollment_fence,
+    request_enrollment,
+    valid_witness,
+    witness,
+)
 
 LEVEL_SENSOR = "level_sensor"
 ENTITY_FIELDS = {LEVEL_SENSOR: "sensor", "refill_switch": "switch", "alarm_switch": "switch"}
@@ -768,15 +776,18 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
         fields = _tank_fields(values)
         if tank is not None:
+            show_saved_commissioning = user_input is None and manual.get("tank_id") == tank["id"]
             for role in ROLES:
                 field = f"commission_{role}"
-                fields[vol.Optional(field, description={"suggested_value": values.get(field, False)})] = (
-                    BooleanSelector()
-                )
+                enabled = bool(manual.get(role)) if show_saved_commissioning else values.get(field, False)
+                fields[vol.Optional(field, description={"suggested_value": enabled})] = BooleanSelector()
                 seconds = f"{role}_max_runtime_seconds"
                 saved = (manual.get(role) or {}).get("max_runtime_seconds", DEFAULT_SECONDS)
                 fields[vol.Optional(seconds, description={"suggested_value": values.get(seconds, saved)})] = (
-                    NumberSelector({"min": 1, "max": 300, "step": 1, "mode": "box", "unit_of_measurement": "s"})
+                    NumberSelector({
+                        "min": 1, "max": MAX_RUNTIME_SECONDS[role], "step": 1,
+                        "mode": "box", "unit_of_measurement": "s",
+                    })
                 )
             fields[vol.Optional("confirm_device_cutoff")] = BooleanSelector()
         return self.async_show_form(

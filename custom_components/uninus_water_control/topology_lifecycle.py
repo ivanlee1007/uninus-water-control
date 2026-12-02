@@ -9,6 +9,7 @@ from .inventory import AUTO_REFILL_CUTOFF, DISPLAY_SCALES, DOMAIN, legacy_invent
 
 MARK = 'topology_enrollment'
 VERSION = 2
+MAX_RUNTIME_SECONDS = {'refill': 1800, 'alarm': 300}
 _BOOT_FENCE: HassKey[dict[str, str]] = HassKey(f'{DOMAIN}.topology_boot_fence')
 
 
@@ -124,7 +125,7 @@ def validate_topology(topology, pair, number):
             binding = _fields(manual[role], fields, fields)
             if (not _uuid(binding['output']) or binding['output'] != tank.get(f'{role}_switch_registry_id')
                     or binding['cutoff_confirmed'] is not True or type(binding['max_runtime_seconds']) is not int
-                    or not 1 <= binding['max_runtime_seconds'] <= 300):
+                    or not 1 <= binding['max_runtime_seconds'] <= MAX_RUNTIME_SECONDS[role]):
                 _invalid()
             source = binding['source']
             if role == 'refill':

@@ -93,6 +93,21 @@ async def protected(root, entry_id, output_id):
             fresh = await request('get')
             actual = fresh['result']['zones'][0]['tanks'][0]
             assert actual['id'] == tank_id and actual['name'] == 'Commissioned' and actual['scale_max_m'] == 9
+
+        extended = await native_form()
+        result = await bank.options.async_configure(extended['flow_id'],
+            {**commissioning(True), 'refill_max_runtime_seconds': 1800})
+        recorded = json.loads(image.read_bytes())['data']['topology']['manual']['refill']
+        assert recorded['max_runtime_seconds'] == 1800, (result, recorded)
+        assert result['type'] is FlowResultType.CREATE_ENTRY and result['data'] is None, result
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.LOADED
+        reloaded = entry.runtime_data.roles['refill']
+        assert reloaded is not role and reloaded.binding.seconds == 1800 and reloaded.can_start()
+        reopened = await native_form()
+        field, = (key for key in reopened['data_schema'].schema if key.schema == 'refill_max_runtime_seconds')
+        assert field.description['suggested_value'] == 1800
+        bank.options.async_abort(reopened['flow_id'])
     finally:
         await hass.async_stop()
     assert calls == [] and core.read_bytes() == core_before

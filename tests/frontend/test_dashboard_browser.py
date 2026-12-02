@@ -513,15 +513,17 @@ def test_malformed_or_conflicting_projections_cannot_create_tiles(browser_page):
     assert page.evaluate("activity.events") == [["hass-more-info", {"entityId": "sensor.good"}]]
 
 
-def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(browser_page):
+@pytest.mark.parametrize("refill_seconds", (60, 1800))
+def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(browser_page, refill_seconds):
     page = browser_page
-    page.evaluate("""() => {
+    page.evaluate("""(refillSeconds) => {
         window.manual = (role, action, overrides = {}) => {
             const entity_id = `${action === 'status' ? 'sensor' : 'button'}.${role}_${action}`;
             return {entity_id, state: action === 'status' ? overrides.phase ?? 'idle' : 'unknown',
                 attributes: {uninus_water_manual: {version: 1, tank_id: id(1), role, action,
                     ...(action === 'status' ? {phase: 'idle', requested: 'off', actual: 'off',
-                        pending_on: false, pending_off: false, fault: null, max_runtime_seconds: 60,
+                        pending_on: false, pending_off: false, fault: null,
+                        max_runtime_seconds: role === 'refill' ? refillSeconds : 60,
                         can_start: true} : {}), ...overrides}}};
         };
         window.states = {'sensor.p1': projection(1), 'sensor.p2': projection(2)};
@@ -543,7 +545,7 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
         card.setConfig(card.constructor.getStubConfig());
         push();
         document.querySelector('#area').append(card);
-    }""")
+    }""", refill_seconds)
     tank = page.locator(f'[data-tank-id="{1:032x}"]')
     refill = tank.locator('[data-manual-role="refill"]')
     alarm = tank.locator('[data-manual-role="alarm"]')
@@ -555,6 +557,8 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     assert reset.is_hidden()
     details = tank.locator(".diagnostics")
     tank.locator(".diagnostics-toggle").click()
+    refill_details = details.locator('[data-control-details="refill"]')
+    assert refill_details.get_by_text(f"運轉上限：{refill_seconds} 秒", exact=True).is_visible()
     assert details.get_by_text("要求：關", exact=True).count() == 2
     assert page.locator(f'[data-tank-id="{2:032x}"]').get_by_role("button", name="開始", exact=True).is_disabled()
     start.click()
@@ -612,6 +616,14 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     assert tank.get_by_role("button", name="解除故障鎖定", exact=True).is_disabled()
     assert start.is_disabled()
     assert refill.get_by_role("button", name="停止", exact=True).is_enabled()
+    alarm_details = details.locator('[data-control-details="alarm"]')
+    assert alarm_details.get_by_text("運轉上限：60 秒", exact=True).is_visible()
+    page.evaluate("""() => {
+        states['sensor.alarm_status'] = manual('alarm', 'status', {max_runtime_seconds: 301});
+        push();
+    }""")
+    assert alarm_details.get_by_text("運轉上限：未知", exact=True).is_visible()
+    assert details.get_by_text("運轉上限：301 秒", exact=True).count() == 0
     page.evaluate("""() => {
         states['sensor.alarm_status'] = {...states['sensor.alarm_status'], state: 'unavailable'};
         push();
