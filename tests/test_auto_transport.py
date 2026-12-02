@@ -1,0 +1,184 @@
+"""Automatic mode's real Core websocket and level-state projection."""
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from homeassistant.core import callback
+
+from custom_components.uninus_water_control.settings import SettingsError
+
+from test_native_card_settings import SettingsFixture
+
+
+class TestAutoTransport(SettingsFixture, IsolatedAsyncioTestCase):
+    async def boot(self):
+        await super().boot()
+        for name in ("synthetic_refill", "synthetic_alarm"):
+            row = self.registry.async_get_or_create("switch", "p4_synthetic", name, suggested_object_id=name)
+            self.hass.states.async_set(row.entity_id, "off")
+
+    async def client(self, group="system-admin"):
+        request, user = await super().client(group)
+
+        async def auto_request(command, **fields):
+            return await request(command, type=f"uninus_water_control/{command}", **fields)
+
+        return auto_request, user
+
+    async def test_legacy_tank_defaults_to_manual_in_ws_and_level_projection(self):
+        request, _ = await self.client()
+        response = await request("auto/get")
+        self.assertTrue(response["success"], response)
+        tank, = response["result"]["tanks"]
+        self.assertEqual(tank["id"], self.tank)
+        self.assertIs(tank["enabled"], False)
+        self.assertIs(tank["mode_confirmed"], True)
+        self.assertIs(tank["requires_cutoff"], True)
+        level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
+        snapshot = self.hass.states.get(level).attributes["uninus_water_auto"]
+        self.assertEqual(snapshot, {k: v for k, v in tank.items() if k != "id"})
+        self.assertEqual(self.calls, [])
+
+    async def test_non_admin_cannot_read_private_auto_transport_or_change_mode(self):
+        request, _ = await self.client("system-users")
+        for command, fields in (("auto/get", {}), ("auto/set", {"tank_id": self.tank, "enabled": True})):
+            reply = await request(command, **fields)
+            self.assertFalse(reply["success"], reply)
+            self.assertEqual(reply["error"]["code"], "unauthorized")
+        self.assertEqual(self.calls, [])
+
+    async def configure_refill(self):
+        @callback
+        def confirm(call):
+            self.calls.append(call)
+            self.hass.states.async_set(call.data["entity_id"], call.service.removeprefix("turn_"))
+
+        for service in ("turn_on", "turn_off"):
+            self.hass.services.async_register("switch", service, confirm)
+        settings, _ = await super().client()
+        result = (await settings("get"))["result"]
+        reply = await settings("save", **self.compare(result), changes={"zones": [
+            {"id": self.zone["id"], "refill": [1.5, 2]},
+        ]})
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(self.calls, [])
+
+        auto, _ = await self.client()
+        return auto
+
+    async def test_new_refill_requires_affirmative_cutoff_before_actuation(self):
+        auto = await self.configure_refill()
+        for confirmation in ({}, {"cutoff_confirmed": False}, {"cutoff_confirmed": 1}):
+            reply = await auto("auto/set", tank_id=self.tank, enabled=True, **confirmation)
+            self.assertFalse(reply["success"], reply)
+            self.assertEqual(self.calls, [])
+        self.assertEqual((await auto("auto/set", tank_id=self.tank, enabled=True))["error"]["code"],
+                         "auto_cutoff_required")
+
+    async def test_mode_write_drives_bound_switch_then_confirms_off_before_manual(self):
+        auto = await self.configure_refill()
+        reply = await auto("auto/set", tank_id=self.tank, enabled=True, cutoff_confirmed=True)
+        self.assertTrue(reply["success"], reply)
+        self.assertIs(reply["result"]["tanks"][0]["requires_cutoff"], False)
+        await self.wait_for_state("switch.synthetic_refill", "on")
+        self.assertEqual((await auto("auto/get"))["result"]["tanks"][0]["refill_status"], "on")
+
+        reply = await auto("auto/set", tank_id=self.tank, enabled=False)
+        self.assertTrue(reply["success"], reply)
+        self.assertIs(reply["result"]["tanks"][0]["enabled"], False)
+        self.assert_state("switch.synthetic_refill", "off")
+        self.assertEqual([(call.service, call.data["entity_id"]) for call in self.calls], [
+            ("turn_on", "switch.synthetic_refill"), ("turn_off", "switch.synthetic_refill"),
+        ])
+
+    async def test_explicit_disable_stops_retained_output_without_live_settings(self):
+        auto = await self.configure_refill()
+        enabled = await auto("auto/set", tank_id=self.tank, enabled=True, cutoff_confirmed=True)
+        self.assertTrue(enabled["success"], enabled)
+        await self.wait_for_state("switch.synthetic_refill", "on")
+        settings = self.entry.runtime_data.settings
+        with (patch.object(settings, "topology_busy", True),
+              patch.object(settings, "async_read", side_effect=SettingsError("settings_unavailable")) as read,
+              patch.object(settings, "require_live", side_effect=SettingsError("settings_unavailable")) as live):
+            denied, _ = await self.client("system-users")
+            reply = await denied("auto/set", tank_id=self.tank, enabled=False)
+            self.assertEqual(reply["error"]["code"], "unauthorized")
+            self.assert_state("switch.synthetic_refill", "on")
+            reply = await auto("auto/set", tank_id=self.tank, enabled=False)
+            self.assertTrue(reply["success"], reply)
+            self.assertEqual(read.call_count, 0)
+            self.assertEqual(live.call_count, 0)
+        tank, = reply["result"]["tanks"]
+        self.assertIs(tank["enabled"], False)
+        self.assertIs(tank["mode_confirmed"], True)
+        self.assert_state("switch.synthetic_refill", "off")
+
+    async def test_enable_readback_failure_is_unknown_in_get_and_level_projection(self):
+        auto = await self.configure_refill()
+        runtime = self.entry.runtime_data.auto
+        read = runtime._read
+
+        async def fail_after_write():
+            if await read() is not None:
+                raise OSError("unreadable automatic Store")
+            return None
+
+        with patch.object(runtime, "_read", side_effect=fail_after_write):
+            enabled = await auto("auto/set", tank_id=self.tank, enabled=True, cutoff_confirmed=True)
+            self.assertEqual(enabled["error"]["code"], "readback_required")
+            get = await auto("auto/get")
+            self.assertTrue(get["success"], get)
+            self.assertIs(get["result"]["tanks"][0]["mode_confirmed"], False)
+            level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
+            projection = self.hass.states.get(level).attributes["uninus_water_auto"]
+            self.assertIs(projection["mode_confirmed"], False)
+            self.assertEqual(self.calls, [])
+
+        disabled = await auto("auto/set", tank_id=self.tank, enabled=False)
+        self.assertTrue(disabled["success"], disabled)
+        tank, = disabled["result"]["tanks"]
+        self.assertIs(tank["enabled"], False)
+        self.assertIs(tank["mode_confirmed"], True)
+
+    async def test_unreadable_automatic_store_does_not_prevent_off_or_claim_manual(self):
+        auto = await self.configure_refill()
+        enabled = await auto("auto/set", tank_id=self.tank, enabled=True, cutoff_confirmed=True)
+        self.assertTrue(enabled["success"], enabled)
+        await self.wait_for_state("switch.synthetic_refill", "on")
+        runtime = self.entry.runtime_data.auto
+        with (patch.object(runtime, "_read", side_effect=OSError("unreadable automatic Store")),
+              patch.object(runtime.store, "async_save", wraps=runtime.store.async_save) as save):
+            disabled = await auto("auto/set", tank_id=self.tank, enabled=False)
+            self.assertEqual(disabled["error"]["code"], "readback_required")
+            self.assert_state("switch.synthetic_refill", "off")
+            self.assertEqual(save.call_count, 0)
+            get = await auto("auto/get")
+            self.assertIs(get["result"]["tanks"][0]["mode_confirmed"], False)
+            self.assertIs(get["result"]["tanks"][0]["enabled"], True)
+
+    async def test_get_checks_durable_mode_instead_of_cached_selection(self):
+        auto = await self.configure_refill()
+        runtime = self.entry.runtime_data.auto
+        with patch.object(runtime, "_read", side_effect=OSError("unreadable automatic Store")):
+            get = await auto("auto/get")
+            self.assertIs(get["result"]["tanks"][0]["mode_confirmed"], False)
+
+    async def test_disable_write_failure_keeps_mode_unknown_until_durable_retry(self):
+        auto = await self.configure_refill()
+        enabled = await auto("auto/set", tank_id=self.tank, enabled=True, cutoff_confirmed=True)
+        self.assertTrue(enabled["success"], enabled)
+        await self.wait_for_state("switch.synthetic_refill", "on")
+        runtime = self.entry.runtime_data.auto
+        with patch.object(runtime.store, "async_save", side_effect=OSError("write failed")):
+            disabled = await auto("auto/set", tank_id=self.tank, enabled=False)
+            self.assertEqual(disabled["error"]["code"], "readback_required")
+            self.assert_state("switch.synthetic_refill", "off")
+            get = await auto("auto/get")
+            tank, = get["result"]["tanks"]
+            self.assertIs(tank["enabled"], True)
+            self.assertIs(tank["mode_confirmed"], False)
+
+        disabled = await auto("auto/set", tank_id=self.tank, enabled=False)
+        self.assertTrue(disabled["success"], disabled)
+        tank, = disabled["result"]["tanks"]
+        self.assertIs(tank["enabled"], False)
+        self.assertIs(tank["mode_confirmed"], True)

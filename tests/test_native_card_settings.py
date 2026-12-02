@@ -33,12 +33,12 @@ del PreviewFixture
 
 
 class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
-    async def test_divergent_stored_alarm_delays_use_low_delay_on_read_and_carry_forward(self):
+    async def test_divergent_legacy_pairs_are_preserved_without_delaying_alarms(self):
         request, _ = await self.client()
         zone_id = self.zone["id"]
         for delay in (60, sys.float_info.max):
             with self.subTest(delay=delay):
-                high_shadow = min(delay, 2_147_483_647)
+
                 settings = self.entry.runtime_data.settings
                 path = self.root / ".storage" / settings.store.key
                 base = (await request("get"))["result"]
@@ -47,6 +47,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 })
                 self.assertTrue(seeded["success"], seeded)
                 data = json.loads(path.read_bytes())["data"]
+                del data["zones"][0]["low_alarm_enabled"], data["zones"][0]["high_alarm_enabled"]
                 data["zones"][0].update(alarm=[1.5, delay], high_alarm=[1, 120])
                 await settings.store.async_save(data)
                 divergent = path.read_bytes()
@@ -59,16 +60,17 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 tank, = zone["tanks"]
                 for row in (zone, tank):
                     self.assertEqual(row["alarm"], [1.5, delay])
-                    self.assertEqual(row["high_alarm"], [1, high_shadow])
+                    self.assertEqual(row["high_alarm"], [1, 120])
+                    self.assertTrue(row["low_alarm_enabled"])
+                    self.assertTrue(row["high_alarm_enabled"])
                     self.assertEqual(row["refill"], [0.5, 2])
                 self.assertEqual(path.read_bytes(), divergent, "reading must not rewrite old Store bytes")
                 level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
                 attrs = self.hass.states.get(level).attributes
                 self.assertEqual(attrs["uninus_water_display"]["alarm"], (1.5, delay))
-                self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, high_shadow)})
-                alarms = self.entry.runtime_data.settings.platforms["binary_sensor"].entities
+                self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, 120)})
                 for kind in ("low", "high"):
-                    self.assertEqual(alarms[self.entity("binary_sensor", f"{kind}_level_alarm")]._delay, delay)
+                    self.assert_state(self.entity("binary_sensor", f"{kind}_level_alarm"), "on")
 
                 saved = await request("save", **self.compare(fresh["result"]), changes={
                     "tanks": [{"id": self.tank, "scale_max_m": 4}],
@@ -76,12 +78,13 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 self.assertTrue(saved["success"], saved)
                 row, = json.loads(path.read_bytes())["data"]["zones"]
                 self.assertEqual(row, {"id": zone_id, "refill": [0.5, 2],
-                                       "alarm": [1.5, delay], "high_alarm": [1, high_shadow]})
+                                       "alarm": [1.5, delay], "high_alarm": [1, 120],
+                                       "low_alarm_enabled": True, "high_alarm_enabled": True})
                 self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
                 self.assertEqual((await request("get"))["result"], saved["result"])
         self.assertEqual(self.calls, [])
 
-    async def assert_conflicting_legacy_pairs_do_not_save(self, edit):
+    async def assert_invalid_alarm_changes_do_not_save(self, edit):
         request, _ = await self.client()
         zone_id = self.zone["id"]
         initial = (await request("get"))["result"]
@@ -103,11 +106,11 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual(fresh["result"], base)  # Includes unchanged revision and source token.
         self.assertEqual(self.calls, [])
 
-    async def test_conflicting_legacy_high_only_pair_is_rejected_before_persistence(self):
-        await self.assert_conflicting_legacy_pairs_do_not_save({"high_alarm": [3, 7]})
+    async def test_enable_with_clear_is_rejected_before_persistence(self):
+        await self.assert_invalid_alarm_changes_do_not_save({"high_alarm": None, "high_alarm_enabled": True})
 
-    async def test_conflicting_legacy_both_pairs_are_rejected_before_persistence(self):
-        await self.assert_conflicting_legacy_pairs_do_not_save({"alarm": [1.5, 7], "high_alarm": [2, 9]})
+    async def test_non_boolean_enable_is_rejected_before_persistence(self):
+        await self.assert_invalid_alarm_changes_do_not_save({"low_alarm_enabled": 1})
 
     async def test_compatible_legacy_alarm_pair_writes_preserve_explicit_pairs(self):
         request, _ = await self.client()
@@ -116,7 +119,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         base = (await request("get"))["result"]
         for edit, low, high in (
             ({"high_alarm": [2, 14]}, None, [2, 14]),
-            ({"alarm": [1, 20]}, [1, 20], [2, 20]),
+            ({"alarm": [1, 20]}, [1, 20], [2, 14]),
             ({"high_alarm": [3, 20]}, [1, 20], [3, 20]),
             ({"alarm": [1, 20], "high_alarm": [3, 20]}, [1, 20], [3, 20]),
             ({"alarm": None}, None, [3, 20]),
@@ -127,12 +130,13 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 self.assertTrue(reply["success"], reply)
                 base = reply["result"]
                 row, = json.loads(path.read_bytes())["data"]["zones"]
-                self.assertEqual(row, {"id": zone_id, "refill": None, "alarm": low, "high_alarm": high})
+                self.assertEqual(row, {"id": zone_id, "refill": None, "alarm": low, "high_alarm": high,
+                                       "low_alarm_enabled": low is not None, "high_alarm_enabled": True})
                 self.assertEqual(base["zones"][0]["alarm"], low)
                 self.assertEqual(base["zones"][0]["high_alarm"], high)
         self.assertEqual(self.calls, [])
 
-    async def test_flat_shared_delay_restarts_both_native_alarm_timers(self):
+    async def test_flat_alarm_edit_only_changes_selected_native_preview(self):
         request, _ = await self.client()
         zone_id = self.zone["id"]
         effects = []
@@ -149,39 +153,29 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         settings = self.entry.runtime_data.settings
         platform = settings.platforms["binary_sensor"]
         low, high = (platform.entities[entity_id] for entity_id in ids)
-        low_timer, high_timer = low._cancel_timer, high._cancel_timer
-        self.assertIsNotNone(low_timer)
-        self.assertIsNotNone(high_timer)
-        self.assertIsNot(low_timer, high_timer)
-
-        changed_low = await save(original, alarm_lower_m=1.6)
-        self.assertIsNot(low._cancel_timer, low_timer)
-        self.assertIs(high._cancel_timer, high_timer)
-        previous = [alarm._interval for alarm in (low, high)]
-
-        updated = await save(changed_low, alarm_delay_seconds=1)
+        self.assert_state(ids[0], "on")
+        self.assert_state(ids[1], "on")
+        updated = await save(original, alarm_lower_m=1.2)
         self.assertEqual((await request("get"))["result"], updated)
         zone, = updated["zones"]
         tank, = zone["tanks"]
         for row in (zone, tank):
-            self.assertEqual(row["alarm"], [1.6, 1])
-            self.assertEqual(row["high_alarm"], [1, 1])
+            self.assertEqual(row["alarm"], [1.2, 60])
+            self.assertEqual(row["high_alarm"], [1, 60])
             self.assertTrue({"alarm_lower_m", "high_alarm_upper_m", "alarm_delay_seconds"}.isdisjoint(row))
         path = self.root / ".storage" / settings.store.key
         self.assertEqual(json.loads(path.read_bytes())["data"]["zones"], [
-            {"id": zone_id, "refill": None, "alarm": [1.6, 1], "high_alarm": [1, 1]},
+            {"id": zone_id, "refill": None, "alarm": [1.2, 60], "high_alarm": [1, 60],
+             "low_alarm_enabled": True, "high_alarm_enabled": True},
         ])
         level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
         attrs = self.hass.states.get(level).attributes
-        self.assertEqual(attrs["uninus_water_display"]["alarm"], (1.6, 1))
-        self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, 1)})
-        self.assertIsNotNone(low._interval)
-        self.assertIsNotNone(high._interval)
-        self.assertIsNot(low._interval, high._interval)
-        for alarm, old, entity_id in zip((low, high), previous, ids, strict=True):
-            self.assertIsNot(alarm._interval, old)
-            self.assert_state(entity_id, "off")
-        await asyncio.gather(*(self.wait_for_state(entity_id, "on") for entity_id in ids))
+        self.assertEqual(attrs["uninus_water_display"]["alarm"], (1.2, 60))
+        self.assertEqual(attrs["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1, 60)})
+        self.assertIs(platform.entities[ids[0]], low)
+        self.assertIs(platform.entities[ids[1]], high)
+        self.assert_state(ids[0], "off")
+        self.assert_state(ids[1], "on")
         self.assertEqual(effects, [])
         self.assertEqual(self.calls, [])
 
@@ -193,12 +187,11 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         base = (await request("get"))["result"]
         for edit, low, high in (
             ({"high_alarm_upper_m": 2}, None, [2, 1]),
-            ({"alarm_delay_seconds": 2_147_483_647}, None, [2, 2_147_483_647]),
-            ({"alarm_lower_m": 1}, [1, 2_147_483_647], [2, 2_147_483_647]),
-            ({"alarm_lower_m": None, "alarm_delay_seconds": 9}, None, [2, 9]),
+            ({"alarm_lower_m": 1}, [1, 1], [2, 1]),
+            ({"alarm_lower_m": None}, None, [2, 1]),
             ({"high_alarm_upper_m": None}, None, None),
-            ({"alarm_lower_m": 0, "high_alarm_upper_m": 3, "alarm_delay_seconds": 11}, [0, 11], [3, 11]),
-            ({"high_alarm_upper_m": None}, [0, 11], None),
+            ({"alarm_lower_m": 0, "high_alarm_upper_m": 3}, [0, 1], [3, 1]),
+            ({"high_alarm_upper_m": None}, [0, 1], None),
         ):
             with self.subTest(edit=edit):
                 previous = base
@@ -207,18 +200,18 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 base = reply["result"]
                 self.assertEqual(base["source_snapshot"], previous["source_snapshot"])
                 row, = json.loads(path.read_bytes())["data"]["zones"]
-                expected = {"refill": None, "alarm": low}
+                expected = {"refill": None, "alarm": low, "low_alarm_enabled": low is not None,
+                            "high_alarm_enabled": high is not None}
                 if high is not None:
                     expected["high_alarm"] = high
                 self.assertEqual(row, {"id": zone_id, **expected})
                 zone, = base["zones"]
                 tank, = zone["tanks"]
                 for projected in (zone, tank):
-                    self.assertEqual({k: projected[k] for k in projected.keys() & {"refill", "alarm", "high_alarm"}},
-                                     expected)
+                    self.assertEqual({k: projected[k] for k in expected}, expected)
                 if previous["revision"] != base["revision"]:
                     stale = await request("save", **self.compare(previous), changes={
-                        "zones": [{"id": zone_id, "alarm_delay_seconds": 8}],
+                        "zones": [{"id": zone_id, "low_alarm_enabled": False}],
                     })
                     self.assertEqual(self.error(stale), "stale_revision")
                 self.assertEqual((await request("get"))["result"], base)
@@ -237,8 +230,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         physical = path.read_bytes()
         for edit in (
             {"alarm": None, "alarm_delay_seconds": 5},
-            {"high_alarm": [2, 7], "alarm_lower_m": None},
-            {"alarm": [1, 7], "high_alarm_upper_m": 2},
+            {"high_alarm": [2, 7], "high_alarm_upper_m": 2},
+            {"alarm": [1, 7], "alarm_lower_m": None},
             {"alarm_lower_m": False},
             {"alarm_lower_m": 2**53},
             {"high_alarm_upper_m": "2"},
@@ -480,12 +473,9 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         self.set_depth("0.2")
         alarm_id = self.entity("binary_sensor", "low_level_alarm")
-        await self.wait_for_state(alarm_id, "off")
+        await self.wait_for_state(alarm_id, "on")
         owner = self.entry.runtime_data
         alarm = owner.settings.platforms["binary_sensor"].entities[alarm_id]
-        timer, interval = alarm._cancel_timer, alarm._interval
-        self.assertIsNotNone(timer)
-        self.assertIsNotNone(interval)
         source_data, source_options = self.entry.data, self.entry.options
         level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
         effects = []
@@ -520,8 +510,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"], {
             "version": 1, "scale_max_m": 3.0, "alarm": tuple(pair),
         })
-        self.assertIs(alarm._cancel_timer, timer)
-        self.assertIs(alarm._interval, interval)
+        self.assertIs(owner.settings.platforms["binary_sensor"].entities[alarm_id], alarm)
+        self.assert_state(alarm_id, "on")
 
         # Explicit writes remain bounded, even echoing the exact same legacy value.
         for changes in (
@@ -548,11 +538,11 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual(dict(self.entry.data), data)
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"]["alarm"], tuple(pair))
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"]["scale_max_m"], 3.0)
-        self.assert_state(alarm_id, "off")
+        self.assert_state(alarm_id, "on")
         self.assertEqual(path.read_bytes(), physical)
         self.assertEqual(self.calls, [])
 
-    async def test_update_restarts_only_alarm_with_changed_effective_pair(self):
+    async def test_updated_zone_threshold_is_immediately_applied_to_each_peer(self):
         manager = self.hass.config_entries.options
         self.set_depth("0.3")
         peer_source = self.register_probe("peer", "peer_depth")
@@ -574,19 +564,17 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         platform = owner.settings.platforms["binary_sensor"]
         first = platform.entities[self.entity("binary_sensor", "low_level_alarm")]
         other = platform.entities[self.entity("binary_sensor", "low_level_alarm", tank=peer)]
-        first_interval, second_interval, second_timer = first._interval, other._interval, other._cancel_timer
-        self.assertIsNotNone(first_interval)
-        self.assertIsNotNone(second_interval)
+        self.assert_state(first.entity_id, "on")
+        self.assert_state(other.entity_id, "on")
         saved = await request("save", **self.compare(saved["result"]), changes={"zones": [
-            {"id": self.zone["id"], "alarm": [1, 61]},
+            {"id": self.zone["id"], "alarm_lower_m": 0.4},
         ]})
         self.assertTrue(saved["success"], saved)
         zone = saved["result"]["zones"][0]
-        self.assertEqual(zone["alarm"], [1, 61])
-        # Zone-shared policy: every tank in the zone sees its effective pair changed.
-        self.assertIsNot(first._interval, first_interval)
-        self.assertIsNot(other._interval, second_interval)
-        self.assertIsNot(other._cancel_timer, second_timer)
+        self.assertEqual(zone["alarm"], [0.4, 60])
+        await self.hass.async_block_till_done()
+        self.assert_state(first.entity_id, "on")
+        self.assert_state(other.entity_id, "off")
         self.assertIs(self.entry.runtime_data, owner)
         self.assertEqual(self.calls, [])
 

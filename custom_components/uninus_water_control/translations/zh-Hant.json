@@ -129,7 +129,8 @@
           "refill_upper_m": "補水上限（公尺）",
           "alarm_lower_m": "低液位告警門檻",
           "high_alarm_upper_m": "高液位告警門檻",
-          "alarm_delay_seconds": "共用告警延遲",
+          "low_alarm_enabled": "啟用低液位告警",
+          "high_alarm_enabled": "啟用高液位告警",
           "clear_alarm_thresholds": "清除已儲存的告警門檻"
         },
         "data_description": {
@@ -143,9 +144,9 @@
       "invalid_switch": "請選擇開關實體，或將此欄位留空。",
       "own_level_sensor": "請選擇來源感測器，勿選擇由此整合建立的水位感測器。",
       "confirm_required": "請開啟確認選項，才能移除所選項目。",
-      "invalid_parameters": "請輸入有效參數。補水下限須小於上限。新的告警門檻須介於 0 至 5 公尺，共用延遲須介於 1 至 60 整數秒。液位圖量程須大於零。",
-      "alarm_delay_requires_threshold": "延遲未儲存。請至少設定一個告警門檻；若要清除兩個門檻，請勿修改延遲。",
-      "legacy_alarm_delay_requires_replacement": "低告警門檻未清除。若要保留高告警，請先選擇 1 至 60 秒的新共用延遲，再清除低告警門檻。",
+      "invalid_parameters": "請輸入有效參數。補水下限須小於上限。新的告警門檻須介於 0 至 5 公尺。液位圖量程須大於零。",
+      "low_alarm_enabled_requires_threshold": "請先設定低液位門檻，再啟用告警。",
+      "high_alarm_enabled_requires_threshold": "請先設定高液位門檻，再啟用告警。",
       "one_manual_tank": "請先停用另一水箱的手動控制，再啟用此水箱。",
       "cutoff_required": "啟用前請先驗證輸出為獨用，且裝置具備獨立關斷保護。",
       "registered_output_required": "請選擇已登錄且啟用的開關。不可使用已知的虛擬開關或群組。",
@@ -165,6 +166,7 @@
       "readback_required": "無法確認寫入結果，不會套用舊設定。請保持裝置側關斷，先確認控制器狀態，再決定是否重試。",
       "configuration_changed": "此表單開啟後，設定已變更。請重新開啟「設定」並再試一次。",
       "manual_outputs_unsettled": "請先停止手動控制，並等待關閉回報及未完成指令，再編輯設定。",
+      "auto_enabled": "請先將受影響水桶切回手動，並確認輸出已關閉，再修改綁定或移除水桶。",
       "invalid_target": "所選區域或水箱不存在。",
       "minimum_zones": "控制器必須至少包含一個區域。",
       "minimum_tanks": "每個區域必須至少包含一個水箱。若要移除整個區域，請使用「移除區域」。"

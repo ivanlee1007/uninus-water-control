@@ -2,6 +2,7 @@ const TAG = "uninus-water-dashboard";
 const DOMAIN = "uninus_water_control";
 const ATTRIBUTE = "uninus_water_dashboard";
 const MANUAL = "uninus_water_manual";
+const AUTO = "uninus_water_auto";
 const PREVIEW = "uninus_water_thresholds";
 const PREVIEW_KEYS = ["version", "zone_id", "tank_id", "kind"];
 
@@ -35,11 +36,15 @@ const REFILL_LABEL = {
   unavailable: "補水預覽無法取得",
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
-const alarmPatchFields = (low, high) => ({
-  alarm_lower_m: low?.[0] ?? null,
-  high_alarm_upper_m: high?.[0] ?? null,
-  // Prefer low when reading legacy snapshots with different delays.
-  alarm_delay_seconds: low?.[1] ?? high?.[1] ?? null,
+const ALARM_FIELDS = [
+  { level: "alarm_lower_m", flag: "low_alarm_enabled", direction: "低", sign: "<" },
+  { level: "high_alarm_upper_m", flag: "high_alarm_enabled", direction: "高", sign: ">" },
+];
+const alarmPatchFields = ({ alarm, high_alarm, low_alarm_enabled, high_alarm_enabled }) => ({
+  alarm_lower_m: alarm?.[0] ?? null,
+  high_alarm_upper_m: high_alarm?.[0] ?? null,
+  low_alarm_enabled: low_alarm_enabled ?? !!alarm,
+  high_alarm_enabled: high_alarm_enabled ?? !!high_alarm,
 });
 const alarmPreviewLabel = (direction, state, rule) => `${direction}液位告警${state === "on" ? "中" : state === "off" ? "未觸發" :
   state === "unavailable" || rule ? "預覽無法取得" : "未設定"}`;
@@ -71,6 +76,9 @@ const STYLE = `
   }
   *, *::before, *::after { box-sizing:border-box; }
   [hidden] { display:none !important; }
+  .auto-mode { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }
+  .auto-mode [role=switch][aria-checked=true] { background:var(--good-bg); color:var(--good); }
+  .auto-mode .dim { overflow-wrap:anywhere; }
   h2,h3,p { margin:0; }
   h2 { font-size:16px; font-weight:750; }
   h3 { font-size:14.5px; font-weight:750; letter-spacing:-.005em; }
@@ -169,6 +177,7 @@ const STYLE = `
   .zone-thresholds-sliders { display:grid; gap:2px; }
   .zone-thresholds-row { display:grid; grid-template-columns:86px minmax(0,1fr) 74px; align-items:center; gap:10px; margin:8px 0; }
   .zone-thresholds-row.clearable { grid-template-columns:86px minmax(0,1fr) 55px auto; }
+  .zone-alarm-enable { display:flex; align-items:center; gap:6px; min-height:32px; }
   .zone-thresholds-row label { font-size:12px; color:var(--muted-line); font-weight:650; white-space:nowrap; }
   .zone-thresholds-row input[type=range] { padding:0; min-height:30px; accent-color:var(--accent); width:100%; border:0; background:transparent; cursor:pointer; }
   .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
@@ -259,16 +268,20 @@ function displayFrom(entity, state) {
   if (state.entity_id !== entity) return {};
   const wire = state.attributes?.uninus_water_display;
   const high = state.attributes?.uninus_water_high_alarm;
+  const flags = state.attributes?.uninus_water_alarm_enabled;
+  const enabled = Object.fromEntries(ALARM_FIELDS.flatMap(({ flag }) =>
+    typeof flags?.[flag] === "boolean" ? [[flag, flags[flag]]] : []));
   const highAlarm = high && typeof high === "object" && !Array.isArray(high) && high.version === 1 &&
     Object.keys(high).length === 2 && Object.hasOwn(high, "version") && Object.hasOwn(high, "high_alarm") &&
     validReadPair("high_alarm", high.high_alarm) ? high.high_alarm ?? undefined : undefined;
   if (!wire || typeof wire !== "object" || Array.isArray(wire) || wire.version !== 1 ||
-      Object.keys(wire).some((key) => !["version", "scale_max_m", "refill", "alarm"].includes(key))) return { highAlarm };
+      Object.keys(wire).some((key) => !["version", "scale_max_m", "refill", "alarm"].includes(key))) return { highAlarm, ...enabled };
   return {
     scale: Number.isFinite(wire.scale_max_m) && wire.scale_max_m > 0 ? wire.scale_max_m : undefined,
     refill: validReadPair("refill", wire.refill) ? wire.refill ?? undefined : undefined,
     alarm: validReadPair("alarm", wire.alarm) ? wire.alarm ?? undefined : undefined,
     highAlarm,
+    ...enabled,
   };
 }
 
@@ -353,10 +366,9 @@ function updateGauge(slot, depth, display, running) {
 
 function relationText(depth, display, refill, alarm) {
   if (!depth) return UNAVAILABLE;
-  // The comparison and delayed preview are separate: a low reading does not
-  // imply time-qualified alarm activity or that any physical output is ON.
-  if (display.alarm && depth.value <= display.alarm[0]) {
-    return depth.value < display.alarm[0] ? "↓ 低於告警門檻" : "↓ 達告警低門檻";
+  // A threshold comparison is not an enabled alarm or a physical output report.
+  if (display.alarm && display.low_alarm_enabled !== false && depth.value <= display.alarm[0]) {
+    return depth.value < display.alarm[0] ? "↓ 低於告警門檻" : "達告警低門檻（未觸發）";
   }
   if (display.refill && refill === "stop_threshold" && depth.value > display.refill[1]) return "↑ 高於補水門檻";
   if (display.refill && refill === "refill_threshold" && depth.value < display.refill[0]) return "↓ 低於補水門檻";
@@ -609,6 +621,32 @@ const stopObservation = (binding) => binding?.status && binding.buttons.stop
   ? `${binding.statusId}:${binding.buttons.stop}` : undefined;
 const settledOff = (status) => status && (status.phase === "idle" || status.phase === "fault") &&
   status.requested === "off" && status.actual === "off" && !status.pending_on && !status.pending_off;
+const autoFrom = (value) => typeof value?.enabled === "boolean" ? value : undefined;
+const AUTO_REPORT = { ...REPORT, ...PHASE_LABEL, ...FAULT_TEXT, disabled: "停用", not_configured: "未設定",
+  off_unconfirmed: "未確認關閉", rearm_required: "需要重新啟用" };
+const autoReport = (value) => typeof value === "string" && Object.hasOwn(AUTO_REPORT, value) ? AUTO_REPORT[value] : "未知";
+const AUTO_ERRORS = new Map([
+  ["auto_binding_invalid", "請檢查水位來源與輸出綁定。"],
+  ["auto_not_configured", "請先設定至少一種輸出及其門檻。"],
+  ["auto_cutoff_required", "請先確認設備具備獨立關斷保護。"],
+  ["auto_enabled", "已有自動控制使用該輸出，請先停用並確認關閉。"],
+  ["auto_manual_active", "請先結束手動操作並清除故障。"],
+  ["auto_off_unconfirmed", "輸出尚未確認關閉。"],
+]);
+
+function readAutoDto(value) {
+  if (!Array.isArray(value?.tanks)) throw settingsError("invalid_readback");
+  const tanks = new Map();
+  for (const row of value.tanks) {
+    if (!matchesId(row?.id, SETTINGS_ID) || tanks.has(row.id) || !autoFrom(row) ||
+        typeof row.refill_status !== "string" || typeof row.alarm_status !== "string" ||
+        ["requires_cutoff", "mode_confirmed"].some((key) => Object.hasOwn(row, key) && typeof row[key] !== "boolean")) {
+      throw settingsError("invalid_readback");
+    }
+    tanks.set(row.id, row);
+  }
+  return tanks;
+}
 
 class UninusWaterDashboard extends HTMLElement {
   #hass;
@@ -635,7 +673,13 @@ class UninusWaterDashboard extends HTMLElement {
   #zoneFlights = new Map();
   #zoneRetries = new Map();
   #zoneRetryTimers = new Map();
-  #settingsAuthority = new SettingsAuthority((denied) => this.#clearZoneSettings(denied));
+  #autoOwner;
+  #autoFlight;
+  #settingsAuthority = new SettingsAuthority((denied) => {
+    this.#clearZoneSettings(denied);
+    this.#autoOwner = undefined;
+    this.#render();
+  });
   #confirmation;
   #dialog;
 
@@ -716,7 +760,10 @@ class UninusWaterDashboard extends HTMLElement {
   setConfig(config) {
     const next = displayConfig(config);
     const detailsChanged = this.#config?.show_details !== next.show_details;
-    if (this.#config && !sameJson(scopeKey(this.#config), scopeKey(next))) this.#clearZoneSettings();
+    if (this.#config && !sameJson(scopeKey(this.#config), scopeKey(next))) {
+      this.#clearZoneSettings();
+      this.#autoOwner = undefined;
+    }
     this.#config = next;
     this.dataset.mode = next.display_mode;
     this.#shell.dataset.mode = next.display_mode;
@@ -750,6 +797,7 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.#autoOwner = undefined;
     this.#settingsAuthority.disconnect();
     for (const timer of this.#zoneRetryTimers.values()) clearTimeout(timer);
     this.#zoneRetryTimers.clear();
@@ -878,6 +926,7 @@ class UninusWaterDashboard extends HTMLElement {
         !buttons[action] || this.#busy(panel, action, buttons[action])) return false;
     // Stop is never gated on the status of ON or on a Start transport flight.
     if (action === "stop") return true;
+    if (action === "start" && this.#autoBlocksManual(panel.tankId, binding.tank.entity)) return false;
     if (!status) return false;
     const off = status.requested === "off" && status.actual === "off" && !status.pending_on &&
       !status.pending_off && !this.#busy(panel, "stop", buttons.stop) && !this.#busy(panel, "start", buttons.start);
@@ -887,6 +936,123 @@ class UninusWaterDashboard extends HTMLElement {
     if (action === "reset") return status.phase === "fault" && status.fault !== null && status.fault !== "restart_required";
     return status.phase === "idle" && status.fault === null && status.can_start && !!buttons.stop &&
       !this.#busy(panel, "reset", buttons.reset) && !this.#startInterlocks.has(manualSlot(panel));
+  }
+
+  #autoProjection(entity) {
+    return autoFrom(this.#hass?.states?.[entity]?.attributes?.[AUTO]);
+  }
+
+  #autoBlocksManual(id, entity) {
+    const owner = this.#autoOwner;
+    return owner?.rows?.get(id)?.enabled === true || this.#autoProjection(entity)?.enabled === true ||
+      this.#autoFlight?.id === id || owner?.errors.has(id) === true;
+  }
+
+  #syncAutoOwner(tanks) {
+    const hass = this.#hass;
+    if (!tanks.length || !this.#operationView() || !this.#zoneAuthorized()) {
+      this.#autoOwner = undefined;
+      return;
+    }
+    const key = [hass.user.id, ...this.#zoneTransport(), JSON.stringify(tanks.map(({ id, entity }) => [id, entity]).sort())];
+    if (!this.#autoOwner || key.some((value, index) => value !== this.#autoOwner.key[index])) {
+      this.#autoOwner = { key, errors: new Map() };
+    }
+    const owner = this.#autoOwner;
+    const projected = tanks.map(({ entity }) => {
+      const mode = this.#autoProjection(entity);
+      return mode ? [mode.enabled, mode.mode_confirmed] : null;
+    });
+    const signature = JSON.stringify(projected);
+    if (!this.#autoFlight && !owner.error && !owner.errors.size && projected.some((value) => value !== null) &&
+        signature !== owner.projection) {
+      owner.projection = signature;
+      void this.#requestAuto(owner);
+    }
+  }
+
+  async #requestAuto(owner, id, enabled, cutoffConfirmed = false) {
+    const current = () => this.isConnected && this.#autoOwner === owner && this.#operationView() && this.#zoneAuthorized();
+    if (!owner || !current() || this.#autoFlight) return;
+    this.#autoFlight = { owner, id };
+    // Keep an uncertain write interlocked until the explicit read succeeds.
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const entry = await discoverSettingsEntry(callWS);
+      if (!current()) return;
+      if (id) {
+        if (entry !== owner.entry) throw settingsError("scope_changed");
+        const result = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled,
+          ...(cutoffConfirmed ? { cutoff_confirmed: true } : {}) }));
+        if (!current()) return;
+        if (result.get(id)?.enabled !== enabled || result.get(id)?.mode_confirmed === false) throw settingsError("readback_required");
+      }
+      const rows = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: entry }));
+      if (!current()) return;
+      if (id && (rows.get(id)?.enabled !== enabled || rows.get(id)?.mode_confirmed === false)) throw settingsError("readback_required");
+      owner.rows = rows;
+      owner.entry = entry;
+      owner.error = undefined;
+      if (!id) owner.errors.clear();
+    } catch (error) {
+      if (current()) {
+        const message = id ? `無法確認自動模式；請重新讀取。${AUTO_ERRORS.get(error?.code) ?? ""}` :
+          settingsMessage(error, "無法讀取自動模式；請重試。");
+        if (id) owner.errors.set(id, message);
+        else owner.error = message;
+      }
+    } finally {
+      this.#autoFlight = undefined;
+      this.#render();
+    }
+  }
+
+  #autoView(slot, tank, refillBinding, alarmBinding) {
+    const owner = this.#autoOwner;
+    const saved = owner?.rows?.get(tank.id);
+    const projection = this.#autoProjection(tank.entity);
+    const mode = saved ?? projection;
+    const unconfirmed = saved?.mode_confirmed === false || projection?.mode_confirmed === false;
+    const pending = this.#autoFlight;
+    const denied = this.#settingsAuthority.denied && this.#operationView() && this.#hass?.user?.is_admin === true;
+    const error = owner?.errors.get(tank.id) ?? owner?.error ?? (denied ? "無法讀取自動模式：管理員權限未獲確認。" : undefined);
+    // Do not begin automatic operation over an in-flight or active manual run.
+    const manualBusy = [refillBinding, alarmBinding].some((binding) =>
+      binding && (!settledOff(binding.status) || binding.status.fault)) ||
+      [...this.#flights.values()].some((flight) => flight.tankId === tank.id) ||
+      ROLES.some((role) => this.#startInterlocks.has(manualSlot({ tankId: tank.id, role })));
+    const canChange = !!saved && !pending && (!error || saved.enabled || unconfirmed) &&
+      (unconfirmed || saved.enabled || !manualBusy);
+    const { autoMode, dip, autoStatus, autoFeedback, autoReload } = slot;
+    autoMode.hidden = !owner && !mode && !denied;
+    dip.hidden = !mode;
+    dip.disabled = !canChange;
+    dip.setAttribute("aria-label", `${tank.name} · DIP 自動控制`);
+    dip.setAttribute("aria-checked", String(!unconfirmed && mode?.enabled === true));
+    text(dip, unconfirmed ? "DIP：關閉自動" : mode?.enabled ? "DIP：自動" : "DIP：關閉");
+    autoReload.hidden = !owner || (!!saved && !error && !unconfirmed);
+    autoReload.disabled = !!pending;
+    const status = projection?.enabled === mode?.enabled ? projection ?? saved : saved;
+    text(autoStatus, unconfirmed ? "自動模式未確認" : !mode ? "自動模式未知" : mode.enabled
+      ? `自動補水：${autoReport(status?.refill_status)} · 自動告警：${autoReport(status?.alarm_status)}` : "純手動");
+    text(autoFeedback, pending && (pending.owner === owner && (!pending.id || pending.id === tank.id))
+      ? pending.id ? "正在儲存自動模式…" : "正在讀取自動模式…"
+      : error ?? (owner?.rows && !saved ? "無法取得此桶的自動設定。" : saved && !saved.enabled && manualBusy
+        ? "請先結束手動操作，再啟用自動模式。" : ""));
+    slot.toggleAuto = () => {
+      if (!canChange) return;
+      const enable = !unconfirmed && !saved.enabled;
+      const needsCutoff = enable && saved.requires_cutoff === true;
+      if (needsCutoff && !window.confirm("啟用後可能立即補水。請先確認此桶的補水設備具備不依賴 Home Assistant 的獨立關斷保護。確定已確認並啟用？")) return;
+      void this.#requestAuto(owner, tank.id, enable, needsCutoff);
+      this.#render();
+    };
+    slot.reloadAuto = () => {
+      if (autoReload.hidden || autoReload.disabled) return;
+      void this.#requestAuto(owner);
+      this.#render();
+    };
+    return !unconfirmed && mode?.enabled ? status : undefined;
   }
 
   #observeStart(panel, binding) {
@@ -1012,18 +1178,23 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   #zoneAlarmValues(state) {
-    const { alarm_lower_m: low, high_alarm_upper_m: high, alarm_delay_seconds: delay } = {
-      ...(state.saved ?? alarmPatchFields(state.live?.alarm, state.live?.highAlarm)),
-      ...state.draft,
-    };
-    return { low, high, delay: low === null && high === null ? null : delay ?? 1 };
+    const baseline = state.saved ?? alarmPatchFields({ ...state.live, high_alarm: state.live?.highAlarm });
+    const values = { ...baseline, ...state.draft };
+    for (const { level, flag } of ALARM_FIELDS) {
+      if (!Object.hasOwn(state.draft ?? {}, flag)) values[flag] = values[level] !== null && (baseline[level] === null || baseline[flag]);
+    }
+    return values;
   }
 
   #zoneChanges(state) {
-    const { delay } = this.#zoneAlarmValues(state);
-    return Object.fromEntries(Object.entries(state.draft ?? {}).filter(([key, value]) => key === "alarm_delay_seconds"
-      ? delay !== null && value !== (state.saved?.alarm_delay_seconds ?? 1)
-      : !sameJson(value, state.saved?.[key])));
+    const changes = { ...state.draft };
+    for (const { level, flag } of ALARM_FIELDS) {
+      const threshold = Object.hasOwn(changes, level) ? changes[level] : state.saved?.[level];
+      const implicit = threshold != null && (state.saved?.[level] === null || state.saved?.[flag]);
+      if (changes[flag] === implicit && changes[flag] === state.saved?.[flag]) delete changes[flag];
+    }
+    return Object.fromEntries(Object.entries(changes).filter(([key, value]) =>
+      ALARM_FIELDS.some(({ flag }) => flag === key) || !sameJson(value, state.saved?.[key])));
   }
 
   #zoneDraftIsDirty(state) {
@@ -1034,12 +1205,8 @@ class UninusWaterDashboard extends HTMLElement {
   #syncZoneThresholds(state) {
     const saved = state.saved, draft = state.draft;
     const refillShow = draft?.refill ?? state.live?.refill ?? saved?.refill;
-    const { low, high, delay } = this.#zoneAlarmValues(state);
+    const alarms = this.#zoneAlarmValues(state);
     text(state.chipRefillValue, refillShow ? chipRefillText(refillShow) : "未設定");
-    text(state.chipAlarmValue, low === null ? "未設定" : `≤ ${low} m`);
-    text(state.chipHighAlarmValue, high === null ? "未設定" : `≥ ${high} m`);
-    state.chipDelay.hidden = delay === null;
-    text(state.chipDelayValue, delay === null ? "" : `${delay} 秒`);
     text(state.summaryLabel, this.#zoneDraftIsDirty(state) ? "共用門檻（草稿）" : "共用門檻");
     if (refillShow) {
       state.sliders[0].output.textContent = `${refillShow[0].toFixed(2)} m`;
@@ -1048,10 +1215,14 @@ class UninusWaterDashboard extends HTMLElement {
       state.sliders[0].output.textContent = "— m";
       state.sliders[1].output.textContent = "— m";
     }
-    for (const [slider, value] of [[state.alarmMin, low], [state.alarmMax, high], [state.alarmDelay, delay]]) {
-      const unit = slider === state.alarmDelay ? "s" : "m";
-      const shown = value === null ? "未設定" : `${value} ${unit}`;
-      text(slider.output, value === null ? `— ${unit}` : shown);
+    for (const { slider, checkbox, chip, chipOff, level, flag, sign } of state.alarms) {
+      const value = alarms[level];
+      const shown = value === null ? "未設定" : `${value} m`;
+      text(chip, value === null ? "未設定" : `${sign} ${value} m`);
+      chipOff.hidden = value === null || alarms[flag] || (!state.saved && typeof state.live?.[flag] !== "boolean");
+      checkbox.indeterminate = !state.saved && value !== null && typeof state.live?.[flag] !== "boolean";
+      checkbox.checked = !!state.saved && alarms[flag];
+      text(slider.output, value === null ? "— m" : shown);
       slider.input.setAttribute("aria-valuetext", shown);
     }
   }
@@ -1060,9 +1231,7 @@ class UninusWaterDashboard extends HTMLElement {
     const saved = state.saved;
     state.sliders[0].input.value = String(saved?.refill?.[0] ?? 0);
     state.sliders[1].input.value = String(saved?.refill?.[1] ?? 0);
-    state.alarmMin.input.value = String(saved?.alarm_lower_m ?? 0);
-    state.alarmMax.input.value = String(saved?.high_alarm_upper_m ?? 0);
-    state.alarmDelay.input.value = String(saved?.alarm_delay_seconds ?? 1);
+    for (const { slider, level } of state.alarms) slider.input.value = String(saved?.[level] ?? 0);
     this.#syncZoneThresholds(state);
   }
 
@@ -1072,14 +1241,16 @@ class UninusWaterDashboard extends HTMLElement {
 
   #renderZoneThresholdsControls(state) {
     const editing = this.#zoneEditing(state);
-    const { low, high, delay } = this.#zoneAlarmValues(state);
+    const alarms = this.#zoneAlarmValues(state);
     const { complete: scaled } = this.#zoneScale(state);
     for (const s of state.sliders) {
       const refillSlider = s === state.sliders[0] || s === state.sliders[1];
-      s.input.disabled = !editing || (refillSlider && !scaled) || (s === state.alarmDelay && delay === null);
+      s.input.disabled = !editing || (refillSlider && !scaled);
     }
-    state.alarmMin.clear.disabled = !editing || low === null;
-    state.alarmMax.clear.disabled = !editing || high === null;
+    for (const { checkbox, slider, level } of state.alarms) {
+      checkbox.disabled = !editing;
+      slider.clear.disabled = !editing || alarms[level] === null;
+    }
     const validation = this.#zoneValidation(state);
     state.save.disabled = !editing || state.blocked || !this.#zoneDraftIsDirty(state) || !!validation;
     state.cancel.disabled = !editing || !this.#zoneDraftIsDirty(state);
@@ -1088,7 +1259,7 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   #zoneValidation(state) {
-    const { low, high, delay } = this.#zoneAlarmValues(state);
+    const alarms = this.#zoneAlarmValues(state);
     const changes = this.#zoneChanges(state);
     if (changes.refill) {
       const { cap, complete } = this.#zoneScale(state);
@@ -1099,15 +1270,14 @@ class UninusWaterDashboard extends HTMLElement {
         return `補水門檻不能超出桶水位量程（0–${cap} m）；請調低門檻，或先在「每桶量程」增大量程。`;
       }
     }
-    if (low === null && high !== null && delay > MAX_ALARM_DELAY) {
-      return "保留高告警時，請先選擇新的告警延遲，再清除低告警門檻。";
-    }
+    const missing = ALARM_FIELDS.find(({ level, flag }) => alarms[flag] && alarms[level] === null);
+    if (missing) return `請先設定${missing.direction}液位告警門檻。`;
     const valid = Object.entries(changes).every(([key, value]) => {
       if (key === "refill") return validWriteRefill(value);
-      if (key === "alarm_delay_seconds") return Number.isInteger(value) && value >= 1 && value <= 60;
+      if (ALARM_FIELDS.some(({ flag }) => key === flag)) return typeof value === "boolean";
       return value === null || (Number.isFinite(value) && value >= 0 && value <= 5);
     });
-    return valid ? "" : "請輸入有效的下限/上限與正整數延遲。";
+    return valid ? "" : "請輸入有效的下限與上限。";
   }
 
   #zoneScale(state) {
@@ -1148,7 +1318,7 @@ class UninusWaterDashboard extends HTMLElement {
       const savedZone = dto.zones.find((z) => z.id === state.zoneId);
       if (!savedZone) throw settingsError("entry_not_loaded");
       state.saved = { entry, revision: dto.revision, source_snapshot: dto.source_snapshot,
-        refill: savedZone.refill, ...alarmPatchFields(savedZone.alarm, savedZone.high_alarm) };
+        refill: savedZone.refill, ...alarmPatchFields(savedZone) };
       this.#zoneRetries.delete(state.zoneId);
       text(state.notice, "");
       this.#applyZoneValues(state);
@@ -1188,8 +1358,7 @@ class UninusWaterDashboard extends HTMLElement {
     if (!this.#zoneEditing(state) || state.blocked || !this.#zoneDraftIsDirty(state) || this.#zoneValidation(state)) return;
     const saved = state.saved;
     const changes = this.#zoneChanges(state);
-    const { low, high, delay } = this.#zoneAlarmValues(state);
-    const alarmsEdited = Object.keys(changes).some((key) => key !== "refill");
+    const alarms = this.#zoneAlarmValues(state);
     const current = this.#zoneRequestOwner(state);
     this.#zoneFlights.set(state.zoneId, state);
     text(state.notice, "正在套用並讀回共用門檻…");
@@ -1202,15 +1371,14 @@ class UninusWaterDashboard extends HTMLElement {
       const readback = await applySettings(callWS, entry, saved, { zones: [{ id: state.zoneId, ...changes }] }, current);
       if (!current()) return;
       const readZone = readback.zones.find((z) => z.id === state.zoneId);
-      const expectedHigh = high === null ? null : [high, Math.min(delay, MAX_ALARM_DELAY)];
+      const actualAlarms = readZone && alarmPatchFields(readZone);
       if (!readZone || readback.source_snapshot !== saved.source_snapshot ||
           (Object.hasOwn(changes, "refill") && !sameJson(readZone.refill, changes.refill)) ||
-          (alarmsEdited && (!sameJson(readZone.alarm, low === null ? null : [low, delay]) ||
-            !sameJson(readZone.high_alarm, expectedHigh)))) {
+          !ALARM_FIELDS.every(({ level, flag }) => alarms[level] === actualAlarms[level] && alarms[flag] === actualAlarms[flag])) {
         throw settingsError("readback_required");
       }
       state.saved = { entry, revision: readback.revision, source_snapshot: readback.source_snapshot,
-        refill: readZone.refill, ...alarmPatchFields(readZone.alarm, readZone.high_alarm) };
+        refill: readZone.refill, ...actualAlarms };
       state.draft = null;
       text(state.notice, "已儲存並重新讀回確認。");
       this.#applyZoneValues(state);
@@ -1259,12 +1427,7 @@ class UninusWaterDashboard extends HTMLElement {
     text(chipHighAlarmKey, "高告警");
     const chipHighAlarmValue = element("span");
     chipHighAlarm.append(chipHighAlarmKey, chipHighAlarmValue);
-    const chipDelay = element("span", "chip");
-    const chipDelayKey = element("span", "chip-k");
-    text(chipDelayKey, "告警延遲");
-    const chipDelayValue = element("span");
-    chipDelay.append(chipDelayKey, chipDelayValue);
-    summary.append(summaryLabel, chipRefill, chipAlarm, chipHighAlarm, chipDelay, caret);
+    summary.append(summaryLabel, chipRefill, chipAlarm, chipHighAlarm, caret);
     const panel = element("div", "zone-thresholds-panel");
     const sliders = element("div", "zone-thresholds-sliders");
     const makeSlider = (key, label, min, max, step, alarmField) => {
@@ -1283,7 +1446,7 @@ class UninusWaterDashboard extends HTMLElement {
       output.htmlFor = input.id;
       row.append(labelEl, input, output);
       let clear;
-      if (alarmField && alarmField !== "alarm_delay_seconds") {
+      if (alarmField) {
         row.classList.add("clearable");
         clear = element("button");
         clear.type = "button";
@@ -1296,11 +1459,24 @@ class UninusWaterDashboard extends HTMLElement {
     };
     const refillMin = makeSlider("refill-min", "補水下限", 0, 5, 0.05);
     const refillMax = makeSlider("refill-max", "補水上限", 0, 5, 0.05);
-    const alarmMin = makeSlider("alarm-min", "低告警門檻", 0, 5, 0.05, "alarm_lower_m");
-    const alarmMax = makeSlider("alarm-max", "高告警門檻", 0, 5, 0.05, "high_alarm_upper_m");
-    const alarmDelay = makeSlider("alarm-delay", "告警延遲", 1, 60, 1, "alarm_delay_seconds");
+    const alarms = ALARM_FIELDS.map((fields, index) => {
+      const { direction, level } = fields;
+      const label = element("label", "zone-alarm-enable");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      const caption = element("span");
+      text(caption, `啟用${direction}液位告警`);
+      label.append(checkbox, caption);
+      sliders.append(label);
+      const slider = makeSlider(`alarm-${index}`, `${direction}告警門檻`, 0, 5, 0.05, level);
+      const chip = index === 0 ? chipAlarmValue : chipHighAlarmValue;
+      const chipOff = element("span", "chip-k");
+      text(chipOff, "停用");
+      chip.parentNode.append(chipOff);
+      return { ...fields, checkbox, caption, slider, chip, chipOff };
+    });
     const help = element("p", "zone-thresholds-help");
-    text(help, "每區共用；儲存後重新讀回。有效告警規則改變才重設連續計時，不會立即開關補水或告警。");
+    text(help, "每區共用；儲存後重新讀回。高、低液位告警各自啟用，停用時保留門檻；啟用的告警即時判斷。");
     const actions = element("div", "zone-thresholds-actions");
     const notice = element("span", "zone-thresholds-notice");
     notice.setAttribute("role", "status");
@@ -1319,9 +1495,9 @@ class UninusWaterDashboard extends HTMLElement {
 
     const state = {
       zoneId: zone.id,
-      details, summaryLabel, chipRefillValue, chipAlarmValue, chipHighAlarmValue, chipDelay, chipDelayValue,
-      sliders: [refillMin, refillMax, alarmMin, alarmMax, alarmDelay],
-      alarmMin, alarmMax, alarmDelay, notice, validation, cancel, save,
+      details, summaryLabel, chipRefillValue, alarms,
+      sliders: [refillMin, refillMax, ...alarms.map(({ slider }) => slider)],
+      notice, validation, cancel, save,
       epoch: 0, inventory: zoneInventoryKey(zone),
       saved: null, draft: null,
     };
@@ -1337,14 +1513,16 @@ class UninusWaterDashboard extends HTMLElement {
         if (!this.#zoneEditing(state) || clear.disabled) return;
         const draft = this.#ensureDraft(state);
         draft[alarmField] = null;
-        if (this.#zoneAlarmValues(state).delay === null) {
-          delete draft.alarm_delay_seconds;
-          alarmDelay.input.value = String(state.saved.alarm_delay_seconds ?? 1);
-        }
+        delete draft[alarms.find(({ level }) => level === alarmField).flag];
         if (this.shadowRoot.activeElement === clear) input.focus({ preventScroll: true });
         this.#renderZoneThresholdsControls(state);
       });
     }
+    for (const { checkbox, flag } of alarms) checkbox.addEventListener("change", () => {
+      if (!this.#zoneEditing(state) || checkbox.disabled) return;
+      this.#ensureDraft(state)[flag] = checkbox.checked;
+      this.#renderZoneThresholdsControls(state);
+    });
     cancel.addEventListener("click", () => this.#zoneCancelDraft(state));
     save.addEventListener("click", () => void this.#saveZoneThresholds(state));
     details.addEventListener("toggle", () => {
@@ -1486,6 +1664,15 @@ class UninusWaterDashboard extends HTMLElement {
     const rangeMessage = element("p", "dim range-warning");
     const info = element("div", "info");
     const commands = element("div", "commands");
+    const autoMode = element("div", "auto-mode");
+    const dip = button();
+    dip.setAttribute("role", "switch");
+    const autoReload = button();
+    text(autoReload, "讀取自動設定");
+    const autoStatus = element("span", "dim");
+    const autoFeedback = element("span", "dim");
+    autoFeedback.setAttribute("role", "status");
+    autoMode.append(dip, autoStatus, autoReload, autoFeedback);
     const diagnostics = element("div", "diagnostics");
     diagnostics.id = `details-${tank.id}`;
     diagnostics.hidden = true;
@@ -1502,11 +1689,13 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, info, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, info, autoMode, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, zoneLabel, pill, readout, vessel, water, marker, markerFlag, value, unit, relation,
-      range, rangeMessage, previewRows };
+      range, rangeMessage, previewRows, autoMode, dip, autoReload, autoStatus, autoFeedback };
+    dip.addEventListener("click", () => slot.toggleAuto());
+    autoReload.addEventListener("click", () => slot.reloadAuto());
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
@@ -1530,6 +1719,7 @@ class UninusWaterDashboard extends HTMLElement {
     this.#shell.toggleAttribute("data-dark", this.#hass?.themes?.darkMode === true);
     const allZones = zonesFrom(states ?? {});
     const zones = this.#displayZones(states ?? {});
+    this.#syncAutoOwner(zones.flatMap((zone) => zone.tanks));
     this.#globalAlarmCount = 0;
     this.#globalRunningCount = 0;
     const scopeHidden = allZones.some((zone) => zone.tanks.length) && zones.length === 0;
@@ -1580,6 +1770,7 @@ class UninusWaterDashboard extends HTMLElement {
         const caption = input.labels?.[0]?.textContent;
         if (caption) input.setAttribute("aria-label", `${zone.name} · ${caption}`);
       }
+      for (const { checkbox, caption } of current.thresholds.alarms) checkbox.setAttribute("aria-label", `${zone.name} · ${caption.textContent}`);
       text(current.heading, zone.name);
       text(current.count, `${zone.tanks.length} 桶 · 水位單位 m`);
       const nextTiles = new Map();
@@ -1594,13 +1785,16 @@ class UninusWaterDashboard extends HTMLElement {
         const depth = depthFrom(state);
         const available = previews.get(previewKey(zone.id, tank.id));
         const band = states[available?.get("refill_preview")]?.state;
-        const low = states[available?.get("low_level_alarm")]?.state;
-        const high = states[available?.get("high_level_alarm")]?.state;
+        const low = display.low_alarm_enabled === false ? undefined : states[available?.get("low_level_alarm")]?.state;
+        const high = display.high_alarm_enabled === false ? undefined : states[available?.get("high_level_alarm")]?.state;
         const byRole = manual.get(tank.id);
-        const refill = this.#updatePanel(slot.roles.get("refill"), this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill")));
+        const refillBinding = this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill"));
+        const alarmBinding = this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
+        const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);
+        const auto = this.#autoView(slot, tank, refillBinding, alarmBinding);
         const refillPanel = slot.roles.get("refill");
         const commissioned = refillPanel.key !== undefined;
-        const pill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
+        const pill = auto?.refill_status === "on" ? "補水中" : refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
           refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
             refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
           commissioned ? "回報未知" : "未提供";
@@ -1614,18 +1808,20 @@ class UninusWaterDashboard extends HTMLElement {
         updateGauge(slot, depth, display, running);
         const relationText_ = high === "on" && depth ? "高液位告警中" : relationText(depth, display, band, low);
         slot.relation.textContent = relationText_;
-        slot.relation.dataset.tone = /告警|↓ 達|↓ 低/.test(relationText_) ? "alarm"
+        slot.relation.dataset.tone = relationText_.includes("未觸發") ? "limit" : /告警|↓ 達|↓ 低/.test(relationText_) ? "alarm"
           : /門檻/.test(relationText_) ? "limit" : "unknown";
         const alarmOn = low === "on";
         slot.host.toggleAttribute("data-low-level-active", alarmOn);
         slot.host.toggleAttribute("data-high-level-active", high === "on");
         if (alarmOn || high === "on") this.#globalAlarmCount += 1;
         for (const [kind, control] of slot.previewRows) {
-          const entity = available?.get(kind);
+          const flag = kind === "low_level_alarm" ? "low_alarm_enabled" : kind === "high_level_alarm" ? "high_alarm_enabled" : undefined;
+          const alarmDisabled = flag && display[flag] === false;
+          const entity = alarmDisabled ? undefined : available?.get(kind);
           const isRefill = kind === "refill_preview";
           const label = isRefill ? REFILL_LABEL[band] ?? (display.refill ? REFILL_LABEL.unavailable : "補水門檻未設定") :
-            kind === "low_level_alarm" ? alarmPreviewLabel("低", low, display.alarm) :
-              alarmPreviewLabel("高", high, display.highAlarm);
+            kind === "low_level_alarm" ? (alarmDisabled && display.alarm ? "低液位告警已停用" : alarmPreviewLabel("低", low, display.alarm)) :
+              (alarmDisabled && display.highAlarm ? "高液位告警已停用" : alarmPreviewLabel("高", high, display.highAlarm));
           text(control, label);
           if (entity) {
             control.dataset.entity = entity;
@@ -1638,9 +1834,17 @@ class UninusWaterDashboard extends HTMLElement {
           control.disabled = !entity;
           control.hidden = kind === "high_level_alarm" && !entity && !display.highAlarm;
         }
-        const alarmBinding = this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
-        const alarm = this.#updatePanel(slot.roles.get("alarm"), alarmBinding);
-        reports.push(alarmBinding ? alarm?.actual ?? "unknown" : undefined);
+        const alarmPanel = slot.roles.get("alarm");
+        const alarm = this.#updatePanel(alarmPanel, alarmBinding);
+        if (auto) {
+          for (const [role, panel] of [["refill", refillPanel], ["alarm", alarmPanel]]) {
+            const reported = auto[`${role}_status`];
+            text(panel.output, `${OUTPUT[role]}：${autoReport(reported)}`);
+          }
+        }
+        const autoAlarm = auto?.alarm_status;
+        reports.push(autoAlarm === "on" || autoAlarm === "off" ? autoAlarm :
+          autoAlarm && autoAlarm !== "not_configured" ? "unknown" : alarmBinding ? alarm?.actual ?? "unknown" : undefined);
         text(slot.pill, pill);
         if (pill === "補水中") this.#globalRunningCount += 1;
         slot.pill.setAttribute("aria-label", `${pill}：詳細狀態`);
@@ -1689,7 +1893,7 @@ class UninusWaterDashboard extends HTMLElement {
       if (zone) {
         const first = displays.get(zone.tanks[0]?.id);
         const highAlarm = first?.highAlarm;
-        current.thresholds.live = first ? { refill: first.refill, alarm: first.alarm,
+        current.thresholds.live = first ? { ...first,
           highAlarm: zone.tanks.every(({ id }) => sameJson(highAlarm, displays.get(id)?.highAlarm)) ? highAlarm : undefined } : undefined;
       }
       this.#renderZoneThresholdsControls(current.thresholds);
@@ -1705,7 +1909,7 @@ const SETTINGS_ID = /^[0-9a-f]{32}$/;
 const REVISION = /^[0-9a-f]{64}$/;
 const matchesId = (value, pattern) => typeof value === "string" && pattern.test(value) && value.trim() === value;
 const validScale = (value) => value === null || (Number.isFinite(value) && value > 0);
-const MAX_ALARM_DELAY = 2_147_483_647; // v1 high pair compatibility, not the effective clock.
+
 
 function validReadPair(kind, value) {
   return value === null || (Array.isArray(value) && value.length === 2 &&
@@ -1741,7 +1945,8 @@ function readSettingsDto(value, entry) {
       tanksSeen.add(tank.id);
       return { id: tank.id, name: tank.name, scale_max_m: tank.scale_max_m };
     });
-    return { id: zone.id, name: zone.name, refill, alarm, high_alarm, tanks };
+    for (const { flag } of ALARM_FIELDS) if (Object.hasOwn(zone, flag) && typeof zone[flag] !== "boolean") bad();
+    return { id: zone.id, name: zone.name, refill, alarm, high_alarm, ...alarmPatchFields({ ...zone, high_alarm }), tanks };
   });
   return { revision: value.revision, source_snapshot: value.source_snapshot, zones };
 }
@@ -1871,6 +2076,7 @@ const SETTINGS_MESSAGES = {
   scope_changed: "補水整合範圍已變更，請重新讀取設定。",
   unauthorized: "只有整合管理員可以讀取及套用設定。",
   stale_revision: "設定已被變更；請重新讀取並核對後再修改。本次草稿未套用。",
+  auto_enabled: "請先將受影響水桶切回手動，並確認輸出已關閉，再修改綁定或移除水桶。",
   stale_source: "水桶來源已變更；請重新讀取並核對後再修改。本次草稿未套用。",
   readback_required: "無法確認是否已套用；請重新讀取並核對，不要重送草稿。",
   invalid_readback: "無法驗證整合回傳的設定；請重新讀取並核對。",

@@ -120,10 +120,19 @@ class TankLevel(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         """Subscribe and read the initial state without an intervening yield."""
+        self.async_on_remove(self._entry.runtime_data.auto.subscribe(self._tank["id"], self._async_auto_changed))
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._async_entry_changed))
         self.async_on_remove(self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_registry_changed))
         self.async_on_remove(self._async_clear_source)
         self._async_refresh_source(level_source(er.async_get(self.hass), self._tank))
+
+    @callback
+    def _async_auto_changed(self):
+        extra = self._attr_extra_state_attributes
+        snapshot = self._entry.runtime_data.auto.snapshot(self._tank["id"])
+        if extra.get("uninus_water_auto") != snapshot:
+            extra["uninus_water_auto"] = snapshot
+            self.async_write_ha_state()
 
     def _refresh_display(self) -> bool:
         """Update only the public effective display fields."""
@@ -138,6 +147,11 @@ class TankLevel(SensorEntity):
         projections = {
             "uninus_water_display": display if len(display) > 1 else None,
             "uninus_water_high_alarm": {"version": 1, "high_alarm": tuple(high_alarm)} if high_alarm else None,
+            "uninus_water_alarm_enabled": {
+                "low_alarm_enabled": policy.get("low_alarm_enabled", bool(policy.get("alarm"))),
+                "high_alarm_enabled": policy.get("high_alarm_enabled", bool(high_alarm)),
+            } if policy.get("alarm") or high_alarm else None,
+            "uninus_water_auto": self._entry.runtime_data.auto.snapshot(self._tank["id"]),
         }
         changed = False
         for key, value in projections.items():
@@ -442,3 +456,4 @@ async def async_reconcile_settings(hass, entry, settings):
                 additions.append(cls(entry, zone, tank))
         if additions:
             await platform.async_add_entities(additions)
+    entry.runtime_data.auto.reconcile()

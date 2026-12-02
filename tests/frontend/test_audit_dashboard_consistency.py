@@ -26,6 +26,8 @@ def test_distance_display_gauge_and_policy_use_metres(browser_page, unit, raw, e
     relation = page.locator(".relation").inner_text()
     assert ("達告警低門檻" in relation) == (float(expected) == 1.2)
     assert ("低於告警門檻" in relation) == (float(expected) < 1.2)
+    if float(expected) == 1.2:
+        assert page.locator(".relation").get_attribute("data-tone") == "limit"
 
 
 @pytest.mark.parametrize("unit,raw", [("ft", "NaN"), ("mi", "Infinity"), ("m", "1e309"),

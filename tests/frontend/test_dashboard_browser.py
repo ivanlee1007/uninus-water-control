@@ -238,8 +238,8 @@ def test_calibrated_level_and_threshold_summary_follow_current_projection(browse
     assert meter.get_attribute("aria-valuemax") == "2.5"
     chips = page.locator(".zone-thresholds .chip")
     assert chips.filter(has_text="補水").get_by_text("0.5 – 1.5 m", exact=True).is_visible()
-    assert chips.filter(has_text="低告警").get_by_text("≤ 0.4 m", exact=True).is_visible()
-    assert chips.filter(has_text="告警延遲").get_by_text("5 秒", exact=True).is_visible()
+    assert chips.filter(has_text="低告警").get_by_text("< 0.4 m", exact=True).is_visible()
+    assert chips.filter(has_text="告警延遲").count() == 0
     assert page.get_by_text("超出顯示量程", exact=True).count() == 0
     page.evaluate("update('2.51')")
     assert meter.get_attribute("aria-valuenow") == "2.5"

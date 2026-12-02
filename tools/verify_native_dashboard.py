@@ -21,7 +21,6 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
 from unittest.mock import patch
 
 # HA's bootstrap imports LiteLLM indirectly; skip its optional remote price map.
@@ -422,16 +421,16 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
             assert await refill.evaluate("(el, previous) => el === previous", tile_before)
             await expect(icon).to_be_focused()
 
-        # At equality, the alarm is still OFF before the continuous delay.
-        start = monotonic()
+        # A sample equal to the low threshold is not an alarm.
         hass.states.async_set(source, "120", {"unit_of_measurement": "cm"})
         await refill_state("refill_threshold", "↓ 達補水低門檻")
         await alarm_state("off", "低液位告警未觸發")
-        assert monotonic() - start < 4
+        hass.states.async_set(source, "119.9", {"unit_of_measurement": "cm"})
+        await hass.async_block_till_done()
+        assert hass.states.get(native["low_level_alarm"]).state == "on"
         await alarm_state("on", "低液位告警中")
-        assert monotonic() - start >= 4
         if screenshot_dir is not None:
-            await shell.screenshot(path=screenshot_dir / "native-p4-delayed-alarm.png")
+            await shell.screenshot(path=screenshot_dir / "native-p4-immediate-alarm.png")
 
         await alarm.click()
         details = page.locator("ha-more-info-dialog ha-dialog[open]")
@@ -464,7 +463,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
         assert not core_calls and len(calls) == browser_call_count and outputs.calls.empty(), (
             core_calls, calls[browser_call_count:],
         )
-        print("PASS: browser-authenticated settings RPC and fresh readback; live refill boundaries, delayed preview alarm, unavailable and recovery; retained preview node/focus; native More info; zero preview browser service, switch or notification calls")
+        print("PASS: browser-authenticated settings RPC and fresh readback; refill boundaries and immediate strict alarm preview; unavailable and recovery; retained preview node/focus; native More info; zero preview service calls")
     except Exception:
         if screenshot_dir is not None and not options.is_closed():
             await options.screenshot(path=screenshot_dir / "native-p4-rpc-failure.png")
@@ -472,6 +471,35 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
         raise
     finally:
         observer.stop()
+
+
+async def verify_automatic_mode(shell, hass, entry, outputs, calls):
+    """Click the shipped DIP in native Lovelace against synthetic HA devices."""
+    zone = entry.options["zones"][0]
+    tank = shell.locator(f'.tank[data-tank-id="{zone["tanks"][0]["id"]}"]')
+    other = shell.locator(f'.tank[data-tank-id="{zone["tanks"][1]["id"]}"]')
+    dip = tank.get_by_role("switch", name="一號水桶 · DIP 自動控制")
+    peer = other.locator('.auto-mode [role="switch"]')
+    await expect(dip).to_be_enabled()
+    await expect(dip).to_have_attribute("aria-checked", "false")
+    await expect(peer).to_have_attribute("aria-checked", "false")
+    before = len(calls)
+    await dip.click()
+    await expect(dip).to_have_attribute("aria-checked", "true")
+    await outputs.expect("refill", "on")
+    await expect(tank.get_by_text("自動補水：開 · 自動告警：關", exact=True)).to_be_visible()
+    outputs.alarm_on.set()
+    hass.states.async_set("sensor.test_depth_1", "119.9", {"unit_of_measurement": "cm"})
+    await outputs.expect("alarm", "on")
+    await expect(tank.get_by_text("自動補水：開 · 自動告警：開", exact=True)).to_be_visible()
+    await dip.click()
+    actual = {await asyncio.wait_for(outputs.calls.get(), 4) for _ in range(2)}
+    assert actual == {(OUTPUTS["refill"], "off"), (OUTPUTS["alarm"], "off")}, actual
+    await expect(dip).to_have_attribute("aria-checked", "false")
+    await expect(peer).to_have_attribute("aria-checked", "false")
+    assert all(hass.states.get(entity).state == "off" for entity in OUTPUTS.values())
+    assert len(calls) == before, calls[before:]
+    print("PASS: native Lovelace per-tank DIP; immediate alarm and refill; confirmed OFF on manual transition; peer unchanged; no direct browser service call")
 
 
 async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path | None, login_only: bool, reference: Path | None) -> None:
@@ -588,6 +616,7 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await expect(modal).to_have_count(0)
             await page.locator("hui-root .exit-edit-mode").click()
             await verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir)
+            await verify_automatic_mode(shell, hass, entry, outputs, calls)
             scale_options = await context.new_page()
             scale_options.on("pageerror", lambda error: errors.append(str(error)))
             await verify_browser_scale(scale_options, base_url, shell, entry)
@@ -703,6 +732,13 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(start).to_be_enabled()
                     assert await shell.evaluate("card=>[card.preview,card.editMode]") == [False, False]
                     baseline = await read_settings(page, entry)
+                    if language == "en-US":
+                        target_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
+                        peers = [{"id": t["id"], "scale_max_m": 2.5} for t in target_zone["tanks"]
+                                 if t["id"] != tank_id and t["scale_max_m"] is None]
+                        if peers:
+                            # The refill sliders require an explicit scale for every bucket in the zone.
+                            baseline = await publish_settings(page, baseline, {"tanks": peers})
                     disk_before = store.read_bytes() if store.exists() else None
                     prior_options, runtime = entry.options, entry.runtime_data
                     yaml_before = await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"})
@@ -841,13 +877,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(details.locator(".summary-label")).to_be_visible()
                     await expect(details.locator(".chip").first).to_be_visible()
                     chips = details.locator(".chip")
-                    await expect(chips).to_have_count(4)
-                    delay_chip = chips.filter(has_text="告警延遲")
-                    initial_rule = selected_zone["alarm"] or selected_zone.get("high_alarm")
-                    if initial_rule is None:
-                        await expect(delay_chip).to_be_hidden()
-                    else:
-                        await expect(delay_chip).to_contain_text(f"{initial_rule[1]} 秒")
+                    await expect(chips).to_have_count(3)
+                    await expect(chips.filter(has_text="告警延遲")).to_have_count(0)
                     await details.locator("summary").click()
                     await expect(details.locator("input[data-tank-id]")).to_have_count(0)
                     widths[language] = await details.evaluate("""el=>{
@@ -875,22 +906,20 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     alarm_min = details.get_by_role("slider", name=f'{selected_zone["name"]} · 低告警門檻', exact=True)
                     await alarm_min.fill("0.3")
                     high_max = details.get_by_role("slider", name=f'{selected_zone["name"]} · 高告警門檻', exact=True)
-                    alarm_delay = details.get_by_role("slider", name=f'{selected_zone["name"]} · 告警延遲', exact=True)
                     await expect(high_max).to_be_enabled()
-                    await expect(alarm_delay).to_have_count(1)
-                    await expect(details.get_by_role("checkbox")).to_have_count(0)
+                    await expect(details.get_by_role("checkbox")).to_have_count(2)
                     high_limit = 1.65 if language == "en-US" else 1.7
-                    shared_delay = 2 if language == "en-US" else 3
+                    await details.get_by_role("checkbox", name=f'{selected_zone["name"]} · 啟用高液位告警').check()
                     await high_max.fill(str(high_limit))
-                    await alarm_delay.fill(str(shared_delay))
                     await zone_section.get_by_role("button", name="儲存共用門檻", exact=True).click()
                     await expect(zone_section.get_by_text("已儲存並重新讀回確認。", exact=True)).to_be_visible()
                     [_, write] = messages(f"{DOMAIN}/config_save")
                     assert len(messages("lovelace/config/save")) == 1
                     assert (write["version"],write["entry_id"],write["if_revision"],write["if_source_snapshot"]) == (
                         1,entry.entry_id,scaled["revision"],scaled["source_snapshot"])
-                    expected_changes = {"id": selected_zone["id"], "high_alarm_upper_m": high_limit,
-                                        "alarm_delay_seconds": shared_delay}
+                    expected_changes = {"id": selected_zone["id"], "high_alarm_upper_m": high_limit}
+                    if not selected_zone.get("high_alarm_enabled"):
+                        expected_changes["high_alarm_enabled"] = True
                     if selected_zone["refill"] != [0.45, 1.55]:
                         expected_changes["refill"] = [0.45, 1.55]
                     if selected_zone["alarm"] is None or selected_zone["alarm"][0] != 0.3:
@@ -901,8 +930,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     persisted_zone = next(z for z in persisted["zones"] if z["id"]==selected_zone["id"])
                     persisted_tank = next(t for t in persisted_zone["tanks"] if t["id"]==tank_id)
                     assert persisted_zone["refill"] == [0.45,1.55]
-                    assert persisted_zone["alarm"] == [0.3, shared_delay]
-                    assert persisted_zone["high_alarm"] == [high_limit, shared_delay]
+                    assert persisted_zone["alarm"][0] == 0.3 and persisted_zone["low_alarm_enabled"]
+                    assert persisted_zone["high_alarm"][0] == high_limit and persisted_zone["high_alarm_enabled"]
                     assert persisted_tank["scale_max_m"] == maximum
                     for before_zone, after_zone in zip(baseline["zones"],persisted["zones"],strict=True):
                         if before_zone["id"] == selected_zone["id"]:
@@ -920,16 +949,18 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     for card in (ordinary, shell):
                         # An unopened peer must render the public live rule,
                         # rather than borrowing the admin editor's saved copy.
-                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="高告警")).to_contain_text(f"≥ {high_limit} m")
-                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="低告警")).to_contain_text("≤ 0.3 m")
-                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="告警延遲")).to_contain_text(f"{shared_delay} 秒")
-                    # Equality in a real centimetre source, delayed native
-                    # publication, and convergence to both open cards.
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="高告警")).to_contain_text(f"> {high_limit} m")
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="低告警")).to_contain_text("< 0.3 m")
+                        await expect(card.locator(".zone-thresholds .chip").filter(has_text="告警延遲")).to_have_count(0)
+                    # Equality and a strictly larger centimetre sample.
                     projected = [s for s in hass.states.async_all("binary_sensor")
                                  if s.attributes.get("uninus_water_thresholds", {}).get("kind") == "high_level_alarm"
                                  and s.attributes["uninus_water_thresholds"]["tank_id"] == tank_id]
                     assert len(projected) == 1 and projected[0].state == "off"
                     hass.states.async_set(synthetic.entity_id, f"{high_limit * 100:.0f}", synthetic.attributes)
+                    await hass.async_block_till_done()
+                    assert hass.states.get(projected[0].entity_id).state == "off"
+                    hass.states.async_set(synthetic.entity_id, f"{high_limit * 100 + 1:.0f}", synthetic.attributes)
                     for card in (ordinary, shell):
                         await expect(card.get_by_text("告警中 1 桶", exact=True)).to_be_visible()
                     assert hass.states.get(projected[0].entity_id).state == "on"
@@ -975,8 +1006,8 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         chips = shell.locator(".zone-thresholds .chip")
         assert await chips.count() >= 2
         await expect(chips.filter(has_text="補水").first).to_contain_text("0.5 – 1.5 m")
-        await expect(chips.filter(has_text="低告警").first).to_contain_text("≤ 0.4 m")
-        await expect(chips.filter(has_text="告警延遲").first).to_contain_text("1 秒")
+        await expect(chips.filter(has_text="低告警").first).to_contain_text("< 0.4 m")
+        await expect(chips.filter(has_text="告警延遲")).to_have_count(0)
         await expect(shell.get_by_role("meter")).to_have_count(8)
         await expect(shell.locator("[data-low-level-active]")).to_have_count(1)
         for i, (reading, sample) in enumerate(zip(await shell.locator(".level").all(), REFERENCE_LEVELS, strict=True)):
@@ -1006,7 +1037,10 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         for name, vw, width, rows in (("desktop", 1316, 1060, 4), ("desktop-1030", 1286, 1030, 4),
                                       ("desktop-984", 1240, 984, 4), ("mobile", 390, 390, 1)):
             await page.set_viewport_size({"width": vw, "height": 1050 if vw > 390 else 844})
-            actual = await shell.locator(".shell").evaluate(MEASURE)
+            console = shell.locator(".shell")
+            # HA applies its mobile drawer breakpoint asynchronously after resize.
+            await expect(console).to_have_js_property("offsetWidth", width)
+            actual = await console.evaluate(MEASURE)
             assert actual["width"] == width, (name, actual)
             assert actual["zones_columns"] == 1, (name, actual)
             assert actual["first_rows"] == [rows, rows] and actual["tank_counts"] == [4, 4], (name, actual)
