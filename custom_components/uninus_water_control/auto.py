@@ -300,7 +300,7 @@ class AutoController:
             elif (output_row(self.registry, row_id) is None
                   or output_conflicts(self.registry, self.settings.zones, ident, ROLES[index - 1], row)):
                 raise SettingsError('auto_binding_invalid')
-            elif any(saved and (row.id == saved[0] or row.device_id is not None and row.device_id == saved[4])
+            elif any(saved and row.id == saved[0]
                      for lease in self._leases.values() for saved in lease.rows[1:]):
                 raise SettingsError('auto_enabled')
             rows.append(registry_identity(row))
