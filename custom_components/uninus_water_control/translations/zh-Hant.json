@@ -23,7 +23,7 @@
       "own_level_sensor": "請選擇來源感測器，勿選擇由此整合建立的水位感測器。",
       "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。",
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
-      "shared_output": "另一用途已參照此輸出或裝置；請先確認現場對應，排除共用。",
+      "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
       "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。"
     },
     "abort": {
@@ -160,7 +160,7 @@
       "registered_output_required": "請選擇已登錄且啟用的開關。不可使用已知的虛擬開關或群組。",
       "registered_source_required": "補水需要已登錄且啟用的水位感測器。",
       "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。",
-      "shared_output": "另一用途已參照此輸出或裝置；請先確認現場對應，排除共用。",
+      "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
       "whole_seconds_required": "請輸入整數秒數。",
       "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。"

@@ -168,6 +168,27 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         await self.next_call(self.alarm, "off")
         self.assertEqual(self.hass.states.get(self.alarm).state, "off")
 
+    async def test_same_device_channels_can_be_bound_and_commissioned_independently(self):
+        await self.configure()
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id, identifiers={("test_probe", "dual_relay")},
+        )
+        self.registry.async_update_entity(self.refill, device_id=device.id)
+        alarm = self.make_output("second_channel")
+        self.registry.async_update_entity(alarm, device_id=device.id)
+        result = await self.submit_tank(alarm_switch=alarm, commission_refill=True, commission_alarm=True,
+                                        confirm_device_cutoff=True)
+        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
+        await self.hass.async_block_till_done()
+        for role, switch, peer in (("refill", self.refill, alarm), ("alarm", alarm, self.refill)):
+            await self.press(role, "start")
+            await self.next_call(switch, "on")
+            await self.wait_status(role, actual="on")
+            self.assertEqual(self.hass.states.get(peer).state, "off")
+            await self.press(role, "stop")
+            await self.next_call(switch, "off")
+            await self.wait_status(role, actual="off", phase="idle")
+
     async def test_stop_beats_pending_on_and_late_on_is_closed(self):
         await self.configure(commission_refill=True, confirm_device_cutoff=True)
         self.on_ack.clear()

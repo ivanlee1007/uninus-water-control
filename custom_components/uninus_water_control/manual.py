@@ -53,7 +53,7 @@ def output_row(registry: er.EntityRegistry, ident: str):
 
 
 def output_conflicts(registry: er.EntityRegistry, zones: list, tank_id: str, role: str, row) -> bool:
-    """Detect visible shared switches and same-device outputs conservatively."""
+    """Reject reuse of a switch entity, not of its parent device."""
     for zone in zones:
         for tank in zone["tanks"]:
             for other_role in ROLES:
@@ -68,7 +68,7 @@ def output_conflicts(registry: er.EntityRegistry, zones: list, tank_id: str, rol
                 # identity, retain the conservative saved-name collision gate.
                 if (other.entity_id if other else ident) == row.entity_id or other_id == row.id or (
                     other is not None
-                    and (other.id == row.id or (row.device_id is not None and row.device_id == other.device_id))
+                    and other.id == row.id
                 ):
                     return True
     return False

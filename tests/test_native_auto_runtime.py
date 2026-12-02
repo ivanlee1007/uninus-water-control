@@ -334,6 +334,18 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_distinct_tanks_follow_only_their_own_sources(self):
         probe = self.registry.async_get_or_create('sensor', 'test_probe', 'other_level')
         refill = self.registry.async_get_or_create('switch', 'test_probe', 'other_refill')
+        # Two channels on one relay board must hold independent auto leases.
+        from homeassistant.config_entries import ConfigEntries, ConfigEntry
+
+        manager = self.hass.config_entries = ConfigEntries(self.hass, {})
+        device_entry = ConfigEntry(domain='test_probe', title='Test relay board', source='ignore',
+                                   version=1, minor_version=1, discovery_keys={}, subentries_data=[],
+                                   unique_id=None, data={}, options={})
+        manager._entries[device_entry.entry_id] = device_entry
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=device_entry.entry_id, identifiers={('test_probe', 'dual_relay')})
+        for row in (self.refill, refill):
+            self.registry.async_update_entity(row.entity_id, device_id=device.id)
         self.hass.states.async_set(probe.entity_id, '1', {'unit_of_measurement': 'm'})
         self.hass.states.async_set(refill.entity_id, 'off')
         other = {'id': 'b' * 32, 'name': 'Tank B', 'level_sensor': probe.entity_id,

@@ -23,7 +23,7 @@
       "own_level_sensor": "Choose a source sensor, not a level sensor created by this integration.",
       "level_source_changed": "The sensor at this entity ID changed while the form was open. Review the selection. To use the replacement at the previous entity ID, reopen this form and select it again.",
       "output_source_changed": "The switch at this entity ID changed. Reopen the form and explicitly select the intended switch.",
-      "shared_output": "This output or device is referenced by another role. Verify and resolve the shared mapping first.",
+      "shared_output": "This switch entity is already bound to another role or tank. Choose a different switch entity.",
       "shared_source": "The level source is already referenced by another tank. Verify the physical mapping first."
     },
     "abort": {
@@ -160,7 +160,7 @@
       "registered_output_required": "Select an enabled, registered switch. Known virtual or grouped switches cannot be used.",
       "registered_source_required": "Refill requires an enabled, registered level sensor.",
       "shared_source": "The level source is already referenced by another tank. Verify the physical mapping first.",
-      "shared_output": "This output or device is referenced by another role. Verify and resolve the shared mapping first.",
+      "shared_output": "This switch entity is already bound to another role or tank. Choose a different switch entity.",
       "output_source_changed": "The switch at this entity ID changed. Reopen the form and explicitly select the intended switch.",
       "whole_seconds_required": "Enter a whole number of seconds.",
       "level_source_changed": "The sensor at this entity ID changed while the form was open. Review the selection. To use the replacement at the previous entity ID, reopen this form and select it again."

@@ -114,18 +114,22 @@ async def run(root, entry_id):
         assert switched.entity_id != reused.entity_id and reused.entity_id == optional.entity_id
         saved = await opened()
         prior = image.read_bytes()
-        for conflicting in (switched, alias):
-            zones = editable(saved)
-            zones[1]['tanks'][0]['alarm_switch'] = binding(conflicting)
-            refused = await request('save', **save_request(saved, zones))
-            assert refused['error']['code'] == 'binding_conflict' and image.read_bytes() == prior
+        zones = editable(saved)
+        zones[1]['tanks'][0]['alarm_switch'] = binding(switched)
+        refused = await request('save', **save_request(saved, zones))
+        assert refused['error']['code'] == 'binding_conflict' and image.read_bytes() == prior
+
+        zones[1]['tanks'][0]['alarm_switch'] = binding(alias)
+        same_device = await request('save', **save_request(saved, zones))
+        assert same_device['success'], same_device
+        saved = same_device['result']
 
         from custom_components.uninus_water_control.manual import output_conflicts
 
         legacy = [{'tanks': [{'id': added_tank['id'], 'refill_switch': reused.entity_id}]}]
         assert output_conflicts(registry, legacy, added_tank['id'], 'alarm', reused)
         legacy[0]['tanks'][0]['refill_switch'] = switched.entity_id
-        assert output_conflicts(registry, legacy, added_tank['id'], 'alarm', alias)
+        assert not output_conflicts(registry, legacy, added_tank['id'], 'alarm', alias)
         zones = editable(saved)
         zones[1]['tanks'][0]['alarm_switch'] = binding(reused)
         accepted = await request('save', **save_request(saved, zones))
