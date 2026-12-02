@@ -277,6 +277,8 @@ const STYLE = `
   @container water-console (max-width:480px) {
     button { font-size:13px; }
     .vessel { width:32px; height:66px; }
+    /* Keep six-character meter labels readable in the 30px inner gauge across system fonts. */
+    .marker-label { font-family:monospace; padding-inline:1px; }
     .reading { font-size:22px; }
     .zone-thresholds-panel { padding:3px 10px 11px; }
     .tank .pill { font-size:10px; }
