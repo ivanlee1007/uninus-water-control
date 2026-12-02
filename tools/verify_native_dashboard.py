@@ -560,7 +560,12 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             async with page.expect_response(base_url + resource_url) as served_module:
                 await page.goto(base_url + "/lovelace/water-test", wait_until="domcontentloaded")
             served = await served_module.value
-            assert served.ok and await served.body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
+            assert served.ok
+            # Chromium may evict a previous document's response body during
+            # navigation. Keep the browser load assertion and fetch the exact
+            # same URL independently to verify the bytes.
+            module = await context.request.get(served.url)
+            assert module.ok and await module.body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
             await page.goto(base_url + "/lovelace/water-picker?edit=1", wait_until="domcontentloaded")
             await page.get_by_role("button", name="Add card", exact=True).click()
             await expect(page.get_by_text("補水控制", exact=True).first).to_be_visible()
@@ -732,7 +737,10 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                             await page.goto(dashboard, wait_until="domcontentloaded")
                         else:
                             await native_login(page, dashboard)
-                    assert (await asset.value).ok and await (await asset.value).body() == asserted_asset
+                    loaded_asset = await asset.value
+                    assert loaded_asset.ok
+                    module = await page.request.get(loaded_asset.url)
+                    assert module.ok and await module.body() == asserted_asset
                     await page.wait_for_function("lang=>document.querySelector('home-assistant')?.hass?.locale?.language===lang",
                                                  arg="en" if language == "en-US" else language)
                     shell = page.locator(f"hui-panel-view {CARD_TAG}:visible")
@@ -1000,7 +1008,10 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         await page.add_init_script("window.waterTestUncaught = []; addEventListener('unhandledrejection', e => waterTestUncaught.push(e.reason?.message ?? String(e.reason)))")
         async with page.expect_response(lambda res: res.url.split("?", 1)[0] == base_url + URL_PATH) as served_module:
             await native_login(page, base_url + "/lovelace/water-test")
-        assert await (await served_module.value).body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
+        loaded_asset = await served_module.value
+        assert loaded_asset.ok
+        module = await page.request.get(loaded_asset.url)
+        assert module.ok and await module.body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
         await page.wait_for_function("() => document.querySelector('home-assistant')?.hass?.locale?.language === 'zh-Hant'")
         shell = page.locator(CARD_TAG)
         await expect(shell.locator(".zone-head h2")).to_have_text(["東區", "西區"])
