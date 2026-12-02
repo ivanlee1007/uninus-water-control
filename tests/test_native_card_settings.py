@@ -33,6 +33,138 @@ del PreviewFixture
 
 
 class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
+    async def test_refill_requires_all_effective_scales_and_uses_smallest_final_scale(self):
+        manager = self.hass.config_entries.options
+        peer_source = self.register_probe("peer", "peer_depth")
+        self.set_depth("0.4", entity_id=peer_source)
+        menu = await manager.async_init(self.entry.entry_id)
+        flow = menu["flow_id"]
+        await manager.async_configure(flow, {"next_step_id": "add_tank"})
+        await manager.async_configure(flow, {"zone_id": self.zone["id"]})
+        await manager.async_configure(flow, {"tank_name": "Peer", "level_sensor": peer_source})
+        await self.hass.async_block_till_done()
+        peer = self.entry.options["zones"][0]["tanks"][1]["id"]
+
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        base = (await request("get"))["result"]
+        self.assertEqual({t["id"]: t["scale_max_m"] for t in base["zones"][0]["tanks"]},
+                         {self.tank: None, peer: None})
+        seed = await request("save", **self.compare(base), changes={
+            "tanks": [{"id": self.tank, "scale_max_m": 4}],
+        })
+        self.assertTrue(seed["success"], seed)
+        base = seed["result"]
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        physical = path.read_bytes()
+        for tank_changes in ([], [{"id": peer, "scale_max_m": 2}]):
+            with self.subTest(tank_changes=tank_changes):
+                denied = await request("save", **self.compare(base), changes={
+                    "zones": [{"id": zone_id, "refill": [0.5, 3], "alarm_lower_m": 1}],
+                    "tanks": tank_changes,
+                })
+                self.assertEqual(self.error(denied), "invalid_format")
+                self.assertEqual(path.read_bytes(), physical)
+                self.assertEqual((await request("get"))["result"], base)
+                self.assertEqual(self.calls, [])
+
+        accepted = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": [0.5, 3]}],
+            "tanks": [{"id": peer, "scale_max_m": 3}],
+        })
+        self.assertTrue(accepted["success"], accepted)
+        self.assertEqual((await request("get"))["result"], accepted["result"])
+        self.assertEqual(accepted["result"]["zones"][0]["refill"], [0.5, 3])
+        self.assertEqual(self.calls, [])
+
+    async def test_native_options_rejects_changed_refill_without_scale(self):
+        request, _ = await self.client()
+        before = (await request("get"))["result"]
+        self.assertIsNone(before["zones"][0]["tanks"][0]["scale_max_m"])
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        self.assertFalse(path.exists())
+        options = self.hass.config_entries.options
+        menu = await options.async_init(self.entry.entry_id)
+        flow = menu["flow_id"]
+        await options.async_configure(flow, {"next_step_id": "zone_parameters"})
+        await options.async_configure(flow, {"zone_id": self.zone["id"]})
+        form = await options.async_configure(flow, {
+            "refill_enabled": True, "refill_lower_m": 0.5, "refill_upper_m": 2,
+        })
+        self.assertEqual(form["type"].value, "form", form)
+        self.assertEqual(form["errors"], {"base": "invalid_parameters"})
+        self.assertFalse(path.exists())
+        self.assertEqual((await request("get"))["result"], before)
+        self.assertEqual(self.calls, [])
+        options.async_abort(flow)
+
+    async def test_scale_shrink_below_fitting_refill_band_does_not_save(self):
+        request, _ = await self.client()
+        zone_id = self.zone["id"]
+        base = (await request("get"))["result"]
+        seed = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": [0.5, 3]}],
+            "tanks": [{"id": self.tank, "scale_max_m": 4}],
+        })
+        self.assertTrue(seed["success"], seed)
+        base = seed["result"]
+        path = self.root / ".storage" / self.entry.runtime_data.settings.store.key
+        physical = path.read_bytes()
+        denied = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": [0.5, 3], "alarm_lower_m": 1}],
+            "tanks": [{"id": self.tank, "scale_max_m": 2}],
+        })
+        self.assertEqual(self.error(denied), "invalid_format")
+        self.assertEqual(path.read_bytes(), physical)
+        self.assertEqual((await request("get"))["result"], base)
+        self.assertEqual(self.calls, [])
+
+        accepted = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": [0.5, 2]}],
+            "tanks": [{"id": self.tank, "scale_max_m": 2}],
+        })
+        self.assertTrue(accepted["success"], accepted)
+        base = accepted["result"]
+        cleared = await request("save", **self.compare(base), changes={
+            "tanks": [{"id": self.tank, "scale_max_m": None}],
+        })
+        self.assertTrue(cleared["success"], cleared)
+        self.assertEqual(cleared["result"]["zones"][0]["refill"], [0.5, 2])
+        self.assertIsNone(cleared["result"]["zones"][0]["tanks"][0]["scale_max_m"])
+        self.assertEqual((await request("get"))["result"], cleared["result"])
+        self.assertEqual(self.calls, [])
+
+    async def test_legacy_refill_is_preserved_on_alarm_and_display_edits(self):
+        data = deepcopy(dict(self.entry.data))
+        data["zones"][0]["tanks"][0]["thresholds"] = {"refill_lower_m": 0.5, "refill_upper_m": 3}
+        self.hass.config_entries.async_update_entry(self.entry, data=data)
+        self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
+        await self.hass.async_block_till_done()
+        request, _ = await self.client()
+        base = (await request("get"))["result"]
+        zone_id = self.zone["id"]
+        self.assertEqual(base["zones"][0]["refill"], [0.5, 3])
+        self.assertIsNone(base["zones"][0]["tanks"][0]["scale_max_m"])
+        for scale in (2, 1.5):
+            saved = await request("save", **self.compare(base), changes={
+                "zones": [{"id": zone_id, "refill": [0.5, 3], "alarm_lower_m": 1}],
+                "tanks": [{"id": self.tank, "scale_max_m": scale}],
+            })
+            self.assertTrue(saved["success"], saved)
+            base = saved["result"]
+            zone, = base["zones"]
+            self.assertEqual(zone["refill"], [0.5, 3])
+            self.assertEqual(zone["alarm"], [1, 1])
+            self.assertEqual(zone["tanks"][0]["scale_max_m"], scale)
+        cleared = await request("save", **self.compare(base), changes={
+            "zones": [{"id": zone_id, "refill": None}],
+            "tanks": [{"id": self.tank, "scale_max_m": None}],
+        })
+        self.assertTrue(cleared["success"], cleared)
+        self.assertIsNone(cleared["result"]["zones"][0]["refill"])
+        self.assertEqual((await request("get"))["result"], cleared["result"])
+        self.assertEqual(self.calls, [])
+
     async def test_divergent_legacy_pairs_are_preserved_without_delaying_alarms(self):
         request, _ = await self.client()
         zone_id = self.zone["id"]
@@ -44,6 +176,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
                 base = (await request("get"))["result"]
                 seeded = await request("save", **self.compare(base), changes={
                     "zones": [{"id": zone_id, "refill": [0.5, 2], "alarm": [1.5, 60]}],
+                    "tanks": [{"id": self.tank, "scale_max_m": 3}],
                 })
                 self.assertTrue(seeded["success"], seeded)
                 data = json.loads(path.read_bytes())["data"]
@@ -223,6 +356,7 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         base = (await request("get"))["result"]
         saved = await request("save", **self.compare(base), changes={
             "zones": [{"id": zone_id, "refill": [0.5, 2], "alarm_lower_m": 1}],
+            "tanks": [{"id": self.tank, "scale_max_m": 3}],
         })
         self.assertTrue(saved["success"], saved)
         base = saved["result"]

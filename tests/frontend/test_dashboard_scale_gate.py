@@ -6,7 +6,7 @@ server (tests/frontend/test_dashboard_editor.py SETUP).
 """
 
 from test_dashboard_browser import browser_page
-from test_dashboard_editor import SETUP
+from test_dashboard_editor import SETUP, expect
 
 
 def expand_thresholds(page):
@@ -36,6 +36,22 @@ def set_slider(page, which, value):
             input.dispatchEvent(new Event('input', {bubbles: true}));
             input.dispatchEvent(new Event('change', {bubbles: true}));
         }""", [which, value])
+
+
+def update_scale(page, entity, scale):
+    page.evaluate(
+        """([entity, scale]) => {
+            hass.states[entity].attributes.uninus_water_display.scale_max_m = scale;
+            card.hass = {...hass};
+        }""", [entity, scale])
+
+
+def slider_output(slider):
+    return slider.evaluate("node => node.parentElement.querySelector('output').textContent")
+
+
+def zone_writes(page):
+    return page.evaluate("wire.filter(x => x.type.endsWith('/config_save') && x.changes.zones)")
 
 
 def test_refill_locked_until_scale_then_capped_at_scale(browser_page):
@@ -71,23 +87,108 @@ def test_refill_locked_until_scale_then_capped_at_scale(browser_page):
     ensure_thresholds_open(page)
     assert min_slider.is_enabled() and max_slider.is_enabled()
     assert page.locator(".scale-hint").is_hidden()
-    # A refill threshold beyond the scale cannot be saved and is explained.
-    set_slider(page, "min", 3)
+    # Valid while entered, this draft exceeds the cap after a public refresh.
+    # The native thumb must clamp, but an explicit Save must still reject the
+    # now-invalid draft rather than silently submitting the thumb's value.
+    max_slider.press("End")
+    assert max_slider.input_value() == "2"
     save = page.get_by_role("button", name="儲存共用門檻", exact=True)
+    assert save.is_enabled()
+    update_scale(page, "sensor.p1", 1.6)
+    assert max_slider.input_value() == "1.6"
+    assert slider_output(max_slider) == "2.00 m"
     assert save.is_disabled()
-    validation = page.locator(".zone-thresholds-help").nth(1)
-    assert "量程" in (validation.text_content() or "")
-    # Inside the scale the same write goes through (a refill band needs a
-    # strictly lower bound, so 1.5 would be rejected for another reason).
+    assert "量程" in (page.locator(".zone-thresholds-help").nth(1).text_content() or "")
+    save.dispatch_event("click")  # Exercise the handler guard, not just disabled UI.
+    assert zone_writes(page) == []
+    page.get_by_role("button", name="取消修改", exact=True).click()
+    assert max_slider.input_value() == "1.5"
+    # Inside the new cap a deliberate refill change still saves normally.
     set_slider(page, "min", 1.2)
     assert save.is_enabled()
     save.click()
     page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
     # The scale save earlier also ends in /config_save; the threshold write is
     # the one carrying a zone change.
-    [write] = page.evaluate("wire.filter(x => x.type.endsWith('/config_save') && x.changes.zones)")
+    [write] = zone_writes(page)
     assert write["changes"]["zones"][0]["refill"] == [1.2, 1.5]
     assert page.evaluate("server.zones[0].refill") == [1.2, 1.5]
+
+
+def test_refill_keyboard_uses_strictest_full_zone_scale_and_wire_ceiling(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("""() => {
+        hass.states['sensor.p3'] = {...projection(3), entity_id: 'sensor.p3'};
+        hass.states['sensor.p3'].attributes.uninus_water_display = {
+            ...hass.states['sensor.p1'].attributes.uninus_water_display, scale_max_m: 2.375,
+        };
+        card.setConfig({type: 'custom:uninus-water-dashboard', tank_ids: [id(2)]});
+    }""")
+    update_scale(page, "sensor.p1", 6)
+    assert page.locator(".tank").count() == 1
+    expand_thresholds(page)
+    min_slider = refill_slider(page, "min")
+    max_slider = refill_slider(page, "max")
+    expect(max_slider).to_be_enabled()
+    cap = "2.375"  # Exact endpoint even off the original 0.05 m grid.
+    for slider in (min_slider, max_slider):
+        assert slider.get_attribute("max") == cap
+        slider.press("End")
+        assert slider.input_value() == cap
+        assert slider_output(slider) == f"{cap} m"
+    min_slider.press("Home")
+    # Chromium cannot represent the full physical cap as a native range value;
+    # the UI must offer a reachable endpoint without ever rounding up past it.
+    update_scale(page, "sensor.p3", 2.373456789012345)
+    cap = "2.37345678901234"
+    for slider in (min_slider, max_slider):
+        assert slider.get_attribute("max") == cap
+        slider.press("Home")
+        slider.press("End")
+        assert slider.evaluate("node => node.valueAsNumber") == float(cap)
+        assert slider_output(slider) == f"{cap} m"
+    min_slider.press("Home")
+    save = page.get_by_role("button", name="儲存共用門檻", exact=True)
+    save.click()
+    page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
+    [write] = zone_writes(page)
+    assert write["changes"]["zones"][0]["refill"] == [0, float(cap)]
+    update_scale(page, "sensor.p3", 7)
+    for slider in (min_slider, max_slider):
+        assert slider.get_attribute("max") == "5"
+        slider.press("End")
+        assert slider.input_value() == "5"
+    for label in ("低告警門檻", "高告警門檻"):
+        alarm = page.get_by_role("slider", name=f"Water zone · {label}", exact=True)
+        assert alarm.get_attribute("max") == "5"
+        assert alarm.get_attribute("step") == "0.05"
+
+
+def test_scale_refresh_restores_a_clamped_saved_thumb_without_drafting(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    update_scale(page, "sensor.p1", 2)
+    expand_thresholds(page)
+    max_slider = refill_slider(page, "max")
+    expect(max_slider).to_be_enabled()
+    assert max_slider.input_value() == "1.5"
+    max_slider.focus()
+    max_slider.evaluate("node => { window.originalRefillMax = node; }")
+    update_scale(page, "sensor.p1", 0.75)
+    assert max_slider.input_value() == "0.75"
+    assert slider_output(max_slider) == "1.50 m"
+    assert max_slider.evaluate("node => node === originalRefillMax && node.getRootNode().activeElement === node")
+    save = page.get_by_role("button", name="儲存共用門檻", exact=True)
+    assert save.is_disabled()
+    assert page.get_by_role("button", name="取消修改", exact=True).is_disabled()
+    update_scale(page, "sensor.p1", None)
+    assert max_slider.is_disabled()
+    update_scale(page, "sensor.p1", 2)
+    assert max_slider.is_enabled()
+    assert max_slider.input_value() == "1.5"
+    assert save.is_disabled()
+    assert zone_writes(page) == []
 
 
 def test_failed_settings_read_retries_until_loadable(browser_page):

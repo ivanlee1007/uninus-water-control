@@ -56,9 +56,10 @@ class TestAutoTransport(SettingsFixture, IsolatedAsyncioTestCase):
             self.hass.services.async_register("switch", service, confirm)
         settings, _ = await super().client()
         result = (await settings("get"))["result"]
-        reply = await settings("save", **self.compare(result), changes={"zones": [
-            {"id": self.zone["id"], "refill": [1.5, 2]},
-        ]})
+        reply = await settings("save", **self.compare(result), changes={
+            "zones": [{"id": self.zone["id"], "refill": [1.5, 2]}],
+            "tanks": [{"id": self.tank, "scale_max_m": 3}],
+        })
         self.assertTrue(reply["success"], reply)
         self.assertEqual(self.calls, [])
 

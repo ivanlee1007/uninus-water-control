@@ -374,9 +374,13 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
         await native_login(options, base_url)
         original = await read_settings(options, entry)
         assert all(original["zones"][0][kind] is None for kind in expected_settings)
-        saved = await publish_settings(options, original, {"zones": [{
-            "id": zone["id"], **expected_settings,
-        }]})
+        # The preceding scale check configured the primary tank; calibrate its peers
+        # in the same admitted transaction as the new zone refill band.
+        saved = await publish_settings(options, original, {
+            "zones": [{"id": zone["id"], **expected_settings}],
+            "tanks": [{"id": peer["id"], "scale_max_m": 2.5} for peer in original["zones"][0]["tanks"]
+                      if peer["scale_max_m"] is None],
+        })
         assert saved["revision"] != original["revision"]
         assert entry.state == ConfigEntryState.LOADED
         assert entry.options is options_before and entry.runtime_data is owner
@@ -628,11 +632,11 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             await modal.get_by_role("button", name="Cancel", exact=True).click()
             await expect(modal).to_have_count(0)
             await page.locator("hui-root .exit-edit-mode").click()
-            await verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir)
-            await verify_automatic_mode(shell, hass, entry, outputs, calls)
             scale_options = await context.new_page()
             scale_options.on("pageerror", lambda error: errors.append(str(error)))
             await verify_browser_scale(scale_options, base_url, shell, entry)
+            await verify_threshold_previews(page, options, shell, hass, entry, outputs, calls, base_url, screenshot_dir)
+            await verify_automatic_mode(shell, hass, entry, outputs, calls)
             assert not errors and not await page.evaluate("window.waterTestUncaught"), errors
             print(f"PASS: exact native resource, native More info and live inventory; en-US shell with Chinese card; grid {geometry}; external requests blocked={len(external_requests)}")
             if not login_only:

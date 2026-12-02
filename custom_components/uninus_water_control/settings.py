@@ -582,15 +582,37 @@ class Settings:
             stored = next((z for z in (self.data or {}).get("zones", []) if z["id"] == zone["id"]), None)
             policy = stored if stored is not None else _legacy_zone_policy(zone["tanks"])
             zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(policy)}
+        previous_refills = {ident: row["refill"] for ident, row in zone_image.items()}
         for ident, edit in zone_edits.items():
             zone_image[ident] = {"id": ident, **_merge_zone_pairs(zone_image[ident], edit)}
+        previous_scales = {}
         for ident, edit in tank_edits.items():
             row = active.get(ident) or {"id": ident, "anchor": self._anchor(live_tanks[ident]),
                                         **self._legacy_policy(live_tanks[ident])}
             if "scale_max_m" in edit:
+                previous_scales[ident] = row.get("scale_max_m")
                 row["scale_max_m"] = edit["scale_max_m"]
             active[ident] = row
         zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": list(active.values())}, stored=True)
+        for ident, zone in live_zones.items():
+            refill = zones[ident]["refill"]
+            if refill is None:
+                continue
+            if refill != previous_refills[ident]:
+                # Use the final effective scale of every tank, not only those edited.
+                scales = [tanks.get(tank["id"], {}).get("scale_max_m") for tank in zone["tanks"]]
+                if not scales or any(scale is None or refill[1] > scale for scale in scales):
+                    _invalid()
+                continue
+            for tank in zone["tanks"]:
+                tank_id = tank["id"]
+                old_scale = previous_scales.get(tank_id)
+                if old_scale is not None:
+                    scale = tanks[tank_id]["scale_max_m"]
+                    # Keep calibration independent except where a numeric shrink
+                    # would newly cut through a band that fit this tank's scale.
+                    if scale is not None and _number(old_scale, stored=True) and scale < refill[1] <= old_scale:
+                        _invalid()
         result = {"entry_id": self.entry.entry_id, "generation": uuid4().hex,
                   "zones": list(zones.values()), "tanks": list(tanks.values())}
         if self.topology is not None:

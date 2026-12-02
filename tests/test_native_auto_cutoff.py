@@ -106,6 +106,8 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
         zone, = entry.runtime_data.zones
         tank, = zone['tanks']
         await self.saved(await self.commission_form(entry, tank), confirm_device_cutoff=True)
+        scale = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank['id'])
+        await self.saved(scale, scale_enabled=True, scale_max_m=3)
         form = await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone['id'])
         await self.saved(form, refill_enabled=True, refill_lower_m=1, refill_upper_m=2)
         request, _ = await settings_client(self.hass, entry)
