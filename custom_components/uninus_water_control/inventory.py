@@ -9,6 +9,7 @@ from homeassistant.helpers.entity_registry import EntityRegistry
 DOMAIN = "uninus_water_control"
 TITLE = "Uninus Water Control"
 DISPLAY_SCALES = "display_scales_m"
+AUTO_REFILL_CUTOFF = "auto_refill_cutoff"
 
 
 class Tank(TypedDict):
@@ -20,6 +21,7 @@ class Tank(TypedDict):
     alarm_switch: str | None
     refill_switch_registry_id: NotRequired[str]
     alarm_switch_registry_id: NotRequired[str]
+    auto_refill_cutoff: NotRequired[list[str | None]]
     thresholds: NotRequired[dict[str, float]]
 
 
@@ -27,6 +29,11 @@ class Zone(TypedDict):
     id: str
     name: str
     tanks: list[Tank]
+
+
+def registry_identity(row):
+    """A rename retains authority; a provider, device or unique-ID change does not."""
+    return [row.id, row.domain, row.platform, row.config_entry_id, row.device_id, row.unique_id]
 
 
 def new_tank(registry: EntityRegistry, fields: dict, tank_id: str | None = None) -> Tank:

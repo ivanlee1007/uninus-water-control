@@ -94,7 +94,7 @@ def test_normal_telemetry_keeps_nodes_focus_and_hidden_names_current(browser_pag
 
 
 
-def test_closed_manual_confirmation_does_not_retain_former_tank_private_name(browser_page):
+def test_manual_start_opens_no_dialog_and_does_not_retain_former_tank_name(browser_page):
     page=browser_page
     page.evaluate("""() => {
       window.card=normalCard(); card.setConfig(card.constructor.getStubConfig());
@@ -111,7 +111,7 @@ def test_closed_manual_confirmation_does_not_retain_former_tank_private_name(bro
       update(); document.querySelector('#area').append(card);
     }""")
     page.get_by_role('button',name='開始',exact=True).click()
-    page.get_by_role('dialog').get_by_role('button',name='取消',exact=True).click()
+    assert page.get_by_role('dialog').count() == 0
     page.evaluate("states['sensor.p1'].attributes.uninus_water_dashboard.tank.name='CURRENT_TANK'; update();")
     assert page.evaluate("!card.shadowRoot.textContent.includes('PRIVATE_CONFIRMATION')")
     assert page.evaluate('activity.routes') == []

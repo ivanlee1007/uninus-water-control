@@ -277,10 +277,10 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
 
     async def start(panel):
         button = panel.locator('[data-action="start"]')
-        assert await panel.locator("button").count() == 3
+        assert await panel.locator("button").count() == 2
+        await expect(button.locator('svg path')).to_have_attribute('d', 'm8 5 11 7-11 7Z')
         await button.click()
-        await expect(dialog).to_be_visible()
-        await dialog.get_by_role("button", name="確認開始").click()
+        await expect(dialog).to_have_count(0)
 
     async def feedback(panel, role, actual):
         label = {"refill": "補水輸出", "alarm": "告警輸出"}[role]
@@ -290,15 +290,6 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
         assert status["actual"] == actual, status
         return status
 
-    refill_start = refill.get_by_role("button", name="開始", exact=True)
-    await refill_start.click()
-    await expect(dialog).to_be_visible()
-    if screenshot_dir is not None:
-        await shell.screenshot(path=screenshot_dir / "native-manual-confirmation-740.png")
-    await page.keyboard.press("Escape")
-    await expect(dialog).not_to_be_visible()
-    assert not calls and outputs.calls.empty()
-    await expect(refill_start).to_be_focused()
     await start(refill)
     await outputs.expect("refill", "on")
     await expect(tank.get_by_text("補水中", exact=True)).to_be_visible()
@@ -311,18 +302,25 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
     await expect(tank.get_by_text("待命", exact=True)).to_be_visible()
     assert (await feedback(refill, "refill", "off"))["requested"] == "off"
 
-    reset = refill.get_by_role("button", name="重置", exact=True)
-    await expect(reset).to_be_disabled()
+    reset = tank.locator('.manual-status-row').get_by_role("button", name="解除故障鎖定", exact=True)
+    await expect(reset).to_have_count(0)
     hass.states.async_set(OUTPUTS["refill"], "on")  # Simulate unrequested feedback, not a browser command.
     await outputs.expect("refill", "off")
     await expect(refill.get_by_text("故障：非預期開啟", exact=True)).to_be_visible()
     await feedback(refill, "refill", "off")
     await expect(refill.get_by_role("button", name="停止", exact=True)).to_be_enabled()
+    toggle = tank.locator('.diagnostics-toggle')
+    if await toggle.get_attribute('aria-expanded') != 'true':
+        await toggle.click()
+    await expect(reset).to_be_enabled()
+    assert await reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
     await reset.focus()
     await reset.click()
     await expect(tank.get_by_text("待命", exact=True)).to_be_visible()
     assert hass.states.get(native[("refill", "status")]).attributes[MANUAL]["fault"] is None
     await expect(tank.locator(".level")).to_be_focused()
+    await expect(reset).to_have_count(0)
+    await toggle.click()  # Leave diagnostics in their original collapsed state for the preview scenario.
     assert outputs.calls.empty()
     assert [(m.get("domain"), m.get("service"), m.get("target"), m.get("service_data")) for m in calls] == [
         ("button", "press", {"entity_id": native[(role, action)]}, {})
@@ -478,12 +476,15 @@ async def verify_automatic_mode(shell, hass, entry, outputs, calls):
     zone = entry.options["zones"][0]
     tank = shell.locator(f'.tank[data-tank-id="{zone["tanks"][0]["id"]}"]')
     other = shell.locator(f'.tank[data-tank-id="{zone["tanks"][1]["id"]}"]')
-    dip = tank.get_by_role("switch", name="一號水桶 · DIP 自動控制")
+    dip = tank.locator('header').get_by_role("switch", name="一號水桶 · DIP 自動控制")
     peer = other.locator('.auto-mode [role="switch"]')
     await expect(dip).to_be_enabled()
     await expect(dip).to_have_attribute("aria-checked", "false")
     await expect(peer).to_have_attribute("aria-checked", "false")
     before = len(calls)
+    toggle = tank.locator('.diagnostics-toggle')
+    if await toggle.get_attribute('aria-expanded') != 'true':
+        await toggle.click()
     await dip.click()
     await expect(dip).to_have_attribute("aria-checked", "true")
     await outputs.expect("refill", "on")
@@ -1025,7 +1026,7 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         if screenshots:
             await shell.screenshot(path=screenshots / "native-overview-zh-Hant.png")
         await page.get_by_role("button", name="開始", exact=True).nth(2).click()
-        await shell.get_by_role("button", name="確認開始", exact=True).click()
+        await expect(shell.locator('dialog')).to_have_count(0)
         await outputs.expect("refill", "on")
         await expect(shell.locator(".tank").nth(2).get_by_text("補水中", exact=True)).to_be_visible()
         await expect(shell.locator(".tank").nth(2).get_by_role("button", name="停止", exact=True)).to_be_enabled()
@@ -1045,7 +1046,7 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
             assert actual["zones_columns"] == 1, (name, actual)
             assert actual["first_rows"] == [rows, rows] and actual["tank_counts"] == [4, 4], (name, actual)
             assert actual["contained"], (name, actual)
-            assert actual["action_heights"] == [40] * 24, (name, actual)
+            assert actual["action_heights"] == [40] * 16, (name, actual)
             if screenshots:
                 # An element capture in a short viewport can include HA's fixed
                 # toolbar over the card. Preserve width; increase capture height

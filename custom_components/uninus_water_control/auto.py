@@ -22,15 +22,19 @@ from .manual import (
 from .settings import BINDINGS, SettingsError
 from .sensor import _threshold_level_metres
 from .topology_lifecycle import witness
-from .inventory import DOMAIN
+from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
 _UNREAD = object()
 
 
-def _identity(row):
-    # A registry rename retains authority; a provider/device/unique-ID change does not.
-    return [row.id, row.domain, row.platform, row.config_entry_id, row.device_id, row.unique_id]
+def refill_output(registry, zones, tank):
+    """Resolve only the tank's exact, exclusive, currently usable refill output."""
+    ident = tank.get('refill_switch_registry_id')
+    if (ident and (row := output_row(registry, ident)) is not None
+            and not output_conflicts(registry, zones, tank['id'], 'refill', row)):
+        return row
+    return None
 
 
 def _tanks(zones):
@@ -225,8 +229,13 @@ class AutoController:
     def _requires_cutoff(self, tank, *, check_selection=True):
         if tank is None or (not tank.get('refill_switch') and not tank.get('refill_switch_registry_id')):
             return False
+        if ((proof := tank.get(AUTO_REFILL_CUTOFF)) is not None
+                and (row := refill_output(self.registry, self.settings.zones, tank)) is not None
+                and proof == registry_identity(row)):
+            return False
         ident = tank['id']
         if check_selection and self._available:
+            # Older confirmations belong only to this exact retained selection.
             record = self._image.get(ident)
             lease = self._leases.get(ident)
             if (record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid()
@@ -294,7 +303,7 @@ class AutoController:
             elif any(saved and (row.id == saved[0] or row.device_id is not None and row.device_id == saved[4])
                      for lease in self._leases.values() for saved in lease.rows[1:]):
                 raise SettingsError('auto_enabled')
-            rows.append(_identity(row))
+            rows.append(registry_identity(row))
         policy = self.settings.tank_view(tank)
         if not any(row is not None and (pair := _Lease.policy_for(policy, role)) is not None
                    and any(value is not None for value in pair)
@@ -501,7 +510,7 @@ class _Lease:
 
     def source(self):
         row = self.registry.async_get(self.rows[0][0])
-        return row if row and not row.disabled_by and _identity(row) == self.rows[0] else None
+        return row if row and not row.disabled_by and registry_identity(row) == self.rows[0] else None
 
     def output(self, name):
         saved = self.rows[ROLES.index(name) + 1]
@@ -511,7 +520,7 @@ class _Lease:
     def matches_output(self, row):
         # When retiring an old topology, a matching ManualRole can have a
         # different label; OFF still belongs to that exact endpoint.
-        return _identity(row) in self.rows[1:]
+        return registry_identity(row) in self.rows[1:]
 
     def binding_valid(self):
         tank = _tanks(self.zones).get(self.tank_id)

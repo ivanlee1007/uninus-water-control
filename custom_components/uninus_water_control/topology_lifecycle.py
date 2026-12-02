@@ -5,7 +5,7 @@ from uuid import uuid4
 from homeassistant.core import callback, valid_entity_id
 from homeassistant.util.hass_dict import HassKey
 
-from .inventory import DISPLAY_SCALES, DOMAIN, legacy_inventory
+from .inventory import AUTO_REFILL_CUTOFF, DISPLAY_SCALES, DOMAIN, legacy_inventory
 
 MARK = 'topology_enrollment'
 VERSION = 2
@@ -81,7 +81,7 @@ def validate_topology(topology, pair, number):
         zone_ids.add(zone['id'])
         for tank in zone['tanks']:
             required = ('id', 'name', *BINDINGS)
-            _fields(tank, (*required, *binding_ids, 'thresholds'), required)
+            _fields(tank, (*required, *binding_ids, 'thresholds', AUTO_REFILL_CUTOFF), required)
             if (not _uuid(tank['id']) or tank['id'] in tanks or type(tank['name']) is not str
                     or not tank['name'].strip()):
                 _invalid()
@@ -95,6 +95,13 @@ def validate_topology(topology, pair, number):
                 if type(name) is not str or not valid_entity_id(name) or name.partition('.')[0] != domain:
                     _invalid()
                 if f'{field}_registry_id' in tank and not _uuid(tank[f'{field}_registry_id']):
+                    _invalid()
+            if AUTO_REFILL_CUTOFF in tank:
+                proof = tank[AUTO_REFILL_CUTOFF]
+                if (type(proof) is not list or len(proof) != 6 or proof[1] != 'switch'
+                        or not _uuid(proof[0]) or proof[0] != tank.get('refill_switch_registry_id')
+                        or any(type(proof[i]) is not str or not proof[i] for i in (2, 5))
+                        or any(proof[i] is not None and type(proof[i]) is not str for i in (3, 4))):
                     _invalid()
             thresholds = _fields(tank.get('thresholds', {}), threshold_keys)
             for kind, keys in LEGACY_PAIRS.items():
