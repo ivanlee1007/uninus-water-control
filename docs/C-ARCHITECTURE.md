@@ -1,6 +1,6 @@
 # C 方案：原生設備設定與卡片共用門檻展開面板
 
-本文件描述目前的設定與控制入口。P2/P4 為歷史階段文件，與現行行為不同時以本文件與 README 為準。程式驗收不包含現場切換授權。
+本文件描述目前的設定與控制入口。產品規則以[最終設計規格](FINAL-DESIGN.md)為準；P2–P4 為歷史階段文件。程式驗收不包含現場切換授權。
 
 ## 三層責任
 
@@ -23,4 +23,4 @@
 - 原生 Options 真 Core Manager/HTTP：新增／改名／移除區桶、來源衝突拒絕、參數儲存後重開、取消零寫入、權限變更／卸載拒絕；owned/legacy 都覆蓋。
 - Shipped card 真 Chromium：卡片共用門檻展開面板開啟、數值輸入連續保焦、取消與儲存、新讀回、另一 client 修改衝突、斷線／同 ID 降權／刪桶與延遲回應、隱藏頁清理；手機／桌面幾何與鍵盤可用。
 - 原生 Lovelace 外層編輯／取消／保存只修改卡片 config，config-changed 選擇能重開；舊 backend editor 的測試依入口遷移，保留所有 CAS/權限/耐久性斷言，不以刪除安全斷言換綠燈。
-- 既有完整 pytest + tools/verify_native_dashboard.py 在整合後一次完整跑；先 focused RED→GREEN，SPEC 再品質／安全獨立審查，最多兩輪明確 blocker 修復。無部署、無 tag/release、無 merge；若發布採單一完整修正 PR。
+- 發布版以 GitHub CI 的 pytest 與 `tools/verify_native_dashboard.py` 核對。隔離 Core 使用合成實體驗證，不以服務成功推定現場出水或停止。
