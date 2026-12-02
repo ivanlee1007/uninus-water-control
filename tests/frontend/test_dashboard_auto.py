@@ -192,7 +192,9 @@ def test_automatic_output_report_updates_existing_display_and_animation(browser_
     }""")
     tank = page.locator('.tank').filter(has=page.get_by_role('heading', name='Tank 3', exact=True))
     expect(tank.locator('.water')).to_have_class('water running')
-    expect(tank.get_by_text('告警輸出：開', exact=True)).to_be_visible()
+    expect(page.locator('.zone-head .pill')).to_contain_text('1 桶告警輸出開啟')
+    tank.locator('.diagnostics-toggle').click()
+    expect(tank.locator('.diagnostics').get_by_text('告警輸出：開', exact=True)).to_be_visible()
     expect(page.get_by_text('運轉中 1 桶', exact=True)).to_be_visible()
     assert page.evaluate('wire') == []
 
