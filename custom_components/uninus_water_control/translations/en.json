@@ -43,6 +43,7 @@
           "remove_tank": "Remove tank",
           "zone_parameters": "Zone shared parameters",
           "tank_parameters": "Tank parameters",
+          "auto_refill_cutoff": "Commission automatic refill cutoff",
           "enroll_topology": "Transfer topology to the integration store",
           "topology_status": "Topology transfer status"
         }
@@ -68,6 +69,13 @@
         "data": {
           "scale_enabled": "Set the tank display scale",
           "scale_max_m": "Tank display scale maximum (m)"
+        }
+      },
+      "confirm_auto_refill_cutoff": {
+        "title": "Commission automatic refill cutoff",
+        "description": "Tank: {target}. Refill output: {output}. Verify that this switch controls only this tank's refill and that the device has an independent cutoff that stops refill even if Home Assistant or the network fails. Saving records your verification; it does not test the output or select Automatic. Save during a safe maintenance window because configuration reloads and existing automatic modes can resume.",
+        "data": {
+          "confirm_device_cutoff": "I verified the exclusive physical mapping and independent cutoff for this refill output"
         }
       },
       "add_zone": {

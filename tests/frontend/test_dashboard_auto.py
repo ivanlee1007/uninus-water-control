@@ -41,19 +41,44 @@ def dip(page, tank='Tank 3'):
     return page.get_by_role('switch', name=f'{tank} · DIP 自動控制', exact=True)
 
 
-def test_automatic_refill_requires_explicit_device_cutoff_confirmation(browser_page):
+def details(page, tank='試驗桶'):
+    tile = page.locator('.tank').filter(has=page.get_by_role('heading', name=tank, exact=True))
+    tile.locator('.diagnostics-toggle').click()
+
+
+def test_water_tank_uses_compact_top_switch_and_fan_action_icons(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate('publish()')
+    tile = page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
+    switch = tile.locator('header').get_by_role('switch')
+    expect(switch).to_be_enabled()
+    expect(switch).to_have_text('手動')
+    expect(switch.locator('.switch-track')).to_be_visible()
+    expect(tile.locator('.commands button')).to_have_count(2)
+    expect(tile.get_by_role('button', name='開始', exact=True).locator('svg path')).to_have_attribute('d','m8 5 11 7-11 7Z')
+    expect(tile.get_by_role('button', name='停止', exact=True).locator('svg rect')).to_have_attribute('rx','1')
+    expect(tile.get_by_role('button', name='解除故障鎖定')).to_have_count(0)
+
+
+def test_uncommissioned_dip_never_opens_dialog_or_sends_cutoff_proof(browser_page):
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate(AUTO)
     page.evaluate('() => { autoRows[0].requires_cutoff = true; publish(); }')
     switch = dip(page, '試驗桶')
-    page.once('dialog', lambda dialog: dialog.dismiss())
-    switch.click()
+    expect(switch).to_be_disabled()
+    switch.dispatch_event('click')
     assert page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))") == []
     expect(switch).not_to_be_checked()
-    page.once('dialog', lambda dialog: dialog.accept())
+    page.evaluate("""() => {
+       autoRows[0].requires_cutoff = false;
+       hass.states['sensor.p1'].attributes.uninus_water_auto.requires_cutoff = false;
+       publish();
+    }""")
     switch.click()
-    assert page.evaluate('wire.at(-1).cutoff_confirmed') is True
+    assert page.evaluate("!('cutoff_confirmed' in wire.at(-1))")
     page.evaluate("finishAuto('success')")
     expect(switch).to_be_checked()
 
@@ -63,6 +88,7 @@ def test_unconfirmed_mode_never_claims_auto_or_manual(browser_page):
     page.evaluate(SETUP)
     page.evaluate(AUTO)
     page.evaluate('() => { autoRows[0].mode_confirmed = false; publish(); }')
+    details(page)
     tile = page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
     expect(tile.get_by_text('自動模式未確認', exact=True)).to_be_visible()
     expect(tile.get_by_text('純手動', exact=True)).to_have_count(0)
@@ -92,6 +118,7 @@ def test_dip_retains_confirmed_mode_while_saving_and_checks_target_reply(browser
     page.evaluate(AUTO)
     page.evaluate('publish()')
     switch = dip(page, '試驗桶')
+    details(page)
     expect(switch).to_be_enabled()
     expect(switch).not_to_be_checked()
     expect(dip(page)).to_be_checked()
@@ -129,6 +156,7 @@ def test_general_user_reads_live_projection_without_private_requests(browser_pag
     page.evaluate(SETUP)
     page.evaluate(AUTO)
     page.evaluate("() => { hass.user = {id:'viewer',is_admin:false}; publish(); }")
+    details(page)
     expect(dip(page)).to_be_disabled()
     expect(dip(page)).to_be_checked()
     expect(page.get_by_text('純手動', exact=True)).to_be_visible()
@@ -194,13 +222,13 @@ def test_dip_and_existing_manual_start_are_interlocked_without_blocking_stop(bro
     stop = tank.get_by_role('button', name='停止', exact=True)
     expect(stop).to_be_enabled()
     expect(switch).to_be_disabled()
+    details(page)
     expect(tank.get_by_text('請先結束手動操作，再啟用自動模式。')).to_be_visible()
     page.evaluate("manualStatus('idle','off')")
     expect(start).to_be_enabled()
     expect(switch).to_be_enabled()
-    start.click()
-    expect(page.get_by_role('dialog')).to_be_visible()
     switch.click()
+    start.dispatch_event('click')
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(start).to_be_disabled()
     page.evaluate("finishAuto('success')")

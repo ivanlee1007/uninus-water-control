@@ -15,8 +15,12 @@ from homeassistant.helpers.http import current_request
 from homeassistant.helpers.selector import BooleanSelector, EntitySelector, NumberSelector, SelectSelector, TextSelector
 
 from . import async_prune_disabled_levels
+from .auto import refill_output
 from .binding_validation import binding_errors
-from .inventory import DOMAIN, TITLE, Zone, binding_source, inventory, level_source, new_tank, new_zone
+from .inventory import (
+    AUTO_REFILL_CUTOFF, DOMAIN, TITLE, Zone, binding_source, inventory, level_source,
+    new_tank, new_zone, registry_identity,
+)
 from .manual import DEFAULT_SECONDS, ROLES, output_conflicts, output_row, source_conflicts
 from .settings import LEGACY_PROVENANCE, PAIRS, Settings, SettingsError
 from .topology_lifecycle import MARK, VERSION as TOPOLOGY_VERSION, enrollment_fence, request_enrollment, valid_witness, witness
@@ -247,6 +251,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             operations.append("enroll_topology")
         operations.append("topology_status")
         operations.extend(["zone_parameters", "tank_parameters"])
+        if self._cutoff_outputs():
+            operations.append(AUTO_REFILL_CUTOFF)
         return self.async_show_menu(
             step_id="init",
             menu_options=operations,
@@ -337,6 +343,43 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_tank_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._choose("tank_parameters")
+
+    def _cutoff_outputs(self):
+        if self._entry.state is not ConfigEntryState.LOADED:
+            return {}
+        registry = er.async_get(self.hass)
+        return {tank["id"]: row for zone in self._zones for tank in zone["tanks"]
+                if (row := refill_output(registry, self._zones, tank)) is not None}
+
+    async def async_step_auto_refill_cutoff(self, user_input: dict | None = None) -> ConfigFlowResult:
+        self._require_fresh()
+        if not self._cutoff_outputs():
+            return self.async_abort(reason="invalid_target")
+        return await self._choose(AUTO_REFILL_CUTOFF)
+
+    def _require_cutoff_target(self):
+        assert self._tank_index is not None
+        tank = self._zone["tanks"][self._tank_index]
+        row = refill_output(er.async_get(self.hass), self._zones, tank)
+        if row is None or (row.entity_id, registry_identity(row)) != self._cutoff_target:
+            raise AbortFlow("configuration_changed")
+        return tank
+
+    async def async_step_confirm_auto_refill_cutoff(self, user_input: dict | None = None) -> ConfigFlowResult:
+        self._require_fresh()
+        tank = self._require_cutoff_target()
+        output, identity = self._cutoff_target
+        if user_input is not None and user_input.get("confirm_device_cutoff") is True:
+            if tank.get(AUTO_REFILL_CUTOFF) == identity:
+                return self.async_create_entry(data=None)
+            tank[AUTO_REFILL_CUTOFF] = identity
+            return await self._commit_owned_inventory() if self._owned else await self._commit_legacy_inventory()
+        return self.async_show_form(
+            step_id="confirm_auto_refill_cutoff",
+            description_placeholders={"target": self._target_label, "output": output},
+            data_schema=vol.Schema({vol.Required("confirm_device_cutoff", default=False): BooleanSelector()}),
+            errors={"confirm_device_cutoff": "cutoff_required"} if user_input is not None else {},
+        )
 
     async def async_step_save_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._parameters("save_parameters", user_input)
@@ -525,6 +568,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         if self._owned:
             raise AbortFlow("topology_writer_unavailable")
         self._require_settled(entry)
+        if self._operation == AUTO_REFILL_CUTOFF:
+            self._require_cutoff_target()
         if (manual := self._base_options.get("manual")) and not any(
             tank["id"] == manual["tank_id"] for zone in self._zones for tank in zone["tanks"]
         ):
@@ -563,6 +608,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         def admitted():
             self._require_fresh()
             self._require_settled(entry)
+            if self._operation == AUTO_REFILL_CUTOFF:
+                self._require_cutoff_target()
             if settings.source_snapshot(self._zones) != source:
                 raise AbortFlow("configuration_changed")
 
@@ -596,13 +643,17 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     async def _target_form(self, user_input: dict | None) -> ConfigFlowResult:
         self._require_fresh()
-        tank_target = self._operation in ("edit_tank", "remove_tank", "tank_parameters")
+        cutoff = self._operation == AUTO_REFILL_CUTOFF
+        outputs = self._cutoff_outputs() if cutoff else {}
+        tank_target = self._operation in ("edit_tank", "remove_tank", "tank_parameters", AUTO_REFILL_CUTOFF)
         field = "tank_id" if tank_target else "zone_id"
         targets = {}
         registry = er.async_get(self.hass)
         for zi, zone in enumerate(self._zones):
             if tank_target:
                 for ti, tank in enumerate(zone["tanks"]):
+                    if cutoff and tank["id"] not in outputs:
+                        continue
                     label = f"{zi + 1}.{ti + 1} · {zone['name']} / {tank['name']}"
                     if source := level_source(registry, tank):
                         label += f" · {source}"
@@ -620,6 +671,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         if target is None:
             return self.async_abort(reason="invalid_target")
         self._zone_index, self._tank_index, self._target_label = target
+        if cutoff:
+            row = outputs[user_input[field]]
+            self._cutoff_target = row.entity_id, registry_identity(row)
+            return await self.async_step_confirm_auto_refill_cutoff()
         if self._operation == "edit_zone":
             return await self._zone_form("rename_zone", None)
         if self._operation in ("add_tank", "edit_tank"):
@@ -692,6 +747,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             edited = new_tank(registry, user_input, tank["id"] if tank else None)
             if tank is not None and "thresholds" in tank:
                 edited["thresholds"] = tank["thresholds"]
+            if (tank is not None and (proof := tank.get(AUTO_REFILL_CUTOFF)) is not None
+                    and (output_id := edited.get("refill_switch_registry_id"))
+                    and (row := output_row(registry, output_id)) is not None and proof == registry_identity(row)):
+                edited[AUTO_REFILL_CUTOFF] = proof
             proposed = deepcopy(self._zones)
             if index is None:
                 proposed[self._zone_index]["tanks"].append(edited)

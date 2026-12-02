@@ -43,6 +43,7 @@
           "remove_tank": "移除水箱",
           "zone_parameters": "區域共用參數",
           "tank_parameters": "水箱個別參數",
+          "auto_refill_cutoff": "確認自動補水的獨立關斷保護",
           "enroll_topology": "將區域與水箱移轉至整合儲存",
           "topology_status": "區域與水箱移轉狀態"
         }
@@ -68,6 +69,13 @@
         "data": {
           "scale_enabled": "設定液位圖量程",
           "scale_max_m": "液位圖最大值（公尺）"
+        }
+      },
+      "confirm_auto_refill_cutoff": {
+        "title": "確認自動補水的獨立關斷保護",
+        "description": "水箱：{target}。補水輸出：{output}。請確認此開關僅控制此水箱的補水，且即使 Home Assistant 或網路故障，裝置也能獨立關斷補水。儲存只會記錄您的確認，不會測試輸出或切換為自動模式。儲存會重新載入整合，原先的自動模式可能恢復運作，請在可安全維護的時段操作。",
+        "data": {
+          "confirm_device_cutoff": "我已確認此補水輸出僅供此水箱使用，且具備獨立關斷保護"
         }
       },
       "add_zone": {

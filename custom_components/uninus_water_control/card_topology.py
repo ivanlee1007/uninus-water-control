@@ -5,7 +5,7 @@ from uuid import uuid4
 from homeassistant.core import valid_entity_id
 from homeassistant.helpers import entity_registry as er
 
-from .inventory import DISPLAY_SCALES, DOMAIN
+from .inventory import AUTO_REFILL_CUTOFF, DISPLAY_SCALES, DOMAIN
 from .binding_validation import binding_errors
 from .settings import BINDINGS, IDENT, SettingsError, _fields, _invalid, matches
 
@@ -87,6 +87,8 @@ def build(settings, msg):
                     continue
                 if old is not None and ident == protected:
                     raise SettingsError('protected_topology')
+                if field == 'refill_switch':
+                    tank.pop(AUTO_REFILL_CUTOFF, None)
                 key = f'{field}_registry_id'
                 if choice is None and domain == 'switch':
                     tank[field] = None

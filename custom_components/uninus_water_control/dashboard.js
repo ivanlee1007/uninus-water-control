@@ -19,9 +19,9 @@ const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
 const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
-// 補水 role keeps the two-button control surface (Start/Stop/Reset); 告警 role
+// 補水 offers Start/Stop on the card and fault reset in details; 告警 role
 // is display-only (its state is read on the output line and in details).
-const ACTION_LABEL = { start: "開始", stop: "停止", reset: "重置" };
+const ACTION_LABEL = { start: "開始", stop: "停止", reset: "解除故障鎖定" };
 const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "未知" };
 const REPORT = { on: "開", off: "關", unknown: "未知" };
 const FAULT_TEXT = {
@@ -76,9 +76,21 @@ const STYLE = `
   }
   *, *::before, *::after { box-sizing:border-box; }
   [hidden] { display:none !important; }
-  .auto-mode { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }
-  .auto-mode [role=switch][aria-checked=true] { background:var(--good-bg); color:var(--good); }
-  .auto-mode .dim { overflow-wrap:anywhere; }
+  .tank .tank-top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:auto auto; gap:0 8px; align-items:center; }
+  .tank-top .dropicon { grid-column:1; grid-row:1; }
+  .tank-top .tank-title { grid-column:2; grid-row:1 / span 2; align-self:start; padding-top:3px; }
+  .tank-top .auto-mode { grid-column:3; grid-row:1; justify-self:end; }
+  .tank-top .diagnostics-toggle { grid-column:3; grid-row:2; justify-self:end; margin-top:-3px; }
+  .tank-top .mode-switch { display:flex; align-items:center; justify-content:flex-end; gap:6px; min-width:64px; min-height:44px; padding:0 0 0 5px; font-size:11px; color:var(--muted-line); margin-left:auto; border:0; border-radius:0; background:transparent; box-shadow:none; white-space:nowrap; }
+  .tank-top .mode-switch[aria-checked=true] { color:var(--good); }
+  .tank-top .mode-switch[aria-busy=true] .switch-track,.tank-top .mode-switch:disabled { opacity:.6; }
+  .tank-top .switch-track { width:30px; height:18px; border-radius:12px; background:var(--line); position:relative; flex:none; transition:background .15s ease; }
+  .tank-top .switch-track::after { content:''; position:absolute; top:3px; left:3px; width:12px; height:12px; border-radius:50%; background:var(--muted-line); transition:transform .15s ease,background .15s ease; }
+  .tank-top .mode-switch[aria-checked=true] .switch-track { background:#155f55; }
+  .tank-top .mode-switch[aria-checked=true] .switch-track::after { transform:translateX(12px); background:#fff; }
+  .shell[data-dark] .tank-top .mode-switch[aria-checked=true] .switch-track { background:#f4cf5a; }
+  .shell[data-dark] .tank-top .mode-switch[aria-checked=true] .switch-track::after { background:#10171b; }
+  @media (prefers-reduced-motion:reduce) { .tank-top .switch-track,.tank-top .switch-track::after { transition:none; } }
   h2,h3,p { margin:0; }
   h2 { font-size:16px; font-weight:750; }
   h3 { font-size:14.5px; font-weight:750; letter-spacing:-.005em; }
@@ -114,7 +126,7 @@ const STYLE = `
   .tank .flex { gap:9px; }
   .tank-title { min-width:0; }
   .tank-zone { display:block; font-size:11px; color:var(--muted); margin-top:1px; }
-  h2,h3,.diagnostics,.manual-dialog { overflow-wrap:anywhere; }
+  h2,h3,.diagnostics { overflow-wrap:anywhere; }
   .readout { justify-content:flex-start; flex-wrap:nowrap; gap:12px; margin:5px 0 10px; }
   .level {
     flex:1; display:block; min-width:0; text-align:start; padding:0;
@@ -192,7 +204,11 @@ const STYLE = `
   .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
   .info span { overflow-wrap:anywhere; }
   .commands { display:grid; }
-  .action-slot { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  .action-slot { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .action-slot .btn-start,.action-slot .btn-stop { display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
+  .action-slot .action-icon { width:16px; height:16px; flex:0 0 16px; vertical-align:middle; }
+  .diagnostics .manual-status-row { display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap; }
+  .diagnostics .manual-status-row .btn-reset { width:auto; min-height:32px; padding:3px 9px; }
   .manual-pending,.manual-fault,.manual-message { grid-column:1 / -1; margin-top:6px; }
   .btn-start { background:linear-gradient(180deg,#00AEEF,#0097d8); color:#fff; border:1px solid #00AEEF;
     box-shadow:0 1px 2px rgba(0,140,190,.35); font-weight:750; }
@@ -200,7 +216,7 @@ const STYLE = `
   .btn-reset { background:#ffffff; color:#9297A1; border:1px solid #EDF0F5; box-shadow:inset 0 0 0 1px #eceff4; }
   .commands .btn-start:disabled { background:#dfe6ee; color:#9aa7b6; border-color:#d5dde6; box-shadow:none; }
   .commands .btn-stop:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
-  .commands .btn-reset:disabled { color:#c2c9d2; background:#fbfbfc; box-shadow:none; border-color:#ecedf2; }
+  .manual-status-row .btn-reset:disabled { color:#c2c9d2; background:#fbfbfc; box-shadow:none; border-color:#ecedf2; }
   .diagnostics-toggle { min-height:0; border:0; background:transparent; padding:2px 9px; font-size:11px; font-weight:650;
     color:#667085; background:var(--neutral-bg); border-radius:999px; }
   .diagnostics-toggle::after { content:'▾' / ''; margin-inline-start:4px; }
@@ -210,12 +226,7 @@ const STYLE = `
   .diagnostics button { width:100%; text-align:start; padding:4px 6px; min-height:0; border-radius:7px; border:1px solid var(--line); font-size:.86em; font-weight:600; }
   .manual-fault,.range-warning { color:var(--high); font-weight:700; }
   .manual-message:empty,.manual-fault:empty,.manual-pending:empty { display:none; }
-  .manual-dialog {
-    position:static; width:100%; max-width:none; margin:8px 0 0; padding:9px;
-    border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink);
-  }
-  .manual-dialog p { margin:4px 0; }
-  .manual-dialog-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:6px; margin-top:2px; }
+
   /* Dense mode: compact, high-scannability layout (card-local, never touches config). */
   .shell[data-mode="dense"] { padding:11px 11px 13px; border-radius:14px; }
   .shell[data-mode="dense"] .zones { gap:13px; }
@@ -680,8 +691,7 @@ class UninusWaterDashboard extends HTMLElement {
     this.#autoOwner = undefined;
     this.#render();
   });
-  #confirmation;
-  #dialog;
+
 
   constructor() {
     super();
@@ -743,7 +753,6 @@ class UninusWaterDashboard extends HTMLElement {
 
   #hostModeChanged() {
     if (!this.#operationView()) {
-      this.#closeConfirmation();
       this.#clearPanelFeedback();
     }
     this.#render();
@@ -780,7 +789,6 @@ class UninusWaterDashboard extends HTMLElement {
       value?.connection, value?.connected, value?.callService];
     if (!this.#authority || authority.some((part, index) => part !== this.#authority[index])) {
       this.#authority = authority;
-      this.#closeConfirmation();
       this.#clearPanelFeedback();
     }
     this.#hass = value;
@@ -801,7 +809,6 @@ class UninusWaterDashboard extends HTMLElement {
     this.#settingsAuthority.disconnect();
     for (const timer of this.#zoneRetryTimers.values()) clearTimeout(timer);
     this.#zoneRetryTimers.clear();
-    this.#closeConfirmation();
     this.#clearPanelFeedback();
   }
 
@@ -817,81 +824,7 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
-  #closeConfirmation(after = "start") {
-    const pending = this.#confirmation;
-    const node = this.#dialog?.node;
-    this.#confirmation = undefined;
-    const restoreFocus = pending && node?.contains(this.shadowRoot.activeElement);
-    if (node?.open) node.close();
-    if (this.#dialog) text(this.#dialog.summary, "");
-    node?.remove();
-    if (!pending) return;
-    if (restoreFocus && pending.panel.host.isConnected) {
-      const preferred = pending.panel.buttons[after];
-      const fallback = pending.panel.buttons.stop;
-      const focus = [preferred, fallback, pending.panel.buttons.start].find((button) => !button.disabled && !button.hidden);
-      (focus ?? pending.panel.readout).focus();
-    }
-  }
 
-  #openConfirmation(panel) {
-    const binding = this.#binding(panel);
-    if (!binding || binding.key !== panel.key || !this.#allowed(panel, binding, "start")) return;
-    this.#closeConfirmation();
-    if (!this.#dialog) {
-      const node = document.createElement("dialog");
-      const title = document.createElement("strong");
-      const summary = document.createElement("p");
-      const warning = document.createElement("p");
-      const actions = document.createElement("div");
-      const cancel = document.createElement("button");
-      const confirm = document.createElement("button");
-      cancel.type = confirm.type = "button";
-      node.className = "manual-dialog";
-      title.id = "manual-confirm-title";
-      node.setAttribute("aria-labelledby", title.id);
-      actions.className = "manual-dialog-actions";
-      cancel.autofocus = true;
-      actions.append(cancel, confirm);
-      node.append(title, summary, warning, actions);
-      cancel.addEventListener("click", () => this.#closeConfirmation());
-      node.addEventListener("keydown", (event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        this.#closeConfirmation();
-      });
-      confirm.addEventListener("click", () => {
-        const confirmation = this.#confirmation;
-        if (!confirmation || !node.open) return;
-        this.#closeConfirmation("stop");
-        void this.#press(confirmation.panel, "start", confirmation.key);
-      });
-      this.#dialog = { node, title, summary, warning, cancel, confirm };
-    }
-    this.#confirmation = { panel, key: binding.key };
-    this.#refreshConfirmation(binding);
-    // Modeless: this confirmation must never block either role's Stop button.
-    panel.tankHost.append(this.#dialog.node);
-    this.#dialog.node.show();
-    this.#dialog.cancel.focus();
-  }
-
-  #refreshConfirmation(binding) {
-    const pending = this.#confirmation;
-    if (!pending) return;
-    if (!binding || binding.key !== pending.key || !this.#allowed(pending.panel, binding, "start")) {
-      this.#closeConfirmation();
-      return;
-    }
-
-    const { title, summary, warning, cancel, confirm } = this.#dialog;
-    text(title, ACTION_LABEL.start);
-    text(summary, `${binding.tank.name} · 運轉上限：${binding.status.max_runtime_seconds} 秒`);
-    text(warning, "確認安全後才開始。系統回報不代表實體裝置已動作。");
-    text(cancel, "取消");
-    text(confirm, "確認開始");
-  }
 
   #binding(panel, tank, actions) {
     if (!this.isConnected || !this.#hass?.states) return;
@@ -961,7 +894,7 @@ class UninusWaterDashboard extends HTMLElement {
     const owner = this.#autoOwner;
     const projected = tanks.map(({ entity }) => {
       const mode = this.#autoProjection(entity);
-      return mode ? [mode.enabled, mode.mode_confirmed] : null;
+      return mode ? [mode.enabled, mode.mode_confirmed, mode.requires_cutoff] : null;
     });
     const signature = JSON.stringify(projected);
     if (!this.#autoFlight && !owner.error && !owner.errors.size && projected.some((value) => value !== null) &&
@@ -971,7 +904,7 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
-  async #requestAuto(owner, id, enabled, cutoffConfirmed = false) {
+  async #requestAuto(owner, id, enabled) {
     const current = () => this.isConnected && this.#autoOwner === owner && this.#operationView() && this.#zoneAuthorized();
     if (!owner || !current() || this.#autoFlight) return;
     this.#autoFlight = { owner, id };
@@ -982,8 +915,7 @@ class UninusWaterDashboard extends HTMLElement {
       if (!current()) return;
       if (id) {
         if (entry !== owner.entry) throw settingsError("scope_changed");
-        const result = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled,
-          ...(cutoffConfirmed ? { cutoff_confirmed: true } : {}) }));
+        const result = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled }));
         if (!current()) return;
         if (result.get(id)?.enabled !== enabled || result.get(id)?.mode_confirmed === false) throw settingsError("readback_required");
       }
@@ -1021,15 +953,17 @@ class UninusWaterDashboard extends HTMLElement {
       binding && (!settledOff(binding.status) || binding.status.fault)) ||
       [...this.#flights.values()].some((flight) => flight.tankId === tank.id) ||
       ROLES.some((role) => this.#startInterlocks.has(manualSlot({ tankId: tank.id, role })));
+    const uncommissioned = saved && !saved.enabled && !unconfirmed && saved.requires_cutoff === true;
     const canChange = !!saved && !pending && (!error || saved.enabled || unconfirmed) &&
-      (unconfirmed || saved.enabled || !manualBusy);
+      (unconfirmed || saved.enabled || (!manualBusy && !uncommissioned));
     const { autoMode, dip, autoStatus, autoFeedback, autoReload } = slot;
     autoMode.hidden = !owner && !mode && !denied;
     dip.hidden = !mode;
     dip.disabled = !canChange;
     dip.setAttribute("aria-label", `${tank.name} · DIP 自動控制`);
     dip.setAttribute("aria-checked", String(!unconfirmed && mode?.enabled === true));
-    text(dip, unconfirmed ? "DIP：關閉自動" : mode?.enabled ? "DIP：自動" : "DIP：關閉");
+    text(slot.dipLabel, unconfirmed ? "未確認" : mode?.enabled ? "自動" : "手動");
+    dip.setAttribute("aria-busy", String(pending?.id === tank.id));
     autoReload.hidden = !owner || (!!saved && !error && !unconfirmed);
     autoReload.disabled = !!pending;
     const status = projection?.enabled === mode?.enabled ? projection ?? saved : saved;
@@ -1038,13 +972,12 @@ class UninusWaterDashboard extends HTMLElement {
     text(autoFeedback, pending && (pending.owner === owner && (!pending.id || pending.id === tank.id))
       ? pending.id ? "正在儲存自動模式…" : "正在讀取自動模式…"
       : error ?? (owner?.rows && !saved ? "無法取得此桶的自動設定。" : saved && !saved.enabled && manualBusy
-        ? "請先結束手動操作，再啟用自動模式。" : ""));
+        ? "請先結束手動操作，再啟用自動模式。" : uncommissioned
+          ? "請在設備設定確認此桶的獨立關斷保護。" : ""));
     slot.toggleAuto = () => {
       if (!canChange) return;
       const enable = !unconfirmed && !saved.enabled;
-      const needsCutoff = enable && saved.requires_cutoff === true;
-      if (needsCutoff && !window.confirm("啟用後可能立即補水。請先確認此桶的補水設備具備不依賴 Home Assistant 的獨立關斷保護。確定已確認並啟用？")) return;
-      void this.#requestAuto(owner, tank.id, enable, needsCutoff);
+      void this.#requestAuto(owner, tank.id, enable);
       this.#render();
     };
     slot.reloadAuto = () => {
@@ -1073,11 +1006,9 @@ class UninusWaterDashboard extends HTMLElement {
     if (interlock.settled && interlock.sawActivity && settledOff(status)) this.#startInterlocks.delete(slot);
   }
 
-  async #press(panel, action, confirmKey) {
+  async #press(panel, action) {
     const binding = this.#binding(panel);
-    if (!binding || binding.key !== panel.key || (action === "start" && binding.key !== confirmKey) ||
-        !this.#allowed(panel, binding, action)) return;
-    if (action === "stop") this.#closeConfirmation();
+    if (!binding || binding.key !== panel.key || !this.#allowed(panel, binding, action)) return;
     const target = binding.buttons[action];
     const flight = { tankId: panel.tankId, role: panel.role, action };
     const slot = manualSlot(panel);
@@ -1541,7 +1472,9 @@ class UninusWaterDashboard extends HTMLElement {
     details.dataset.controlDetails = role;
     const title = element("strong");
     text(title, OUTPUT[role]);
-    const phase = element("div");
+    const phase = element("span");
+    const statusRow = element("div", "manual-status-row");
+    statusRow.append(phase);
     const requested = element("div");
     const timing = element("div");
     let pending, fault, message;
@@ -1559,19 +1492,25 @@ class UninusWaterDashboard extends HTMLElement {
       panel.buttons = Object.fromEntries(ACTIONS.map((action) => {
         const control = button(`btn-${action}`);
         control.dataset.action = action;
-        control.addEventListener("click", () => {
-          if (action === "start") this.#openConfirmation(panel);
-          else void this.#press(panel, action);
-        });
-        text(control, ACTION_LABEL[action]);
-        host.append(control);
+        control.addEventListener("click", () => void this.#press(panel, action));
+        if (action === "reset") {
+          text(control, ACTION_LABEL[action]);
+          statusRow.append(control);
+        } else {
+          const icon = action === "start" ? '<path d="m8 5 11 7-11 7Z"/>' : '<rect x="6" y="6" width="12" height="12" rx="1"/>';
+          control.innerHTML = `<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`;
+          const label = element("span");
+          text(label, ACTION_LABEL[action]);
+          control.append(label);
+          host.append(control);
+        }
         return [action, control];
       }));
       panel.pending = pending; panel.fault = fault; panel.message = message;
       host.append(pending, fault, message);
     }
     // Faults, feedback and Stop cannot be hidden behind the disclosure.
-    details.append(title, phase, requested, timing);
+    details.append(title, statusRow, requested, timing);
     return panel;
   }
 
@@ -1595,7 +1534,7 @@ class UninusWaterDashboard extends HTMLElement {
     const reason = !this.#operationView() ? "編輯預覽不能操作設備" :
       !binding ? "未提供受控按鈕（尚未啟用或無法讀取）" : !status ? "無法取得控制狀態" : "目前不可操作";
     if (buttons) {
-      const { start, stop, reset } = buttons;
+      const { stop } = buttons;
       const startBusy = this.#busy(panel, "start", binding?.buttons.start);
       const stopBusy = this.#busy(panel, "stop", binding?.buttons.stop);
       const stopping = !!binding && (active || !status || startBusy || stopBusy || this.#startInterlocks.has(manualSlot(panel)));
@@ -1608,9 +1547,9 @@ class UninusWaterDashboard extends HTMLElement {
         if (action === "reset") disabled = disabled || !status?.fault;
         if (control.disabled !== disabled) control.disabled = disabled;
         control.title = disabled ? reason : "";
-        control.hidden = false;
+        control.hidden = action === "reset" && (status?.phase !== "fault" || !status.fault || !binding?.buttons.reset);
       }
-      if (Object.values(buttons).includes(focused) && focused.disabled) {
+      if (Object.values(buttons).includes(focused) && (focused.disabled || focused.hidden)) {
         // Never land on Start as a side effect of a focused Stop or Reset retiring.
         (stopping && !stop.disabled ? stop : panel.readout).focus({ preventScroll: true });
       }
@@ -1625,14 +1564,14 @@ class UninusWaterDashboard extends HTMLElement {
     text(panel.phase, `狀態：${status ? PHASE_LABEL[status.phase] : reason}`);
     text(panel.requested, `要求：${REPORT[status?.requested ?? "unknown"]}`);
     text(panel.timing, status ? `運轉上限：${status.max_runtime_seconds} 秒` : "運轉上限：未知");
-    if (this.#confirmation?.panel === panel) this.#refreshConfirmation(binding);
+
     return status;
   }
 
   #newTank(tank) {
     const host = element("article", "tank");
     host.dataset.tankId = tank.id;
-    const header = element("header", "flex");
+    const header = element("header", "flex tank-top");
     const dropicon = element("span", "dropicon");
     dropicon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#08B4EE" d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
     const titleBlock = element("div", "tank-title");
@@ -1665,14 +1604,19 @@ class UninusWaterDashboard extends HTMLElement {
     const info = element("div", "info");
     const commands = element("div", "commands");
     const autoMode = element("div", "auto-mode");
-    const dip = button();
+    const dip = button("mode-switch");
     dip.setAttribute("role", "switch");
+    const dipLabel = element("span", "mode-label");
+    const track = element("span", "switch-track");
+    track.setAttribute("aria-hidden", "true");
+    dip.append(dipLabel, track);
     const autoReload = button();
     text(autoReload, "讀取自動設定");
     const autoStatus = element("span", "dim");
     const autoFeedback = element("span", "dim");
     autoFeedback.setAttribute("role", "status");
-    autoMode.append(dip, autoStatus, autoReload, autoFeedback);
+    autoMode.append(dip);
+    header.append(autoMode);
     const diagnostics = element("div", "diagnostics");
     diagnostics.id = `details-${tank.id}`;
     diagnostics.hidden = true;
@@ -1689,11 +1633,11 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, info, autoMode, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, info, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, zoneLabel, pill, readout, vessel, water, marker, markerFlag, value, unit, relation,
-      range, rangeMessage, previewRows, autoMode, dip, autoReload, autoStatus, autoFeedback };
+      range, rangeMessage, previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
     dip.addEventListener("click", () => slot.toggleAuto());
     autoReload.addEventListener("click", () => slot.reloadAuto());
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
@@ -1702,7 +1646,7 @@ class UninusWaterDashboard extends HTMLElement {
     slot.roles = roles;
     info.append(...[...roles.values()].map(({ output }) => output));
     commands.append(roles.get("refill").host);
-    diagnostics.append(range, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
+    diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
     return slot;
   }
 
@@ -1898,8 +1842,7 @@ class UninusWaterDashboard extends HTMLElement {
       }
       this.#renderZoneThresholdsControls(current.thresholds);
     }
-    const pending = this.#confirmation?.panel;
-    if (pending && nextPanels.get(pending.tankId)?.get(pending.role) !== pending) this.#closeConfirmation();
+
   }
 }
 

@@ -199,9 +199,7 @@ def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):
     assert start.is_disabled()
     page.evaluate("card.editMode = false")
     assert start.is_enabled()
-    start.click()
-    confirm = page.get_by_role("button", name="確認開始", exact=True)
-    old = confirm.element_handle()
+    old = start.element_handle()
     page.evaluate("card.preview = true")
     assert start.is_disabled()
     old.evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles:true}))")
@@ -214,9 +212,12 @@ def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):
         Object.assign(state.attributes.uninus_water_manual, {phase:'fault',fault:'command_failed',can_start:false});
         card.hass = {...snapshot(previewStates), callService:(...args) => calls.push(args)};
     }""")
-    refill = page.locator('[data-manual-role="refill"]')
-    for label in ("停止", "重置"):
-        action = refill.get_by_role("button", name=label, exact=True)
+    tile = page.locator('.tank').first
+    toggle = tile.locator('.diagnostics-toggle')
+    if toggle.get_attribute('aria-expanded') != 'true':
+        toggle.click()
+    for label in ("停止", "解除故障鎖定"):
+        action = tile.get_by_role("button", name=label, exact=True)
         assert action.is_visible() and action.is_disabled()
         action.dispatch_event("click")
     assert page.evaluate("calls") == []

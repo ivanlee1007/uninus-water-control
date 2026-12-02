@@ -513,7 +513,7 @@ def test_malformed_or_conflicting_projections_cannot_create_tiles(browser_page):
     assert page.evaluate("activity.events") == [["hass-more-info", {"entityId": "sensor.good"}]]
 
 
-def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(browser_page):
+def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(browser_page):
     page = browser_page
     page.evaluate("""() => {
         window.manual = (role, action, overrides = {}) => {
@@ -549,21 +549,16 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
     alarm = tank.locator('[data-manual-role="alarm"]')
     start = refill.locator('[data-action="start"]')
     stop = refill.locator('[data-action="stop"]')
-    reset = refill.locator('[data-action="reset"]')
+    reset = tank.locator('.manual-status-row [data-action="reset"]')
     dialog = page.get_by_role("dialog")
-    start.click()
-    assert dialog.is_visible()
-    assert page.evaluate("calls.length") == 0
-    page.keyboard.press("Escape")
-    assert not dialog.is_visible()
-    assert start.evaluate("b => b === b.getRootNode().activeElement")
-    assert reset.is_disabled()
+    assert refill.get_by_role("button").count() == 2
+    assert reset.is_hidden()
     details = tank.locator(".diagnostics")
     tank.locator(".diagnostics-toggle").click()
     assert details.get_by_text("要求：關", exact=True).count() == 2
     assert page.locator(f'[data-tank-id="{2:032x}"]').get_by_role("button", name="開始", exact=True).is_disabled()
     start.click()
-    dialog.get_by_role("button", name="確認開始", exact=True).click()
+    assert not dialog.is_visible()
     assert page.evaluate("calls") == [["button", "press", {}, {"entity_id": "button.refill_start"}]]
     assert tank.get_by_text("補水輸出：關", exact=True).is_visible()
     assert start.is_disabled()
@@ -600,6 +595,8 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
         push();
     }""")
     assert not page.get_by_text("raw private error", exact=False).count()
+    assert tank.locator('.manual-status-row').filter(has_text='狀態：故障').get_by_role('button', name='解除故障鎖定', exact=True).is_enabled()
+    assert reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
     reset.focus()
     reset.click()
     assert page.evaluate("calls[2]") == ["button", "press", {}, {"entity_id": "button.refill_reset"}]
@@ -612,7 +609,7 @@ def test_manual_controls_confirm_start_keep_stop_and_refuse_stale_bindings(brows
         push('zh-Hant');
     }""")
     assert refill.get_by_text("請重新啟動 Home Assistant", exact=False).is_visible()
-    assert refill.get_by_role("button", name="重置", exact=True).is_disabled()
+    assert tank.get_by_role("button", name="解除故障鎖定", exact=True).is_disabled()
     assert start.is_disabled()
     assert refill.get_by_role("button", name="停止", exact=True).is_enabled()
     page.evaluate("""() => {
@@ -685,7 +682,7 @@ def test_rejected_start_with_unchanged_feedback_leaves_a_guarded_stop_available(
     start = page.get_by_role("button", name="開始", exact=True)
     stop = page.get_by_role("button", name="停止", exact=True)
     start.click()
-    page.get_by_role("button", name="確認開始", exact=True).click()
+    assert not page.get_by_role("dialog").is_visible()
     assert stop.is_enabled()
     page.evaluate("() => { rejectStart(new Error('transport interrupted')); }")
     assert page.get_by_text("未確認按鈕請求。", exact=True).is_visible()
@@ -756,7 +753,7 @@ def refill_actions(page):
 
 def confirm_refill(page, start):
     start.click()
-    page.get_by_role("button", name="確認開始", exact=True).click()
+    assert not page.get_by_role("dialog").is_visible()
 
 
 def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_page):
