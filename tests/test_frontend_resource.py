@@ -1,5 +1,6 @@
 """Automatic dashboard resource registration (Lovelace storage mode)."""
 
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -16,7 +17,8 @@ DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 URL = f"/{DOMAIN}/dashboard.js"
 INTERNAL = "http://192.168.1.223:8123"
-VERSIONED = f"{URL}?v=0.10.0"
+VERSION = json.loads((SOURCE / "manifest.json").read_text(encoding="utf-8"))["version"]
+VERSIONED = f"{URL}?v={VERSION}"
 
 
 class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
