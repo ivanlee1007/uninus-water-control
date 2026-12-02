@@ -59,6 +59,32 @@ async def configure(page, label='Configure'):
     return page.locator('dialog-data-entry-flow')
 
 
+async def verify_manual_refill_reopen(page, url):
+    for resubmit in (True, False):
+        dialog = await configure(page)
+        await dialog.get_by_text('Edit tank', exact=True).click()
+        picker = dialog.locator('ha-selector-select ha-select')
+        await picker.click()
+        await picker.get_by_role('option', name='1.1 · North / Storage', exact=False).click()
+        await dialog.get_by_role('button', name='Submit', exact=True).click()
+        await expect(dialog.locator('[slot="title"]').filter(has_text='Tank settings')).to_be_visible()
+        toggles = dialog.locator('ha-selector-boolean ha-switch')
+        await expect(toggles).to_have_count(3)
+        await expect(toggles.nth(0)).to_have_js_property('checked', True)
+        await expect(toggles.nth(1)).to_have_js_property('checked', False)
+        await expect(toggles.nth(2)).to_have_js_property('checked', False)
+        if resubmit:
+            # Keeping commissioning requires a fresh safety acknowledgement.
+            await toggles.nth(2).click()
+            await dialog.get_by_role('button', name='Submit', exact=True).click()
+            finish = dialog.get_by_role('button', name='Finish', exact=True)
+            await finish.click()
+            await expect(finish).to_be_hidden()
+        # Start the next real Configure visit from a newly loaded page so it
+        # cannot share the closed dialog or its settling Core reload.
+        await gui.native_login(page, url)
+
+
 async def rename_zone_form(page, name):
     dialog = await configure(page)
     await dialog.get_by_text('Rename zone', exact=True).click()
@@ -187,6 +213,8 @@ async def run(root, entry_id, mode):
             page.set_default_timeout(9000)
             await gui.native_login(page, url + PATH)
             if mode == 'initial':
+                await verify_manual_refill_reopen(page, url + PATH)
+                print('PASS: native tank settings retain commissioned refill after save and reopen', flush=True)
                 await verify_zone_rename(page, entry, core)
                 print(f"PASS: native Rename zone edit, save and reopen (frontend {version('home-assistant-frontend')})",
                       flush=True)

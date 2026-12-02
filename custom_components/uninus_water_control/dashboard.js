@@ -14,6 +14,7 @@ const PREVIEW_TYPES = new Map([
 ]);
 PREVIEW_TYPES.set("high_level_alarm", PREVIEW_TYPES.get("low_level_alarm"));
 const ROLES = ["refill", "alarm"];
+const MAX_RUNTIME_SECONDS = { refill: 1800, alarm: 300 };
 const ACTIONS = ["start", "stop", "reset"];
 const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
@@ -404,7 +405,7 @@ function validStatus(state, status) {
     typeof status.pending_on === "boolean" && typeof status.pending_off === "boolean" &&
     (status.fault === null || (typeof status.fault === "string" && /^[a-z_]{1,48}$/.test(status.fault))) &&
     Number.isInteger(status.max_runtime_seconds) && status.max_runtime_seconds >= 1 &&
-    status.max_runtime_seconds <= 300 && typeof status.can_start === "boolean";
+    status.max_runtime_seconds <= MAX_RUNTIME_SECONDS[status.role] && typeof status.can_start === "boolean";
 }
 
 function manualFrom(states) {

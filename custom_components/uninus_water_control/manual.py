@@ -14,7 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
 from .inventory import DOMAIN
-from .topology_lifecycle import witness
+from .topology_lifecycle import MAX_RUNTIME_SECONDS, witness
 from .sensor import _level_metres
 
 if TYPE_CHECKING:
@@ -137,7 +137,7 @@ class ManualController:
             and isinstance(settings.get("output"), str)
             and settings.get("output") == self.tank.get(f"{role}_switch_registry_id")
             and type(settings.get("max_runtime_seconds")) is int
-            and 1 <= settings["max_runtime_seconds"] <= 300
+            and 1 <= settings["max_runtime_seconds"] <= MAX_RUNTIME_SECONDS[role]
             and settings.get("cutoff_confirmed") is True
             and (
                 role != "refill"
