@@ -408,7 +408,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
 
         await refill_state("between_thresholds", "水位在補水門檻內")
         await alarm_state("off", "低液位告警未觸發")
-        await expect(tank.locator(".marker-label:visible")).to_have_text(["低補水 1.25 m", "高補水 1.85 m"])
+        await expect(tank.locator(".marker-label:visible")).to_have_text(["1.25 m", "1.85 m"])
         tile_before = await refill.element_handle()
         icon = refill
         await icon.focus()
@@ -679,6 +679,50 @@ async def open_card_editor(page, label):
     editor = modal.locator(f"{EDITOR_TAG}:visible")
     await expect(editor.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_visible()
     return modal, editor
+
+
+async def verify_display_switch_saves(page, card_edit, cancel, save, messages):
+    """Each isolated switch edit must reach native Save without touching other fields."""
+    fields = (
+        ("show_details", "顯示詳細狀態", False, ".diagnostics"),
+        ("show_refill_low_marker", "顯示補水低門檻", True, ".marker-label.low"),
+        ("show_refill_high_marker", "顯示補水高門檻", True, ".marker-label.high"),
+    )
+    stored = await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"})
+    tracks_dirty_state = await page.locator("hui-dialog-edit-card").evaluate("el => 'isDirtyState' in el") if await page.locator("hui-dialog-edit-card").count() else False
+    modal, editor = await open_card_editor(page, card_edit)
+    for key, label, default, selector in fields:
+        for _ in range(2):
+            before = stored["views"][0]["cards"][0].get(key, default)
+            control = editor.get_by_role("switch", name=label, exact=True)
+            preview = modal.locator(CARD_TAG).locator(selector)
+            await expect(control).to_be_checked(checked=before)
+            await expect(preview).to_be_visible(visible=before)
+            save_button = modal.get_by_role("button", name=save, exact=True)
+            # Older HA can render Save enabled on mount even with no card edit.
+            # Compare the exact saved config and event count on both generations.
+            if tracks_dirty_state:
+                await expect(save_button).to_be_disabled()
+            events = await page.evaluate("waterEditorEvents")
+            saves = len(messages("lovelace/config/save"))
+            if before:
+                await control.click()
+            else:
+                await control.press("Space")
+            await expect(control).to_be_checked(checked=not before)
+            await expect(save_button).to_be_enabled()
+            await expect(preview).to_be_visible(visible=not before)
+            assert await page.evaluate("waterEditorEvents") == events + 1
+            assert len(messages("lovelace/config/save")) == saves
+            await save_button.click()
+            await expect(modal).to_have_count(0)
+            assert len(messages("lovelace/config/save")) == saves + 1
+            stored["views"][0]["cards"][0][key] = not before
+            assert await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config"}) == stored
+            modal, editor = await open_card_editor(page, card_edit)
+            await expect(editor.get_by_role("switch", name=label, exact=True)).to_be_checked(checked=not before)
+    await modal.get_by_role("button", name=cancel, exact=True).click()
+    await expect(modal).to_have_count(0)
 
 
 async def verify_native_editor(hass, entry, outputs, url, screenshots):
@@ -1017,6 +1061,13 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     assert len(messages(f"{DOMAIN}/config_save")) == 2 and not messages(f"{DOMAIN}/topology_save")
                     assert not errors and not await page.evaluate("waterEditorErrors")
                     print(f"PASS {language}: zone-shared settings expander, durable readback, two cards converge")
+                    await enter_dashboard_edit(page, "Edit dashboard")
+                    await verify_display_switch_saves(page, card_edit, cancel, save, messages)
+                    assert store.read_bytes() == physical and entry.options is prior_options and entry.runtime_data is runtime
+                    assert len(messages(f"{DOMAIN}/config_save")) == 2 and not messages(f"{DOMAIN}/topology_save")
+                    assert not messages("call_service") and outputs.calls.empty()
+                    assert not errors and not await page.evaluate("waterEditorErrors")
+                    print(f"PASS {language}: all three switches independently reach native Save in both directions; preview and reopen match")
 
                 except Exception:
                     print(f"C EDITOR DIAGNOSTIC {language}: {await page.locator('body').aria_snapshot()}")
