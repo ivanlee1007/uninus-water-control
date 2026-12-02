@@ -254,6 +254,123 @@ def test_calibrated_level_and_threshold_summary_follow_current_projection(browse
     assert page.locator(".zone-thresholds .chip").get_by_text("0.5 – 1.5 m", exact=True).count() == 0
 
 
+@pytest.mark.parametrize("mode", ["thin", "dense"])
+def test_tank_face_does_not_repeat_zone_or_output_feedback(browser_page, mode):
+    page = browser_page
+    page.evaluate("""mode => {
+        const states = {'sensor.p1': projection(1), 'sensor.p2': projection(2)};
+        window.card = normalCard();
+        card.setConfig({...card.constructor.getStubConfig(), display_mode: mode});
+        card.hass = snapshot(states);
+        document.querySelector('#area').append(card);
+    }""", mode)
+    assert page.get_by_role("heading", name="Water zone", exact=True).count() == 1
+    for tank in page.locator(".tank").all():
+        assert tank.get_by_text("Water zone", exact=True).count() == 0
+        assert tank.locator(":scope > :not(.diagnostics)").get_by_text("補水輸出：未提供", exact=True).count() == 0
+        assert tank.locator(":scope > :not(.diagnostics)").get_by_text("告警輸出：未提供", exact=True).count() == 0
+        assert tank.get_by_role("button", name="開始", exact=True).is_disabled()
+        assert tank.get_by_role("button", name="停止", exact=True).is_disabled()
+        tank.locator(".diagnostics-toggle").click()
+        for label in ("補水", "告警"):
+            assert tank.locator(".diagnostics").get_by_text(f"{label}輸出：未提供", exact=True).is_visible()
+
+
+def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_page):
+    page = browser_page
+    page.evaluate("""() => {
+        window.card = normalCard();
+        card.setConfig(card.constructor.getStubConfig());
+        document.querySelector('#area').append(card);
+        window.update = (refill, scale = 2.5, reading = '1.24') => {
+            const states = {};
+            for (const n of [1, 2, 3]) {
+                const level = projection(n);
+                level.entity_id = `sensor.p${n}`;
+                level.state = reading;
+                level.attributes.uninus_water_display = {version: 1, scale_max_m: scale, refill};
+                states[`sensor.p${n}`] = level;
+            }
+            card.hass = snapshot(states);
+        };
+        update([1.23456789, 1.23456791]);
+    }""")
+    tank = page.locator(".tank").first
+    assert tank.get_by_text("低補水 1.23456789 m", exact=True).is_visible()
+    assert tank.get_by_text("高補水 1.23456791 m", exact=True).is_visible()
+    for width in (260, 740, 1020):
+        page.locator("#area").evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
+        assert page.locator("#area").bounding_box()["width"] == width
+        assert tank.evaluate("""tank => {
+            const vessel = tank.querySelector('.vessel').getBoundingClientRect();
+            const [low, high] = [...tank.querySelectorAll('.vessel-marker')].map(n => n.getBoundingClientRect());
+            const [lowLabel, highLabel] = [...tank.querySelectorAll('.marker-label')].map(n => n.getBoundingClientRect());
+            const right = tank.getBoundingClientRect().right;
+            return vessel.width >= 60 && low.left >= vessel.left && high.right <= vessel.right &&
+                low.right <= high.left + 0.5 &&
+                Math.abs((low.top + low.bottom) / 2 - (vessel.bottom - vessel.height * 1.23456789 / 2.5)) <= 2 &&
+                Math.abs((high.top + high.bottom) / 2 - (vessel.bottom - vessel.height * 1.23456791 / 2.5)) <= 2 &&
+                lowLabel.bottom <= highLabel.top && highLabel.right <= right && lowLabel.right <= right &&
+                [...tank.querySelectorAll('.marker-label,.readout,.commands')].every(n => n.scrollWidth <= n.clientWidth + 1);
+        }"""), width
+        if evidence_dir := os.environ.get("P2_EVIDENCE_DIR"):
+            directory = Path(evidence_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            page.locator("#area").screenshot(path=directory / f"refill-gauge-{width}.png")
+
+    for refill, scale, reading, visible in (
+        ([-0.1, 2.5], 2.5, "1.24", ["高補水 2.5 m"]),
+        ([0, 2.6], 2.5, "1.24", ["低補水 0 m"]),
+        ([2.6, 2.7], 2.5, "1.24", []),
+        (None, 2.5, "1.24", []),
+        ([0.5, 2], None, "1.24", []),
+        ([0.5, 2], 2.5, "unavailable", []),
+    ):
+        page.evaluate("args => update(...args)", [refill, scale, reading])
+        assert tank.locator(".vessel-marker:visible").count() == len(visible)
+        assert tank.locator(".marker-label:visible").all_text_contents() == visible
+
+
+def test_refill_marker_display_switches_are_independent_card_booleans(browser_page):
+    page = browser_page
+    page.evaluate("""() => {
+        window.card = normalCard();
+        window.config = {type: 'custom:uninus-water-dashboard', grid_options: {columns: 6}};
+        const level = projection(1);
+        level.entity_id = 'sensor.p1';
+        level.state = '1';
+        level.attributes.uninus_water_display = {version: 1, scale_max_m: 2.5, refill: [0.5, 2]};
+        const hass = snapshot({'sensor.p1': level});
+        card.setConfig(config);
+        card.hass = hass;
+        window.editor = card.constructor.getConfigElement();
+        editor.setConfig(config);
+        editor.hass = hass;
+        editor.addEventListener('config-changed', e => card.setConfig(e.detail.config));
+        document.querySelector('#area').append(card, editor);
+    }""")
+    switches = [page.get_by_role("switch", name=f"顯示補水{kind}門檻", exact=True) for kind in ("低", "高")]
+    assert all(control.is_checked() for control in switches)
+    markers = page.locator(".marker-label:visible")
+    assert markers.all_text_contents() == ["低補水 0.5 m", "高補水 2 m"]
+    for index, checked, expected in (
+        (0, False, ["高補水 2 m"]), (1, False, []), (0, True, ["低補水 0.5 m"]),
+    ):
+        switches[index].click()
+        assert switches[index].is_checked() is checked
+        assert markers.all_text_contents() == expected
+    configs = page.evaluate("activity.events.filter(([name]) => name === 'config-changed').map(([, data]) => data.config)")
+    assert len(configs) == 3
+    assert [(cfg.get("show_refill_low_marker"), cfg.get("show_refill_high_marker")) for cfg in configs] == [
+        (False, None), (False, False), (True, False),
+    ]
+    assert all(isinstance(value, bool) for cfg in configs for key, value in cfg.items() if key.startswith("show_refill_"))
+    assert all(cfg["grid_options"] == {"columns": 6} for cfg in configs)
+    for key in ("show_refill_low_marker", "show_refill_high_marker"):
+        with pytest.raises(playwright.Error, match=f"Invalid {key}"):
+            page.evaluate("key => card.setConfig({...config, [key]: 'false'})", key)
+
+
 def test_tank_readout_uses_a_vessel_without_claiming_a_measured_scale(browser_page):
     page = browser_page
     page.evaluate("""() => {
@@ -652,13 +769,13 @@ def test_approved_console_has_two_truthful_action_slots(browser_page):
     assert page.locator(".zone-head").get_by_role("heading", name="東區", exact=True).is_visible()
     tank = page.locator(".tank")
     assert tank.get_by_role("button", name="開始", exact=True).is_disabled()
-    assert tank.get_by_text("補水輸出：未提供", exact=True).is_visible()
     toggle = tank.locator(".diagnostics-toggle")
     assert toggle.get_attribute("aria-expanded") == "false"
     assert toggle.evaluate("b => b.parentElement.tagName === 'HEADER'")
     initial_height = tank.bounding_box()["height"]
     toggle.click()
     assert toggle.get_attribute("aria-expanded") == "true"
+    assert tank.locator(".diagnostics").get_by_text("補水輸出：未提供", exact=True).is_visible()
     assert tank.get_by_text("水位量程：0–2.5 m", exact=True).is_visible()
     assert tank.bounding_box()["height"] > initial_height
     toggle.click()
@@ -699,7 +816,8 @@ def test_rejected_start_with_unchanged_feedback_leaves_a_guarded_stop_available(
     page.evaluate("() => { rejectStart(new Error('transport interrupted')); }")
     assert page.get_by_text("未確認按鈕請求。", exact=True).is_visible()
     assert stop.is_visible() and stop.is_enabled()
-    assert page.get_by_text("補水輸出：關", exact=True).is_visible()
+    page.locator(".diagnostics-toggle").click()
+    assert page.locator(".diagnostics").get_by_text("補水輸出：關", exact=True).is_visible()
     stop.click()
     assert page.evaluate("calls") == [
         ["button", "press", {}, {"entity_id": "button.refill_start"}],
@@ -774,6 +892,8 @@ def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_p
     confirm_refill(page, start)
     assert page.evaluate("calls") == [manual_target("button.refill_start")]
     assert stop.is_visible() and stop.is_enabled() and start.is_disabled()
+    tank = page.locator(".tank").filter(has=stop)
+    tank.locator(".diagnostics-toggle").click()
     retained = stop.element_handle()
     stop.focus()
     page.evaluate("rename('button.refill_start', 'button.renamed_start')")
@@ -882,7 +1002,7 @@ def test_display_mode_config_selects_thin_or_dense_rendering(browser_page):
         window.states = Object.fromEntries([1, 2].map(n => [`sensor.p${n}`, projection(n)]));
         for (const [id, s] of Object.entries(states)) {
             s.entity_id = id;
-            s.attributes.uninus_water_display = { version: 1, scale_max_m: 2.5 };
+            s.attributes.uninus_water_display = { version: 1, scale_max_m: 2.5, refill: [0.5, 1.5] };
         }
         window.card = normalCard();
         card.setConfig(card.constructor.getStubConfig());
@@ -894,7 +1014,7 @@ def test_display_mode_config_selects_thin_or_dense_rendering(browser_page):
     page.evaluate("card.setConfig({type: 'custom:uninus-water-dashboard', display_mode: 'dense'})")
     assert page.evaluate("card.dataset.mode") == "dense"
     assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.vessel')).display") == "none"
-    assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.info')).display") == "none"
+    assert page.locator(".marker-label:visible").count() == 0
     assert page.evaluate("getComputedStyle(card.shadowRoot.querySelector('.commands')).display") == "grid"
     page.evaluate("card.setConfig({type: 'custom:uninus-water-dashboard', display_mode: 'thin'})")
     assert page.evaluate("card.dataset.mode") == "thin"

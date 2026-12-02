@@ -21,7 +21,7 @@ const FEEDBACK = ["on", "off", "unknown"];
 const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
 // 補水 offers Start/Stop on the card and fault reset in details; 告警 role
-// is display-only (its state is read on the output line and in details).
+// is display-only (its output report remains in details).
 const ACTION_LABEL = { start: "開始", stop: "停止", reset: "解除故障鎖定" };
 const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "未知" };
 const REPORT = { on: "開", off: "關", unknown: "未知" };
@@ -38,6 +38,10 @@ const REFILL_LABEL = {
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
 const REFILL_MAX_M = 5;
+const REFILL_MARKERS = [
+  { kind: "low", key: "show_refill_low_marker", caption: "低補水", label: "顯示補水低門檻" },
+  { kind: "high", key: "show_refill_high_marker", caption: "高補水", label: "顯示補水高門檻" },
+];
 const refillValueText = (value) => {
   const twoDecimals = value.toFixed(2);
   return `${Number(twoDecimals) === value ? twoDecimals : value} m`;
@@ -137,7 +141,6 @@ const STYLE = `
   }
   .tank .flex { gap:9px; }
   .tank-title { min-width:0; }
-  .tank-zone { display:block; font-size:11px; color:var(--muted); margin-top:1px; }
   h2,h3,.diagnostics { overflow-wrap:anywhere; }
   .readout { justify-content:flex-start; flex-wrap:nowrap; gap:12px; margin:5px 0 10px; }
   .level {
@@ -145,7 +148,7 @@ const STYLE = `
     min-height:44px; border:0; border-radius:5px; background:transparent; cursor:pointer;
   }
   .level:hover .value { text-decoration:underline; }
-  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:47px; height:88px; flex:none;
+  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:76px; height:88px; flex:none;
     border:1px solid var(--panel-line); border-radius:8px; background:var(--panel); }
   .vessel::after { content:''; position:absolute; inset:0;
     background:repeating-linear-gradient(0deg, transparent 0 13px, rgba(255,255,255,.55) 13px 14px); pointer-events:none; }
@@ -161,10 +164,19 @@ const STYLE = `
     background-size:36px 28px,30px 24px,42px 32px; animation:water-bubbles 2.4s linear infinite; }
   @keyframes water-shimmer { from { transform:translateX(-110%); } to { transform:translateX(110%); } }
   @keyframes water-bubbles { from { background-position:0 0,0 0,0 0; } to { background-position:0 -28px,0 -24px,0 -32px; } }
-  .vessel-marker { position:absolute; left:0; right:0; height:0; z-index:4; border-top:2px dashed #fff;
-    box-shadow:0 0 0 1px rgba(20,40,55,.18); pointer-events:none; }
-  .vessel-marker .marker-flag { position:absolute; left:0; transform:translateY(-50%); font-size:7px; font-weight:800; color:#fff;
-    padding:1px 3px; border-radius:4px; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; background:#FF3038; }
+  .vessel-marker,.marker-swatch { color:#fbe6a0; border-top:2px dashed currentColor; border-bottom:2px solid #14283e; }
+  .vessel-marker { position:absolute; width:calc(50% - 2px); z-index:4; pointer-events:none; transform:translateY(50%); }
+  .vessel-marker[data-edge="top"] { transform:translateY(100%); }
+  .vessel-marker[data-edge="bottom"] { transform:none; }
+  .vessel-marker.low { left:0; }
+  .vessel-marker.high { right:0; }
+  .vessel-marker.high,.high .marker-swatch { color:#fff; border-top-style:solid; border-bottom-color:#004944; }
+  .level-stack { flex:1; min-width:0; }
+  .level-stack .level { width:100%; }
+  .gauge-key { display:grid; gap:3px; margin-top:4px; }
+  .marker-label { display:flex; align-items:baseline; gap:4px; min-width:0; color:var(--ink); font-size:12px;
+    font-weight:750; line-height:1.35; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .marker-swatch { display:inline-block; flex:0 0 12px; align-self:start; margin-top:.5em; }
   .vessel.alert { border-color:var(--high-border); animation:vessel-throb 1.35s ease-in-out infinite; }
   @keyframes vessel-throb { 0%,100% { box-shadow:0 0 0 0 rgba(255,48,56,0); } 50% { box-shadow:0 0 0 1px rgba(255,48,56,.55),0 0 14px rgba(255,48,56,.35); } }
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
@@ -212,8 +224,6 @@ const STYLE = `
   .zone-thresholds-row button { padding-inline:6px; }
   .zone-thresholds-actions button.save { background:var(--accent); border-color:var(--accent); color:#fff; }
   .zone-thresholds-actions button:disabled, .zone-thresholds-row button:disabled { opacity:.5; cursor:not-allowed; }
-  .info { display:grid; align-content:start; line-height:1.30; font-size:11.5px; margin-bottom:10px; gap:2px; color:var(--muted); }
-  .info span { overflow-wrap:anywhere; }
   .commands { display:grid; }
   .action-slot { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
   .action-slot .btn-start,.action-slot .btn-stop { display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
@@ -244,13 +254,11 @@ const STYLE = `
   .shell[data-mode="dense"] .tanks { grid-template-columns:1fr; gap:7px; }
   .shell[data-mode="dense"] .tank { border-radius:12px; padding:10px 11px; box-shadow:none; }
   .shell[data-mode="dense"] .tank .flex { gap:6px; }
-  .shell[data-mode="dense"] .tank-zone { display:none; }
   .shell[data-mode="dense"] .level { min-height:0; }
-  .shell[data-mode="dense"] .vessel { display:none; }
+  .shell[data-mode="dense"] :is(.vessel,.gauge-key) { display:none; }
   .shell[data-mode="dense"] .reading { font-size:18px; }
   .shell[data-mode="dense"] .readout { margin:3px 0 6px; gap:8px; }
   .shell[data-mode="dense"] .relation { font-size:.72rem; margin-top:3px; }
-  .shell[data-mode="dense"] .info { display:none; }
   .shell[data-mode="dense"] .zone-thresholds { margin-bottom:6px; }
   .shell[data-mode="dense"] .action-slot { gap:5px; }
   .shell[data-mode="dense"] .commands button { min-height:32px; font-size:.72rem; }
@@ -267,7 +275,7 @@ const STYLE = `
   }
   @container water-console (max-width:480px) {
     button { font-size:13px; }
-    .vessel { width:32px; height:66px; }
+    .vessel { width:62px; height:74px; }
     .reading { font-size:22px; }
     .zone-thresholds-panel { padding:3px 10px 11px; }
     .tank .pill { font-size:10px; }
@@ -347,7 +355,7 @@ function depthFrom(state) {
   return { shown: shortDepth ? value.toFixed(2) : sample, value };
 }
 
-function updateGauge(slot, depth, display, running) {
+function updateGauge(slot, depth, display, running, config) {
   const max = display?.scale;
   const measurable = max !== undefined && !!depth;
   slot.vessel.hidden = !measurable;
@@ -355,19 +363,21 @@ function updateGauge(slot, depth, display, running) {
   const outside = measurable && (depth.value < 0 || depth.value > max);
   slot.rangeMessage.hidden = !outside;
   text(slot.rangeMessage, outside ? "超出顯示量程" : "");
-  // Threshold marker (refill low) + water color/state classes.
   const refill = display?.refill;
-  let markerShown = false;
-  if (measurable && refill) {
-    const lowPct = (refill[0] / max) * 100;
-    if (refill[0] < max) {
-      markerShown = true;
-      slot.marker.style.display = "block";
-      slot.marker.style.bottom = `${Math.min(100, Math.max(0, lowPct))}%`;
-      slot.markerFlag.textContent = `${refill[0].toFixed(2).replace(/\.00$/, "")} m`;
+  let anyMarker = false;
+  for (const [index, { key, caption, line, label, labelText }] of slot.markers.entries()) {
+    const value = refill?.[index];
+    const shown = measurable && config[key] !== false && value !== undefined && value >= 0 && value <= max;
+    line.hidden = label.hidden = !shown;
+    if (shown) {
+      // Each bound has its own horizontal lane; close values keep their exact heights.
+      line.style.bottom = `${value / max * 100}%`;
+      line.dataset.edge = value === max ? "top" : value === 0 ? "bottom" : "";
+      text(labelText, `${caption} ${value} m`);
+      anyMarker = true;
     }
   }
-  slot.marker.hidden = !markerShown;
+  slot.gaugeKey.hidden = !anyMarker;
   // Color: full >= refill high, alert < refill low, else normal (cyan).
   const value = measurable ? depth.value : undefined;
   const full = measurable && refill && value >= refill[1];
@@ -1494,11 +1504,9 @@ class UninusWaterDashboard extends HTMLElement {
   #newPanel(tankId, role, slot) {
     const host = element("div", "action-slot");
     host.dataset.manualRole = role;
-    const output = element("span");
+    const output = element("strong");
     const details = element("section");
     details.dataset.controlDetails = role;
-    const title = element("strong");
-    text(title, OUTPUT[role]);
     const phase = element("span");
     const statusRow = element("div", "manual-status-row");
     statusRow.append(phase);
@@ -1514,7 +1522,7 @@ class UninusWaterDashboard extends HTMLElement {
     const panel = { tankId, role, host, output, details, phase, requested, timing,
       tankHost: slot.host, readout: slot.readout };
     // Only the refill role exposes Start/Stop/Reset buttons; the alarm role is
-    // display-only (its state is read through the output line and the details).
+    // display-only (its output report remains in details).
     if (role === "refill") {
       panel.buttons = Object.fromEntries(ACTIONS.map((action) => {
         const control = button(`btn-${action}`);
@@ -1536,8 +1544,8 @@ class UninusWaterDashboard extends HTMLElement {
       panel.pending = pending; panel.fault = fault; panel.message = message;
       host.append(pending, fault, message);
     }
-    // Faults, feedback and Stop cannot be hidden behind the disclosure.
-    details.append(title, statusRow, requested, timing);
+    // Commands, pending feedback and fault warnings remain on the card face.
+    details.append(output, statusRow, requested, timing);
     return panel;
   }
 
@@ -1603,8 +1611,7 @@ class UninusWaterDashboard extends HTMLElement {
     dropicon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#08B4EE" d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
     const titleBlock = element("div", "tank-title");
     const title = element("h3");
-    const zoneLabel = element("span", "tank-zone");
-    titleBlock.append(title, zoneLabel);
+    titleBlock.append(title);
     const pill = button("pill diagnostics-toggle");
     header.append(dropicon, titleBlock, pill);
     const measurement = element("div", "readout");
@@ -1613,12 +1620,20 @@ class UninusWaterDashboard extends HTMLElement {
     vessel.setAttribute("role", "meter");
     vessel.setAttribute("aria-valuemin", "0");
     const water = element("span", "water");
-    const marker = element("span", "vessel-marker");
-    marker.setAttribute("aria-hidden", "true");
-    const markerFlag = element("span", "marker-flag");
-    marker.append(markerFlag);
-    marker.hidden = true;
-    vessel.append(water, marker);
+    vessel.append(water);
+    const gaugeKey = element("div", "gauge-key");
+    const markers = REFILL_MARKERS.map(({ kind, key, caption }) => {
+      const line = element("span", `vessel-marker ${kind}`);
+      line.setAttribute("aria-hidden", "true");
+      const label = element("div", `marker-label ${kind}`);
+      const swatch = element("span", "marker-swatch");
+      swatch.setAttribute("aria-hidden", "true");
+      const labelText = element("span");
+      label.append(swatch, labelText);
+      vessel.append(line);
+      gaugeKey.append(label);
+      return { key, caption, line, label, labelText };
+    });
     const reading = element("span", "reading");
     const value = element("span", "value");
     const unit = element("small");
@@ -1626,9 +1641,10 @@ class UninusWaterDashboard extends HTMLElement {
     const relation = element("span", "dim relation");
     reading.append(value, unit, relation);
     readout.append(reading);
-    measurement.append(vessel, readout);
+    const levelStack = element("div", "level-stack");
+    levelStack.append(readout, gaugeKey);
+    measurement.append(vessel, levelStack);
     const rangeMessage = element("p", "dim range-warning");
-    const info = element("div", "info");
     const commands = element("div", "commands");
     const autoMode = element("div", "auto-mode");
     const dip = button("mode-switch");
@@ -1660,10 +1676,10 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, info, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
-    const slot = { host, title, zoneLabel, pill, readout, vessel, water, marker, markerFlag, value, unit, relation,
+    const slot = { host, title, pill, readout, vessel, water, markers, gaugeKey, value, unit, relation,
       range, rangeMessage, previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
     dip.addEventListener("click", () => slot.toggleAuto());
     autoReload.addEventListener("click", () => slot.reloadAuto());
@@ -1671,7 +1687,6 @@ class UninusWaterDashboard extends HTMLElement {
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
     slot.roles = roles;
-    info.append(...[...roles.values()].map(({ output }) => output));
     commands.append(roles.get("refill").host);
     diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
     return slot;
@@ -1771,12 +1786,11 @@ class UninusWaterDashboard extends HTMLElement {
           commissioned ? "回報未知" : "未提供";
         const running = pill === "補水中";
         text(slot.title, tank.name);
-        text(slot.zoneLabel, zone.name);
         text(slot.value, depth?.shown ?? "—");
         slot.unit.hidden = !depth;
         slot.readout.setAttribute("aria-label", `${tank.name} · ${depth ? `${depth.shown} m` : UNAVAILABLE}`);
         slot.readout.title = "開啟水位詳細資訊";
-        updateGauge(slot, depth, display, running);
+        updateGauge(slot, depth, display, running, this.#config);
         const relationText_ = high === "on" && depth ? "高液位告警中" : relationText(depth, display, band, low);
         slot.relation.textContent = relationText_;
         slot.relation.dataset.tone = relationText_.includes("未觸發") ? "limit" : /告警|↓ 達|↓ 低/.test(relationText_) ? "alarm"
@@ -2135,7 +2149,9 @@ function displayConfig(config) {
       throw new Error(`Invalid ${key}`);
     }
   }
-  if (config.show_details !== undefined && typeof config.show_details !== "boolean") throw new Error("Invalid show_details");
+  for (const key of ["show_details", ...REFILL_MARKERS.map(({ key }) => key)]) {
+    if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`Invalid ${key}`);
+  }
   return { ...config, zone_ids: [...new Set(config.zone_ids ?? [])], tank_ids: [...new Set(config.tank_ids ?? [])],
     show_details: config.show_details ?? false,
     display_mode: config.display_mode === "dense" ? "dense" : "thin" };
@@ -2491,7 +2507,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     const modeLabel = element("p", "lbl");
     text(modeLabel, "顯示模式");
     const modeHint = element("p", "hint");
-    text(modeHint, "只影響本卡片的呈現，不改整合設定或任何控制。");
+    text(modeHint, "只影響本卡片的呈現，不改整合設定或任何控制；門檻標記顯示於細型卡片的水位表。");
     modeLabels.append(modeLabel, modeHint);
     modeRow.append(modeLabels);
     const modeControl = nativeSegmented([
@@ -2503,6 +2519,16 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
     modeRow.append(modeControl);
     displayCard.append(detailsRow, modeRow);
+    for (const { key, label } of REFILL_MARKERS) {
+      const row = element("div", "row");
+      const caption = element("p", "lbl");
+      text(caption, label);
+      const toggle = nativeSwitch(this.#config[key] !== false, label);
+      toggle.dataset.editorFocus = key;
+      wireSwitch(toggle, (checked) => this.#change(key, checked));
+      row.append(caption, toggle);
+      displayCard.append(row);
+    }
 
     const note = element("p", "note");
     note.append("未選區域或水桶代表顯示全部。");

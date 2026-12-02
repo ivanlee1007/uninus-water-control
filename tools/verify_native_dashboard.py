@@ -256,7 +256,6 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
     tank_id, native = await native_commission(hass, entry)
     tank = shell.locator(f'.tank[data-tank-id="{tank_id}"]')
     refill = tank.locator('[data-manual-role="refill"]')
-    alarm = tank.locator('[data-manual-role="alarm"]')
     dialog = shell.get_by_role("dialog")
     await expect(tank.get_by_role("button", name="開始", exact=True)).to_be_enabled()
     other = shell.locator(f'.tank[data-tank-id]:not([data-tank-id="{tank_id}"])')
@@ -282,9 +281,14 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
         await button.click()
         await expect(dialog).to_have_count(0)
 
-    async def feedback(panel, role, actual):
+    toggle = tank.locator('.diagnostics-toggle')
+
+    async def feedback(role, actual):
         label = {"refill": "補水輸出", "alarm": "告警輸出"}[role]
-        await expect(tank.get_by_text(f"{label}：{'開' if actual == 'on' else '關'}", exact=True)).to_be_visible()
+        if await toggle.get_attribute('aria-expanded') != 'true':
+            await toggle.click()
+        await expect(tank.locator('.diagnostics').get_by_text(
+            f"{label}：{'開' if actual == 'on' else '關'}", exact=True)).to_be_visible()
         assert hass.states.get(OUTPUTS[role]).state == actual
         status = hass.states.get(native[(role, "status")]).attributes[MANUAL]
         assert status["actual"] == actual, status
@@ -293,23 +297,22 @@ async def verify_manual(page, shell, hass, entry, outputs, calls, screenshot_dir
     await start(refill)
     await outputs.expect("refill", "on")
     await expect(tank.get_by_text("補水中", exact=True)).to_be_visible()
-    assert (await feedback(refill, "refill", "on"))["requested"] == "on"
-    await feedback(alarm, "alarm", "off")
+    assert (await feedback("refill", "on"))["requested"] == "on"
+    await feedback("alarm", "off")
     if screenshot_dir is not None:
         await shell.screenshot(path=screenshot_dir / "native-manual-running-740.png")
     await refill.get_by_role("button", name="停止", exact=True).click()
     await outputs.expect("refill", "off")
     await expect(tank.get_by_text("待命", exact=True)).to_be_visible()
-    assert (await feedback(refill, "refill", "off"))["requested"] == "off"
+    assert (await feedback("refill", "off"))["requested"] == "off"
 
     reset = tank.locator('.manual-status-row').get_by_role("button", name="解除故障鎖定", exact=True)
     await expect(reset).to_have_count(0)
     hass.states.async_set(OUTPUTS["refill"], "on")  # Simulate unrequested feedback, not a browser command.
     await outputs.expect("refill", "off")
     await expect(refill.get_by_text("故障：非預期開啟", exact=True)).to_be_visible()
-    await feedback(refill, "refill", "off")
+    await feedback("refill", "off")
     await expect(refill.get_by_role("button", name="停止", exact=True)).to_be_enabled()
-    toggle = tank.locator('.diagnostics-toggle')
     if await toggle.get_attribute('aria-expanded') != 'true':
         await toggle.click()
     await expect(reset).to_be_enabled()
@@ -366,7 +369,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
     async def alarm_state(value, label):
         await expect(alarm).to_have_text(label)
         assert hass.states.get(native["low_level_alarm"]).state == value
-        await expect(tank.get_by_text("告警輸出：關", exact=True)).to_be_visible()
+        await expect(tank.locator('.diagnostics').get_by_text("告警輸出：關", exact=True)).to_be_visible()
         assert hass.states.get(OUTPUTS["alarm"]).state == "off"
 
     observer.start()
@@ -405,6 +408,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
 
         await refill_state("between_thresholds", "水位在補水門檻內")
         await alarm_state("off", "低液位告警未觸發")
+        await expect(tank.locator(".marker-label:visible")).to_have_text(["低補水 1.25 m", "高補水 1.85 m"])
         tile_before = await refill.element_handle()
         icon = refill
         await icon.focus()
@@ -788,8 +792,15 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(preview.get_by_role("dialog")).to_have_count(0)
                     details = display.get_by_role("switch", name="顯示詳細狀態", exact=True)
                     original_details = await details.is_checked()
+                    marker_switches = [display.get_by_role("switch", name=f"顯示補水{kind}門檻", exact=True)
+                                       for kind in ("低", "高")]
+                    original_markers = [await marker.is_checked() for marker in marker_switches]
+                    if language == "en-US":
+                        assert original_markers == [True, True]
                     await details.set_checked(not original_details)
-                    assert await page.evaluate("waterEditorEvents") == 1
+                    for marker, checked in zip(marker_switches, original_markers, strict=True):
+                        await marker.set_checked(not checked)
+                    assert await page.evaluate("waterEditorEvents") == 3
                     await modal.get_by_role("button", name=cancel, exact=True).click()
                     await expect(page.locator("hui-dialog-edit-card ha-dialog[open]")).to_have_count(0)
                     assert not messages(f"{DOMAIN}/config_save")
@@ -799,6 +810,8 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
 
                     modal, display = await open_card_editor(page, card_edit)
                     await expect(display.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_checked(checked=original_details)
+                    for marker, checked in zip(marker_switches, original_markers, strict=True):
+                        await expect(marker).to_be_checked(checked=checked)
                     mode = modal.locator(".gui-mode-button")
                     await mode.click()
                     yaml_field = modal.locator(".cm-content[contenteditable=true]")
@@ -807,6 +820,11 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await page.keyboard.insert_text(f"type: custom:{CARD_TAG}\nshow_details: true\ngrid_options:\n  columns: {columns}\n")
                     await mode.click()
                     await expect(display.get_by_role("switch", name="顯示詳細狀態", exact=True)).to_be_checked()
+                    hidden_marker = 0 if language == "en-US" else 1
+                    for marker in marker_switches:
+                        await expect(marker).to_be_checked()
+                    await marker_switches[hidden_marker].set_checked(False)
+                    await expect(marker_switches[1 - hidden_marker]).to_be_checked()
                     selected_zone = next(z for z in baseline["zones"] if any(t["id"] == tank_id for t in z["tanks"]))
                     selected_tank = next(t for t in selected_zone["tanks"] if t["id"] == tank_id)
                     await display.get_by_role("tab", name="顯示範圍", exact=True).click()
@@ -824,9 +842,12 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     expected_yaml = deepcopy(yaml_before)
                     expected_yaml["views"][0]["cards"][0] = {"type": f"custom:{CARD_TAG}", "show_details": True,
                         "zone_ids": [selected_zone["id"]], "tank_ids": [tank_id], "grid_options": {"columns": columns},
-                        "display_mode": "thin"}
+                        "display_mode": "thin",
+                        ("show_refill_low_marker", "show_refill_high_marker")[hidden_marker]: False}
                     assert yaml_saved == expected_yaml, (yaml_saved, expected_yaml)
                     modal, display = await open_card_editor(page, card_edit)
+                    await expect(marker_switches[hidden_marker]).not_to_be_checked()
+                    await expect(marker_switches[1 - hidden_marker]).to_be_checked()
                     await display.get_by_role("tab", name="顯示範圍", exact=True).click()
                     accordion = display.locator(f'.accordion[data-zone-id="{selected_zone["id"]}"]')
                     if await accordion.locator(".acc-head").get_attribute("aria-expanded") == "false":
@@ -966,6 +987,11 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                     await expect(shell.get_by_role("button", name="開始", exact=True)).to_be_enabled()
                     for card in (ordinary,shell):
                         await expect(card.get_by_role("meter",name=f"水位量程：0–{maximum} m")).to_be_visible()
+                        await expect(card.locator(".marker-label:visible")).to_have_count(1)
+                        selector = (".marker-label.high", ".marker-label.low")[hidden_marker]
+                        await expect(card.locator(selector)).to_be_visible()
+                    if screenshots:
+                        await shell.screenshot(path=screenshots / f"native-refill-marker-{language}.png")
                     for card in (ordinary, shell):
                         # An unopened peer must render the public live rule,
                         # rather than borrowing the admin editor's saved copy.
