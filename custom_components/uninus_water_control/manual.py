@@ -225,9 +225,14 @@ class ManualRole:
         self._context_id = None
         self._off_again = False
         self._off_baseline = None
+        self.auto_owner = None
+        self.off_unconfirmed = False
 
     def output(self):
-        return output_row(self.owner.registry, self.binding.output)
+        row = output_row(self.owner.registry, self.binding.output)
+        if row is not None and self.auto_owner is not None and not self.auto_owner.matches_output(row):
+            return None
+        return row
 
     def source(self):
         if (
@@ -299,12 +304,17 @@ class ManualRole:
     def identity(self, action: str) -> dict:
         return {"version": 1, "tank_id": self.owner.tank_id, "role": self.name, "action": action}
 
-    def can_start(self) -> bool:
+    def _start_authorized(self, auto) -> bool:
+        if self.auto_owner is not auto:
+            return False
+        return self.owner.start_authorized() if auto is None else auto.start_authorized(self)
+
+    def can_start(self, *, auto=None) -> bool:
         return (
             self.hass.is_running
             and not self.owner.retiring
             and self.owner.entry.options is self.owner.options
-            and self.owner.start_authorized()
+            and self._start_authorized(auto)
             and not self.fault
             and self.closed
             and self.source_healthy()
@@ -383,15 +393,16 @@ class ManualRole:
         self._publish()
 
     @callback
-    def start(self, context: Context):
+    def start(self, context: Context, *, auto=None):
         if self.owner.restart_required:
             raise HomeAssistantError("Restart Home Assistant after the failed unload")
-        if not self.can_start():
+        if not self.can_start(auto=auto):
             raise HomeAssistantError("Manual start is not safe or commissioned")
         self._context_id = context.id
         self.requested = True
         self.running_seen = False
-        self._runtime_timer = async_call_later(self.hass, self.binding.seconds, self._runtime_expired)
+        if auto is None or self.name == "refill":
+            self._runtime_timer = async_call_later(self.hass, self.binding.seconds, self._runtime_expired)
         self._feedback_timer = async_call_later(self.hass, FEEDBACK_SECONDS, self._feedback_expired)
         self._send(STATE_ON)
         self._publish()
@@ -400,7 +411,7 @@ class ManualRole:
     def reset(self):
         if self.owner.restart_required:
             raise HomeAssistantError("Restart Home Assistant after the failed unload")
-        if self.owner.retiring or not self.closed or not self.output_safe() or not self.source_healthy():
+        if self.auto_owner is not None or self.owner.retiring or not self.closed or not self.output_safe() or not self.source_healthy():
             raise HomeAssistantError("Off feedback, settled commands and healthy bindings are required")
         self.fault = None
         self._publish()
@@ -420,6 +431,8 @@ class ManualRole:
         was_open = not self.closed
         if context is not None:
             self._context_id = context.id
+            if self.auto_owner is not None:
+                fault = fault or "manual_stop"
         self.fault = self.fault or fault
         self.requested = False
         self._clear_timer("_runtime_timer")
@@ -427,6 +440,7 @@ class ManualRole:
         if was_open:
             if not self.closing:
                 self.closing = True
+                self.off_unconfirmed = False
                 self._arm_off()
             elif self.actual != STATE_OFF:
                 self._arm_off()
@@ -435,7 +449,7 @@ class ManualRole:
 
     @callback
     def _arm_off(self):
-        if self.off_task or not self.owner.off_attempt_allowed:
+        if self.off_task or not self._off_attempt_allowed:
             return
         if self.output() is None:
             self.fault = self.fault or "output_binding_changed"
@@ -452,9 +466,10 @@ class ManualRole:
     def _settle_off(self):
         if not (self.on_task or self.off_task or self._off_again) and self.actual == STATE_OFF:
             self.closing = False
+            self.off_unconfirmed = False
             self._off_baseline = None
             self._clear_timer("_retry_timer")
-        elif not self._retry_timer and self.owner.off_attempt_allowed:
+        elif not self._retry_timer and self._off_attempt_allowed:
             self._retry_timer = async_call_later(self.hass, RETRY_SECONDS, self._retry_off)
 
     @callback
@@ -462,6 +477,7 @@ class ManualRole:
         self._retry_timer = None
         if self.closing:
             if self.actual != STATE_OFF or self.off_task:
+                self.off_unconfirmed = True
                 self.fault = self.fault or "off_unconfirmed"
             if self.actual != STATE_OFF and not self.off_task:
                 self._arm_off()
@@ -470,7 +486,7 @@ class ManualRole:
 
     @callback
     def _send(self, desired: str):
-        stopping = desired == STATE_OFF and self.owner.shutdown_deadline is not None
+        stopping = desired == STATE_OFF and self._shutdown_deadline is not None
         create_task = self.owner.entry.async_create_task if stopping else self.owner.entry.async_create_background_task
         task = create_task(self.hass, self._dispatch(desired), f"water {self.name} {desired}", eager_start=False)
         if desired == STATE_ON:
@@ -487,11 +503,24 @@ class ManualRole:
         if owned is task:
             self._completed(desired, False, "command_interrupted")
 
+    @property
+    def _shutdown_deadline(self):
+        manual = self.owner.shutdown_deadline
+        auto = self.auto_owner.shutdown_deadline if self.auto_owner is not None else None
+        if auto is None:
+            return manual
+        return auto if manual is None else min(manual, auto)
+
+    @property
+    def _off_attempt_allowed(self):
+        deadline = self._shutdown_deadline
+        return self.owner.off_attempt_allowed and (deadline is None or self.hass.loop.time() < deadline)
+
     async def _dispatch(self, desired: str):
         failure = None
         sent = False
         try:
-            if desired == STATE_OFF and not self.owner.off_attempt_allowed:
+            if desired == STATE_OFF and not self._off_attempt_allowed:
                 return
             row = self.output()
             if row is None:
@@ -501,7 +530,7 @@ class ManualRole:
                 and self.hass.is_running
                 and not self.owner.retiring
                 and self.owner.entry.options is self.owner.options
-                and self.owner.start_authorized()
+                and self._start_authorized(self.auto_owner)
                 and self.output_safe()
                 and self.source_healthy()
                 and self.actual == STATE_OFF
@@ -513,8 +542,8 @@ class ManualRole:
                 deadline = None
                 if desired == STATE_OFF:
                     deadline = self.hass.loop.time() + OFF_CALL_SECONDS
-                    if self.owner.shutdown_deadline is not None:
-                        deadline = min(deadline, self.owner.shutdown_deadline)
+                    if self._shutdown_deadline is not None:
+                        deadline = min(deadline, self._shutdown_deadline)
                 async with asyncio.timeout_at(deadline):
                     await self.hass.services.async_call(
                         "switch",
@@ -554,9 +583,11 @@ class ManualRole:
                 self._evaluate()
         else:
             self.off_task = None
+            if failure:
+                self.off_unconfirmed = True
             self.fault = self.fault or failure
             if self._off_again or (
-                failure == "command_interrupted" and self.owner.shutdown_deadline is not None
+                failure == "command_interrupted" and self._shutdown_deadline is not None
             ):
                 self._off_again = False
                 self._arm_off()

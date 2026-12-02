@@ -1,4 +1,4 @@
-"""Uninus Water Control: inventory, monitoring and commissioned manual control."""
+"""Uninus Water Control: monitoring and per-tank control."""
 
 import asyncio
 import logging
@@ -214,6 +214,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Reconcile the registry and load the current sensors."""
+    from .auto import AutoController
+
     settings = Settings(hass, entry)
     try:
         await settings.async_initialize()
@@ -224,17 +226,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                    "Use the independent device cutoff; restore the matching backup before restarting.")
         raise ConfigEntryError(message, translation_domain=DOMAIN, translation_key=str(err)) from None
     _async_prune_levels(hass, entry, settings)
-    entry.runtime_data = ManualController(hass, entry, settings)
-    platforms = [*PLATFORMS, Platform.BUTTON] if entry.runtime_data.roles else PLATFORMS
-    await hass.config_entries.async_forward_entry_setups(entry, platforms)
-    entry.runtime_data.activate()
+    runtime = ManualController(hass, entry, settings)
+    runtime.auto = AutoController(hass, entry, settings, runtime)
+    await runtime.auto.async_initialize()
+    entry.runtime_data = runtime
+    platforms = [*PLATFORMS, Platform.BUTTON] if runtime.roles else PLATFORMS
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, platforms)
+    except BaseException:
+        runtime.auto.detach()
+        raise
+    runtime.activate()
+    runtime.auto.activate()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the sensors and their source listeners before pruning stale rows."""
     runtime = entry.runtime_data
-    if not await runtime.async_close():
+    automatic_closed, manual_closed = await asyncio.gather(runtime.auto.async_close(), runtime.async_close())
+    if not automatic_closed or not manual_closed:
         # Core has already entered UNLOAD_IN_PROGRESS and a false result is
         # terminal (FAILED_UNLOAD). Keep the old owner for late OFF cleanup.
         runtime.require_restart()
@@ -245,5 +256,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             runtime.require_restart()
             return False
         runtime.detach()
+        runtime.auto.detach()
         _async_prune_levels(hass, entry, runtime.settings)
     return True

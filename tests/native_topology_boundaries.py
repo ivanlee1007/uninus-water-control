@@ -223,8 +223,7 @@ async def run(root, entry_id):
         assert policy['success'], policy
         alarm_id = registry.async_get_entity_id('binary_sensor', migration.DOMAIN, f"{first['id']}_low_level_alarm")
         alarm = settings.platforms['binary_sensor'].entities[alarm_id]
-        interval, alarm_timer = alarm._interval, alarm._cancel_timer
-        assert interval is not None and alarm_timer is not None and hass.states.get(alarm_id).state == 'off'
+        assert hass.states.get(alarm_id).state == 'on'  # Strict low preview evaluates without a timer.
 
         async def press(action, state):
             button = registry.async_get_entity_id('button', migration.DOMAIN, f"{first['id']}_refill_{action}")
@@ -250,7 +249,7 @@ async def run(root, entry_id):
         assert accepted['success'], accepted
         assert role is owner.roles['refill'] and role.actual == 'on' and role._runtime_timer is command_timer
         assert settings.platforms['binary_sensor'].entities[alarm_id] is alarm
-        assert alarm._interval is interval and alarm._cancel_timer is alarm_timer
+        assert hass.states.get(alarm_id).state == 'on'
         assert calls == [['turn_on', 'switch.probe_output']]
         await press('stop', 'off')
         assert role.closed

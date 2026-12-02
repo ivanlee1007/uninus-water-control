@@ -7,10 +7,10 @@ import voluptuous as vol
 from homeassistant.components import websocket_api as ws
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import callback
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from .inventory import DOMAIN
-from .settings import ENTRY, KEY, TOKEN, SettingsError, matches
+from .settings import ENTRY, IDENT, KEY, TOKEN, SettingsError, matches
 from .topology_lifecycle import MARK, enrollment_fence, valid_witness, witness
 
 
@@ -120,6 +120,69 @@ async def get_topology(hass, connection, msg):
     await _dispatch(hass, connection, msg)
 
 
+async def _dispatch_auto(hass, connection, msg):
+    authorize = partial(_authorize, hass, connection)
+    enabling = msg.get("enabled") is True
+
+    async def authorize_owner():
+        await authorize()
+        if (hass.config_entries.async_get_entry(msg["entry_id"]) is not entry
+                or getattr(entry, "runtime_data", None) is not runtime):
+            raise SettingsError("entry_not_loaded")
+        if enabling:
+            runtime.settings.require_live()
+
+    async def owned():
+        async with runtime.settings.lock:
+            await authorize_owner()
+            if enabling:
+                data = await runtime.settings.async_read()
+                if not await runtime.auto.async_verify_mode():
+                    raise SettingsError("readback_required")
+                await authorize_owner()
+                await runtime.settings.async_use(data)
+            if "enabled" in msg:
+                await runtime.auto.async_set(msg["tank_id"], msg["enabled"], authorize_owner,
+                                             cutoff_confirmed=msg.get("cutoff_confirmed", False))
+            else:
+                await runtime.auto.async_verify_mode()
+            await authorize_owner()
+            connection.send_result(msg["id"], runtime.auto.view())
+
+    try:
+        await authorize()
+        entry = hass.config_entries.async_get_entry(msg["entry_id"])
+        runtime = getattr(entry, "runtime_data", None) if entry and entry.domain == DOMAIN else None
+        if runtime is None:
+            raise SettingsError("entry_not_loaded")
+        await asyncio.shield(hass.async_create_task(owned(), "water automatic mode"))
+    except Unauthorized:
+        connection.send_error(msg["id"], "unauthorized", "Unauthorized")
+    except SettingsError as err:
+        connection.send_error(msg["id"], str(err), str(err))
+    except HomeAssistantError:
+        connection.send_error(msg["id"], "auto_mode_failed", "Could not change automatic mode")
+
+
+_AUTO_BASE = {vol.Required("entry_id"): _pattern(ENTRY), vol.Optional("version"): _version}
+
+
+@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/auto/get", **_AUTO_BASE})
+@ws.require_admin
+@ws.async_response
+async def get_auto(hass, connection, msg):
+    await _dispatch_auto(hass, connection, msg)
+
+
+@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/auto/set", **_AUTO_BASE,
+                       vol.Required("tank_id"): _pattern(IDENT), vol.Required("enabled"): bool,
+                       vol.Optional("cutoff_confirmed"): bool})
+@ws.require_admin
+@ws.async_response
+async def set_auto(hass, connection, msg):
+    await _dispatch_auto(hass, connection, msg)
+
+
 @callback
 def register(hass):
     if KEY not in hass.data:
@@ -127,4 +190,6 @@ def register(hass):
         ws.async_register_command(hass, save_config)
         ws.async_register_command(hass, get_topology)
         ws.async_register_command(hass, save_topology)
+        ws.async_register_command(hass, get_auto)
+        ws.async_register_command(hass, set_auto)
         hass.data[KEY] = True

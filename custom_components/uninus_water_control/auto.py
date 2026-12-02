@@ -1,0 +1,653 @@
+"""Entry-owned, opt-in automatic control with exact registry binding leases."""
+
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal
+import inspect
+import json
+import logging
+from pathlib import Path
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, STATE_OFF, STATE_ON
+from homeassistant.core import Context, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
+
+from .manual import (
+    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, output_conflicts, output_row,
+    source_conflicts,
+)
+from .settings import BINDINGS, SettingsError
+from .sensor import _threshold_level_metres
+from .topology_lifecycle import witness
+from .inventory import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+_UNREAD = object()
+
+
+def _identity(row):
+    # A registry rename retains authority; a provider/device/unique-ID change does not.
+    return [row.id, row.domain, row.platform, row.config_entry_id, row.device_id, row.unique_id]
+
+
+def _tanks(zones):
+    return {tank['id']: tank for zone in zones for tank in zone['tanks']}
+
+
+def _saved(tank):
+    return [tank.get(f'{field}_registry_id') for field in BINDINGS]
+
+
+def _read(path, key):
+    try:
+        with Path(path).open(encoding='utf8') as stream:
+            image = json.load(stream)
+    except FileNotFoundError:
+        return None
+    if image['key'] != key or image['version'] != 1 or image['minor_version'] != 1:
+        raise ValueError('invalid automatic Store envelope')
+    return image['data']
+
+
+class AutoController:
+    """Persist selection and hold all old targets until their OFF is confirmed."""
+
+    def __init__(self, hass, entry, settings, manual):
+        self.hass = hass
+        self.entry = entry
+        self.options = entry.options
+        self.settings = settings
+        self.manual = manual
+        self.registry = er.async_get(hass)
+        self.store = Store(hass, 1, f'{DOMAIN}.auto.{entry.entry_id}', private=True, atomic_writes=True)
+        self._image = {}
+        self._disk_image = self._write_candidate = _UNREAD
+        self._leases = {}
+        self._listeners = {}
+        self._unsubs = []
+        self._lock = asyncio.Lock()
+        self._available = True
+        self.retiring = True
+        self.shutdown_deadline = None
+        self._boot_task = None
+
+    async def _read(self):
+        return await self.hass.async_add_executor_job(_read, self.store.path, self.store.key)
+
+    async def async_initialize(self):
+        """Load identity and mode before taking observation or service ownership."""
+        try:
+            data = await self._read()
+            if data is None:
+                self._disk_image = None
+                return
+            if type(data) is not dict or set(data) != {'entry_id', 'enrollment', 'tanks'}:
+                raise ValueError('invalid automatic Store data')
+            if data['entry_id'] != self.entry.entry_id or type(data['tanks']) is not dict:
+                raise ValueError('invalid automatic Store owner')
+            output_ids = set()
+            for ident, record in data['tanks'].items():
+                if (type(ident) is not str or type(record) is not dict
+                        or set(record) not in ({'rows', 'dirty'}, {'rows', 'dirty', 'cutoff_confirmed'})
+                        or type(record.get('cutoff_confirmed', False)) is not bool
+                        or type(record['dirty']) is not bool or type(record['rows']) is not list
+                        or len(record['rows']) != len(BINDINGS) or record['rows'][0] is None
+                        or all(row is None for row in record['rows'][1:])):
+                    raise ValueError('invalid automatic binding record')
+                for index, row in enumerate(record['rows']):
+                    if row is None:
+                        continue
+                    if (type(row) is not list or len(row) != 6
+                            or row[1] != ('sensor' if index == 0 else 'switch')
+                            or any(type(row[i]) is not str or not row[i] for i in (0, 1, 2, 5))
+                            or any(row[i] is not None and type(row[i]) is not str for i in (3, 4))):
+                        raise ValueError('invalid automatic registry identity')
+                    if index > 0:
+                        if row[0] in output_ids:
+                            raise ValueError('shared automatic output in Store')
+                        output_ids.add(row[0])
+            self._image = data['tanks']
+            self._disk_image = data
+            for ident, record in self._image.items():
+                lease = self._claim(ident, record['rows'])
+                lease.tripped = (record['dirty'] or data['enrollment'] != self.settings.enrollment
+                                 or (lease.rows[1] is not None and record.get('cutoff_confirmed') is not True))
+        except (KeyError, TypeError, ValueError, OSError):
+            self._available = False
+            _LOGGER.error('Automatic water control data unavailable; no automatic ON is authorized')
+
+    def _storage_unknown(self):
+        self._available = False
+        for lease in self._leases.values():
+            lease.tripped = True
+        self.reconcile()
+
+    async def _read_known(self, *, recovering=False):
+        """Never merge or overwrite a Store image we did not load or attempt."""
+        try:
+            observed = await self._read()
+            if observed == self._disk_image or (recovering and observed == self._write_candidate):
+                return observed
+        except (KeyError, TypeError, ValueError, OSError) as err:
+            self._storage_unknown()
+            raise SettingsError('readback_required') from err
+        self._storage_unknown()
+        raise SettingsError('readback_required')
+
+    async def async_verify_mode(self):
+        async with self._lock:
+            if self._available:
+                try:
+                    await self._read_known()
+                except SettingsError:
+                    pass  # GET and the level entity expose unknown until explicit recovery.
+            return self._available
+
+    async def _persist(self, image, enrollment):
+        data = {'entry_id': self.entry.entry_id, 'enrollment': enrollment, 'tanks': image}
+        self._write_candidate = data
+        try:
+            await self.store.async_save(data)
+            if await self._read() != data:
+                raise ValueError('automatic selection does not match disk')
+        except Exception as err:
+            self._storage_unknown()
+            raise SettingsError('readback_required') from err
+        self._disk_image = data
+        self._write_candidate = _UNREAD
+        self._image = image
+
+    @callback
+    def activate(self):
+        self.retiring = False
+        self._unsubs = [
+            self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed),
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop),
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STARTED, self._started),
+        ]
+        self.reconcile()
+        self._started()
+
+    @callback
+    def _started(self, _event=None):
+        if self.hass.is_running and self._boot_task is None and self._leases:
+            self._boot_task = self.entry.async_create_task(self.hass, self._resume(), 'water automatic startup')
+
+    async def _resume(self):
+        async with self._lock:
+            if self.retiring or not self._available:
+                return
+            leases = [lease for lease in self._leases.values()
+                      if not lease.armed and not lease.tripped and not lease.suspended and lease.binding_valid()]
+            if not leases:
+                return
+            # Fail closed on a crash, power loss or safety trip: only a clean
+            # shutdown may clear this marker without explicit disable/enable.
+            image = self._image | {lease.tank_id: self._image[lease.tank_id] | {'dirty': True} for lease in leases}
+            try:
+                await self._read_known()
+                await self._persist(image, self._disk_image['enrollment'])
+            except SettingsError:
+                return
+            if not self.retiring:
+                for lease in leases:
+                    lease.armed = True
+            self.reconcile()
+
+    @callback
+    def _registry_changed(self, _event):
+        self.reconcile()
+
+    @callback
+    def reconcile(self):
+        for lease in tuple(self._leases.values()):
+            lease.observe()
+        for ident in tuple(self._listeners):
+            self._publish(ident)
+
+    @callback
+    def _publish(self, ident):
+        for listener in tuple(self._listeners.get(ident, ())):
+            listener()
+
+    def subscribe(self, tank_id, callback):
+        listeners = self._listeners.setdefault(tank_id, set())
+        listeners.add(callback)
+        def unsubscribe():
+            listeners.discard(callback)
+            if not listeners and self._listeners.get(tank_id) is listeners:
+                self._listeners.pop(tank_id)
+        return unsubscribe
+
+    def _requires_cutoff(self, tank, *, check_selection=True):
+        if tank is None or (not tank.get('refill_switch') and not tank.get('refill_switch_registry_id')):
+            return False
+        ident = tank['id']
+        if check_selection and self._available:
+            record = self._image.get(ident)
+            lease = self._leases.get(ident)
+            if (record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid()
+                    and self._disk_image['enrollment'] == self.settings.enrollment == witness(self.entry)):
+                return False
+        role = self.manual.roles.get('refill')
+        commissioned = self.settings.manual.get('refill') or {}
+        return not (self.settings.manual.get('tank_id') == self.manual.tank_id == ident
+                    and role is not None and self.manual._valid_settings(commissioned, 'refill')
+                    and commissioned['max_runtime_seconds'] == role.binding.seconds
+                    and commissioned.get('output') == role.binding.output == tank.get('refill_switch_registry_id')
+                    and commissioned.get('source') == role.binding.source == tank.get('level_sensor_registry_id')
+                    and role.output_safe() and role.source() is not None)
+
+    def snapshot(self, tank_id):
+        lease = self._leases.get(tank_id)
+        return {'enabled': tank_id in self._image,
+                'mode_confirmed': self._available and (lease is None or tank_id in self._image),
+                'requires_cutoff': self._requires_cutoff(_tanks(self.settings.zones).get(tank_id)),
+                **{f'{name}_status': lease.status(name) if lease else 'disabled' for name in ROLES}}
+
+    def view(self):
+        return {'tanks': [{'id': ident, **self.snapshot(ident)} for ident in _tanks(self.settings.zones)]}
+
+    def protect_topology(self, zones, manual):
+        """Reject changes to retained leases. Caller holds the Settings gate."""
+        old, new = _tanks(self.settings.zones), _tanks(zones)
+        previous_manual = self.settings.manual
+        for ident, lease in self._leases.items():
+            if ident not in old and ident in new:
+                raise SettingsError('auto_enabled')
+            if ident in old and (ident not in new or _saved(old[ident]) != _saved(new[ident])
+                    or any(not old[ident].get(f'{field}_registry_id') and old[ident].get(field) != new[ident].get(field)
+                           for field in BINDINGS)):
+                raise SettingsError('auto_enabled')
+            for index, role in enumerate(ROLES, 1):
+                if not lease.rows[index]:
+                    continue
+                row = lease.output(role)
+                if row is not None and output_conflicts(self.registry, zones, ident, role, row):
+                    raise SettingsError('auto_enabled')
+                if manual != previous_manual and (ident in (manual.get('tank_id'), previous_manual.get('tank_id'))
+                        or (manual.get(role) or {}).get('output') == lease.rows[index][0]):
+                    raise SettingsError('auto_enabled')
+            if (source := lease.source()) and source_conflicts(zones, ident, source):
+                raise SettingsError('auto_enabled')
+
+    def _capture(self, ident, tank):
+        rows = []
+        for index, row_id in enumerate(_saved(tank)):
+            field = BINDINGS[index]
+            if index > 0 and tank.get(field) is None and row_id is None:
+                rows.append(None)
+                continue
+            row = self.registry.async_get(row_id) if row_id else None
+            if row is None or row.disabled_by:
+                raise SettingsError('auto_binding_invalid')
+            if index == 0:
+                if (row.domain != 'sensor' or row.platform == DOMAIN
+                        or source_conflicts(self.settings.zones, ident, row)):
+                    raise SettingsError('auto_binding_invalid')
+            elif (output_row(self.registry, row_id) is None
+                  or output_conflicts(self.registry, self.settings.zones, ident, ROLES[index - 1], row)):
+                raise SettingsError('auto_binding_invalid')
+            elif any(saved and (row.id == saved[0] or row.device_id is not None and row.device_id == saved[4])
+                     for lease in self._leases.values() for saved in lease.rows[1:]):
+                raise SettingsError('auto_enabled')
+            rows.append(_identity(row))
+        policy = self.settings.tank_view(tank)
+        if not any(row is not None and (pair := _Lease.policy_for(policy, role)) is not None
+                   and any(value is not None for value in pair)
+                   for role, row in zip(ROLES, rows[1:], strict=True)):
+            raise SettingsError('auto_not_configured')
+        return rows
+
+    def _claim(self, ident, rows):
+        lease = self._leases[ident] = _Lease(self, ident, rows)
+        return lease
+
+    async def async_set(self, tank_id, enabled, authorize, *, cutoff_confirmed=False):
+        """Authorize just before durable cutover. Parent serializes against topology."""
+        async with self._lock:
+            if enabled and not self._available:
+                raise SettingsError('settings_unavailable')
+            if enabled and (self.retiring or not self.hass.is_running):
+                raise SettingsError('entry_not_loaded')
+            lease = self._leases.get(tank_id)
+            # OFF is admitted by retained identity, not by the current tank bindings.
+            tank = _tanks(self.settings.zones).get(tank_id) if enabled or lease is None else None
+            if type(enabled) is not bool or (tank is None and (enabled or lease is None)):
+                raise SettingsError('invalid_format')
+            if enabled:
+                observed = await self._read_known()
+                if (observed and observed['tanks'] and observed['enrollment'] != self.settings.enrollment):
+                    # Never transfer another tank's automatic authority to a new enrollment.
+                    raise SettingsError('readback_required')
+            if enabled and lease:
+                # Repeating ON must never clear a trip or cancel a pending OFF.
+                if lease.suspended:
+                    raise SettingsError('auto_off_unconfirmed')
+                await self._authorize(authorize)
+                if self._requires_cutoff(tank):
+                    raise SettingsError('auto_cutoff_required')
+                return self.view()
+            rows = self._capture(tank_id, tank) if enabled else None
+            await self._authorize(authorize, enabling=enabled)
+            if enabled:
+                current = _tanks(self.settings.zones).get(tank_id)
+                if current is None or self._capture(tank_id, current) != rows:
+                    raise SettingsError('auto_binding_invalid')
+                if self._requires_cutoff(current, check_selection=False) and cutoff_confirmed is not True:
+                    raise SettingsError('auto_cutoff_required')
+                output_ids = {row[0] for row in rows[1:] if row is not None}
+                if any(role.binding.output in output_ids and (not role.closed or role.fault)
+                       for role in self.manual.roles.values()):
+                    raise SettingsError('auto_manual_active')
+                lease = self._claim(tank_id, rows)
+                lease.observe()
+                # Keep a conservatively owned lease even on ambiguous storage.
+                await self._persist(self._image | {tank_id: {
+                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None}}, self.settings.enrollment)
+                await self._authorize(authorize)
+                lease.armed = True
+                lease.observe()
+            elif lease:
+                lease.suspended = True
+                if not await self._close_leases([lease]):
+                    raise SettingsError('auto_off_unconfirmed')
+                observed = await self._read_known(recovering=True)
+                await self._authorize(authorize, enabling=False)
+                if not all(role.closed for role in lease.roles.values()):
+                    raise SettingsError('auto_off_unconfirmed')
+                previous = observed['tanks'] if observed is not None else {}
+                enrollment = observed['enrollment'] if observed is not None else self.settings.enrollment
+                # Record what we just proved so a failing retry can still recognize it.
+                self._disk_image = observed
+                await self._persist({ident: record for ident, record in previous.items() if ident != tank_id},
+                                    enrollment)
+                if not all(role.closed for role in lease.roles.values()):
+                    # Provider state may change while the write is pending. Keep a
+                    # restart-safe, dirty record until all feedback settles again.
+                    retained = previous.get(tank_id, {'rows': lease.rows}) | {'dirty': True}
+                    await self._persist(previous | {tank_id: retained}, enrollment)
+                    raise SettingsError('auto_off_unconfirmed')
+                lease.release()
+                self._leases.pop(tank_id)
+                self._available = True
+                self.reconcile()
+            else:
+                # No retained targets to stop; do not report a verified no-op
+                # if selection is unknown or the Store has changed.
+                if not self._available:
+                    raise SettingsError('readback_required')
+                await self._read_known()
+            self._publish(tank_id)
+            return self.view()
+
+    async def _authorize(self, authorize, *, enabling=True):
+        result = authorize()
+        if inspect.isawaitable(result):
+            await result
+        if enabling and (self.retiring or self.settings.topology_busy or not self.hass.is_running
+                         or witness(self.entry) != self.settings.enrollment or self.options is not self.entry.options):
+            raise SettingsError('entry_not_loaded')
+
+    async def _close_leases(self, leases):
+        for lease in leases:
+            for role in lease.roles.values():
+                if not role.closed:
+                    role.stop()
+        try:
+            deadline = self.shutdown_deadline or (self.hass.loop.time() + CLOSE_SECONDS)
+            async with asyncio.timeout_at(deadline):
+                await asyncio.gather(*(role.settled.wait() for lease in leases for role in lease.roles.values()))
+            return all(role.closed for lease in leases for role in lease.roles.values())
+        except TimeoutError:
+            return False
+
+    async def async_close(self) -> bool:
+        self.retiring = True
+        # Do not defer initial OFF behind an in-progress storage operation.
+        for lease in tuple(self._leases.values()):
+            lease.stop()
+        async with self._lock:
+            leases = tuple(self._leases.values())
+            if not await self._close_leases(leases):
+                return False
+            # Do not discard the dirty marker after a trip or unresolved disable.
+            image = {ident: (rec | {'dirty': False} if (lease := self._leases.get(ident))
+                            and lease.armed and not lease.tripped and not lease.suspended
+                            and lease.binding_valid() else rec)
+                     for ident, rec in self._image.items()}
+            if self._available and image != self._image:
+                try:
+                    await self._read_known()
+                    await self._persist(image, self._disk_image['enrollment'])
+                except SettingsError:
+                    # OFF is proven independently of persistence; a dirty restart is safe.
+                    _LOGGER.warning('Automatic water control requires explicit re-arm after restart')
+            return all(role.closed for lease in leases for role in lease.roles.values())
+
+    async def _on_stop(self, _event):
+        self.shutdown_deadline = self.hass.loop.time() + CLOSE_SECONDS
+        try:
+            if await self.async_close():
+                self.detach()
+        finally:
+            for lease in self._leases.values():
+                for role in lease.roles.values():
+                    role._clear_timer('_retry_timer')
+
+    @callback
+    def detach(self):
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        for lease in self._leases.values():
+            lease.detach()
+
+
+class _Lease:
+    """Tank-local policy driving one ManualRole per persisted output identity."""
+
+    def __init__(self, controller, tank_id, rows):
+        self.controller = controller
+        self.hass, self.entry, self.options = controller.hass, controller.entry, controller.options
+        self.registry = controller.registry
+        self.tank_id, self.rows = tank_id, rows
+        self.roles = {}
+        self._shared = set()
+        self._unsubs = []
+        self._source_unsub = None
+        self._source_id = None
+        self._queued = None
+        self.armed = self.suspended = self.tripped = False
+        manual = controller.manual
+        for name, saved in zip(ROLES, rows[1:], strict=True):
+            if saved is None:
+                continue
+            role = next((candidate for candidate in manual.roles.values()
+                         if candidate.binding.output == saved[0]), None)
+            if role is not None:
+                self._shared.add(role)
+                # Transfer an already-running manual request only through OFF.
+                if role.requested:
+                    self.suspended = True
+            else:
+                role = ManualRole(self, name, Binding(saved[0], rows[0][0], DEFAULT_SECONDS))
+            role.auto_owner = self
+            self.roles[name] = role
+            self._unsubs.append(role.subscribe(self._changed))
+
+    @property
+    def zones(self):
+        return self.controller.settings.zones
+
+    @property
+    def retiring(self):
+        return self.controller.retiring
+
+    @property
+    def restart_required(self):
+        return self.controller.manual.restart_required
+
+    @property
+    def shutdown_deadline(self):
+        return self.controller.shutdown_deadline
+
+    @property
+    def off_attempt_allowed(self):
+        return self.shutdown_deadline is None or self.hass.loop.time() < self.shutdown_deadline
+
+    def source(self):
+        row = self.registry.async_get(self.rows[0][0])
+        return row if row and not row.disabled_by and _identity(row) == self.rows[0] else None
+
+    def output(self, name):
+        saved = self.rows[ROLES.index(name) + 1]
+        row = output_row(self.registry, saved[0]) if saved else None
+        return row if row and self.matches_output(row) else None
+
+    def matches_output(self, row):
+        # When retiring an old topology, a matching ManualRole can have a
+        # different label; OFF still belongs to that exact endpoint.
+        return _identity(row) in self.rows[1:]
+
+    def binding_valid(self):
+        tank = _tanks(self.zones).get(self.tank_id)
+        if tank is None or _saved(tank) != [row[0] if row else None for row in self.rows]:
+            return False
+        source = self.source()
+        return (source is not None and not source_conflicts(self.zones, self.tank_id, source)
+                and all((row := self.output(name)) is not None
+                        and not output_conflicts(self.registry, self.zones, self.tank_id, name, row)
+                        and role.name == name and role.auto_owner is self
+                        for name, role in self.roles.items()))
+
+    @staticmethod
+    def policy_for(policy, name):
+        if name == 'refill':
+            return policy.get('refill')
+        return tuple(policy[k][0] if policy.get(k) is not None and policy.get(f'{side}_alarm_enabled', True)
+                     else None for k, side in (('alarm', 'low'), ('high_alarm', 'high')))
+
+    def _desired(self, name, requested):
+        tank = _tanks(self.zones).get(self.tank_id)
+        source = self.source()
+        level = _threshold_level_metres(self.hass.states.get(source.entity_id)) if source else None
+        if tank is None or level is None or level < 0:
+            return False
+        pair = self.policy_for(self.controller.settings.tank_view(tank), name)
+        if name == 'alarm':
+            low, high = pair
+            return (low is not None and level < Decimal(str(low))) or (high is not None and level > Decimal(str(high)))
+        if pair is None or level > Decimal(str(pair[1])):
+            return False
+        return level < Decimal(str(pair[0])) or requested
+
+    def start_authorized(self, role):
+        controller = self.controller
+        return (self.armed and not self.suspended and not self.tripped and controller._available
+                and not self.retiring and not self.restart_required and not controller.settings.topology_busy
+                and witness(self.entry) == controller.settings.enrollment and self.binding_valid()
+                and self._desired(role.name, role.requested))
+
+    def status(self, name):
+        role = self.roles.get(name)
+        if role is None:
+            return 'not_configured'
+        if role.off_unconfirmed or (role.closing and role.output() is None):
+            return 'off_unconfirmed'
+        if role.closing:
+            return 'stopping'
+        if role.requested:
+            return 'on' if role.actual == STATE_ON and not role.on_task else 'starting'
+        if role.closed:
+            return (role.fault or 'rearm_required') if self.tripped else STATE_OFF
+        return 'off_unconfirmed'
+
+    @callback
+    def _changed(self):
+        if any(role.fault for role in self.roles.values()):
+            self.tripped = True
+        if not self._queued:
+            self._queued = self.hass.loop.call_soon(self._evaluate)
+        self.controller._publish(self.tank_id)
+
+    @callback
+    def _source_changed(self, event):
+        value = _threshold_level_metres(event.data['new_state'])
+        if value is None or value < 0:
+            if any(role.requested for role in self.roles.values()):
+                self.tripped = True
+                for role in self.roles.values():
+                    if role.requested:
+                        role.stop('source_invalid')
+        self._changed()
+
+    @callback
+    def observe(self):
+        source = self.source()
+        ident = source.entity_id if source else None
+        if ident != self._source_id:
+            if self._source_unsub:
+                self._source_unsub()
+            self._source_id = ident
+            self._source_unsub = async_track_state_change_event(self.hass, ident, self._source_changed) if ident else None
+        for role in self.roles.values():
+            role.observe()
+        self._evaluate()
+
+    @callback
+    def _evaluate(self):
+        if self._queued:
+            self._queued.cancel()
+            self._queued = None
+        if not self.binding_valid():
+            self.tripped = True
+        if (self.retiring or self.suspended or self.tripped or not self.armed
+                or not self.controller._available or self.controller.settings.topology_busy
+                or witness(self.entry) != self.controller.settings.enrollment):
+            self.stop()
+            return
+        for name, role in self.roles.items():
+            desired = self._desired(name, role.requested)
+            if role.requested:
+                if not desired:
+                    role.stop()
+            elif desired and role.can_start(auto=self):
+                role.start(Context(), auto=self)
+
+    @callback
+    def stop(self):
+        for role in self.roles.values():
+            if role.requested or (not role.closing and not role.closed):
+                role.stop()
+
+    @callback
+    def detach(self):
+        if self._source_unsub:
+            self._source_unsub()
+            self._source_unsub = None
+            self._source_id = None
+        if self._queued:
+            self._queued.cancel()
+            self._queued = None
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        for role in self.roles.values():
+            if role.auto_owner is self:
+                role.auto_owner = None
+                if role not in self._shared:
+                    role.detach()
+                elif not self.controller.manual.retiring:
+                    role.observe()
+
+    @callback
+    def release(self):
+        """A confirmed, explicit auto disable clears the shared trip latch."""
+        for role in self._shared:
+            if role.closed:
+                role.fault = None
+        self.detach()

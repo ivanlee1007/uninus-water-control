@@ -23,12 +23,14 @@ from .topology_lifecycle import (
 KEY = f"{DOMAIN}.settings"
 # Native Options stores provenance only; all numbers remain in this Store.
 LEGACY_PROVENANCE = "parameter_provenance"
+# The second v1 alarm-pair slot is retained for old Store and wire formats.
 ALARM_DELAY = "alarm_delay_seconds"
+LEGACY_ALARM_PLACEHOLDER = 1
 LEGACY_PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", ALARM_DELAY)}
 PAIRS = {**LEGACY_PAIRS, "high_alarm": ("high_alarm_upper_m", ALARM_DELAY)}
 ALARM_ENTITY_KINDS = {"alarm": "low_level_alarm", "high_alarm": "high_level_alarm"}
 ALARM_THRESHOLDS = {kind: PAIRS[kind][0] for kind in ALARM_ENTITY_KINDS}
-FLAT_ALARM_FIELDS = {ALARM_DELAY, *ALARM_THRESHOLDS.values()}
+ALARM_ENABLE_FIELDS = {"alarm": "low_alarm_enabled", "high_alarm": "high_alarm_enabled"}
 BINDINGS = ("level_sensor", "refill_switch", "alarm_switch")
 ENTRY = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
 IDENT = re.compile(r"[0-9a-f]{32}")
@@ -111,7 +113,9 @@ def _zone_rows(edit_zones, stored):
     """Validate one per-zone threshold edit list (from a card/native flow edit)."""
     if type(edit_zones) is not list:
         _invalid()
-    fields = ("id", *PAIRS) if stored else ("id", *PAIRS, *FLAT_ALARM_FIELDS)
+    fields = ("id", *PAIRS, *ALARM_ENABLE_FIELDS.values())
+    if not stored:
+        fields = (*fields, *ALARM_THRESHOLDS.values())
     result = {}
     for row in edit_zones:
         _fields(row, fields, ("id", *LEGACY_PAIRS) if stored else ("id",))
@@ -122,17 +126,19 @@ def _zone_rows(edit_zones, stored):
         for kind in PAIRS:
             if kind in row:
                 target[kind] = _pair(kind, row[kind], stored=stored)
-        if flat := row.keys() & FLAT_ALARM_FIELDS:
-            if row.keys() & ALARM_ENTITY_KINDS.keys():
-                _invalid()
-            for field in flat:
+        for kind, field in ALARM_THRESHOLDS.items():
+            if field in row:
                 value = row[field]
-                if field == ALARM_DELAY:
-                    if type(value) is not int or not 1 <= value <= MAX_ALARM_DELAY_SECONDS:
-                        _invalid()
-                elif value is not None and not _number(value):
+                if kind in row or (value is not None and not _number(value)):
                     _invalid()
                 target[field] = value
+            flag = ALARM_ENABLE_FIELDS[kind]
+            if flag in row:
+                if type(row[flag]) is not bool or (stored and row[flag] and target.get(kind) is None):
+                    _invalid()
+                target[flag] = row[flag]
+            elif stored:
+                target[flag] = target.get(kind) is not None
     return result
 
 
@@ -238,70 +244,45 @@ def _legacy(scales, tank):
 
 
 def _legacy_zone_policy(tanks):
-    """Derive a zone-shared pair from the legacy per-tank inventory.
-
-    Legacy data is not retroactively unified: a zone is shared only when every
-    tank in it carries the same effective pair; mixed or absent values stay unset.
-    """
-    policy = {}
-    for kind, keys in LEGACY_PAIRS.items():
-        effective = set()
-        for tank in tanks:
-            saved = tank.get("thresholds", {})
-            if all(key in saved for key in keys):
-                effective.add(tuple(saved[key] for key in keys))
-            else:
-                effective.add(None)
-        if len(effective) == 1 and next(iter(effective)) is not None:
-            policy[kind] = list(next(iter(effective)))
-        else:
-            policy[kind] = None
-    return policy
+    """Use only unanimously configured legacy thresholds; delay is not a rule."""
+    saved = [tank.get("thresholds", {}) for tank in tanks]
+    lower, upper = PAIRS["refill"]
+    refill_pairs = {(row.get(lower), row.get(upper)) for row in saved}
+    low_thresholds = {row.get(ALARM_THRESHOLDS["alarm"]) for row in saved}
+    refill = next(iter(refill_pairs)) if len(refill_pairs) == 1 else (None, None)
+    low = next(iter(low_thresholds)) if len(low_thresholds) == 1 else None
+    return _zone_pairs({
+        "refill": list(refill) if None not in refill else None,
+        "alarm": [low, saved[0].get(ALARM_DELAY, LEGACY_ALARM_PLACEHOLDER)] if low is not None else None,
+    })
 
 
 def _zone_pairs(row):
-    """Project Store/v1 pairs; an over-cap low carries the true shared delay."""
+    """Project optional v1 pairs and independently default legacy enable flags."""
     pairs = {kind: row.get(kind) for kind in LEGACY_PAIRS}
     if (high := row.get("high_alarm")) is not None:
-        low = pairs["alarm"]
-        delay = low[1] if low is not None else high[1]
-        # The old dashboard and Store reader reject the entire image if its
-        # high pair exceeds int32. The bounded pair is not a runtime clock.
-        pairs["high_alarm"] = [high[0], min(delay, MAX_ALARM_DELAY_SECONDS)]
+        pairs["high_alarm"] = high
+    for kind, flag in ALARM_ENABLE_FIELDS.items():
+        pairs[flag] = row.get(flag, pairs.get(kind) is not None)
     return pairs
 
 
 def _merge_zone_pairs(current, edit):
-    """Merge alarm edits without losing an explicitly submitted legacy pair."""
-    if not edit.keys() & FLAT_ALARM_FIELDS:
-        # For old writers, choose the resulting low delay, or the remaining high.
-        merged = current | edit
-        old_low = current["alarm"]
-        if (old_low is not None and old_low[1] > MAX_ALARM_DELAY_SECONDS and merged["alarm"] is None
-                and (high := merged.get("high_alarm")) is not None
-                and ("high_alarm" not in edit or high[1] == MAX_ALARM_DELAY_SECONDS)):
-            # Echoing the compatibility delay with a new high threshold isn't
-            # a deliberate replacement. A flat delay edit can select the cap.
-            _invalid(detail="legacy_alarm_delay_requires_replacement")
-        projected = _zone_pairs(merged)
-        # Old cards compare each submitted pair against readback. Use the v1
-        # projection (including the capped high shadow and null clears), not
-        # the runtime delay, and leave omitted pairs free to follow the merge.
-        if any(projected.get(kind) != edit[kind] for kind in edit.keys() & PAIRS.keys()):
-            _invalid()
-        return projected
-    previous = current.get("alarm") or current.get("high_alarm")
-    delay = edit.get(ALARM_DELAY, previous[1] if previous is not None else 1)
+    """Set or clear each side independently, retaining disabled values."""
     merged = {"refill": edit.get("refill", current["refill"])}
     for kind, field in ALARM_THRESHOLDS.items():
-        pair = current.get(kind)
-        threshold = edit.get(field, pair[0] if pair is not None else None)
-        merged[kind] = [threshold, delay] if threshold is not None else None
-    if merged["alarm"] is None:
-        if merged["high_alarm"] is None and ALARM_DELAY in edit:
-            _invalid(detail="alarm_delay_requires_threshold")
-        if merged["high_alarm"] is not None and delay > MAX_ALARM_DELAY_SECONDS:
-            _invalid(detail="legacy_alarm_delay_requires_replacement")
+        previous = current.get(kind)
+        pair = edit.get(kind, previous)
+        if field in edit:
+            value = edit[field]
+            legacy_slot = previous[1] if previous is not None else LEGACY_ALARM_PLACEHOLDER
+            pair = [value, legacy_slot] if value is not None else None
+        flag = ALARM_ENABLE_FIELDS[kind]
+        enabled = edit.get(flag, pair is not None and (previous is None or current[flag]))
+        if enabled and pair is None:
+            _invalid(detail=f"{flag}_requires_threshold")
+        merged[kind] = pair
+        merged[flag] = enabled
     return _zone_pairs(merged)
 
 
@@ -548,10 +529,8 @@ class Settings:
         refill = policy["refill"]
         thresholds = dict(zip(PAIRS["refill"], refill, strict=True)) if refill is not None else {}
         for kind, field in ALARM_THRESHOLDS.items():
-            if (pair := policy.get(kind)) is not None:
-                thresholds[field] = pair[0]
-        if (shared := policy["alarm"] or policy.get("high_alarm")) is not None:
-            thresholds[ALARM_DELAY] = shared[1]
+            if policy[ALARM_ENABLE_FIELDS[kind]]:
+                thresholds[field] = policy[kind][0]
         return dict(tank, thresholds=thresholds)
 
     def tokens(self):
@@ -638,6 +617,13 @@ class Settings:
         if owner is not None and owner.settings is self:
             for role in owner.roles.values():
                 role._publish()
+            if (automatic := getattr(owner, "auto", None)) is not None:
+                automatic.reconcile()
+
+    def _protect_automatic_topology(self, topology):
+        owner = getattr(self.entry, "runtime_data", None)
+        if (automatic := getattr(owner, "auto", None)) is not None:
+            automatic.protect_topology(topology["zones"], topology["manual"])
 
     async def async_start_manual(self, role, context, authorize):
         """Require the owned image at the actual Start admission boundary."""
@@ -668,6 +654,7 @@ class Settings:
             topology = validate_topology(deepcopy(self.topology | {"zones": zones, "manual": manual,
                 DISPLAY_SCALES: {key: value for key, value in self.topology[DISPLAY_SCALES].items() if key in live}}),
                 _pair, _number)
+            self._protect_automatic_topology(topology)
             by_id = {row["id"]: row for row in data["tanks"]}
             previous = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
             rows = []
@@ -787,6 +774,7 @@ class Settings:
                 raise SettingsError("stale_source")
             if topology:
                 zones = validate_topology(card_topology.build(self, msg), _pair, _number)
+                self._protect_automatic_topology(zones)
                 next_source = self.source_snapshot(zones["zones"])
                 candidate = self.candidate(msg["changes"], zones)
                 try:

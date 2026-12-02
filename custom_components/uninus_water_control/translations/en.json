@@ -129,7 +129,8 @@
           "refill_upper_m": "Refill upper threshold (m)",
           "alarm_lower_m": "Low-level alarm threshold",
           "high_alarm_upper_m": "High-level alarm threshold",
-          "alarm_delay_seconds": "Shared alarm delay",
+          "low_alarm_enabled": "Enable low-level alarm",
+          "high_alarm_enabled": "Enable high-level alarm",
           "clear_alarm_thresholds": "Clear saved alarm thresholds"
         },
         "data_description": {
@@ -143,9 +144,9 @@
       "invalid_switch": "Select a switch entity or leave this field empty.",
       "own_level_sensor": "Choose a source sensor, not a level sensor created by this integration.",
       "confirm_required": "Turn on the confirmation to remove this selection.",
-      "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m, and a new shared delay must be a whole number from 1 to 60 seconds. Graph scale must be positive.",
-      "alarm_delay_requires_threshold": "The delay was not saved. Set at least one alarm threshold, or leave the delay unchanged when clearing both thresholds.",
-      "legacy_alarm_delay_requires_replacement": "The low threshold was not cleared. To keep the high alarm, choose a new shared delay from 1 to 60 seconds before clearing the low threshold.",
+      "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m. Graph scale must be positive.",
+      "low_alarm_enabled_requires_threshold": "Set a low-level threshold before enabling this alarm.",
+      "high_alarm_enabled_requires_threshold": "Set a high-level threshold before enabling this alarm.",
       "one_manual_tank": "Decommission the other tank before commissioning this tank.",
       "cutoff_required": "Verify the exclusive physical mapping and independent device cutoff before enabling control.",
       "registered_output_required": "Select an enabled, registered switch. Known virtual or grouped switches cannot be used.",
@@ -165,6 +166,7 @@
       "readback_required": "The write could not be confirmed and the old settings will not be reapplied. Keep the device-side cutoff engaged and check the controller status before trying again.",
       "configuration_changed": "The configuration changed while this form was open. Open Configure again and retry.",
       "manual_outputs_unsettled": "Stop manual controls and wait for OFF feedback and any outstanding commands before editing.",
+      "auto_enabled": "Switch affected tanks back to manual and verify their outputs are off before changing bindings or removing tanks.",
       "invalid_target": "The selected zone or tank does not exist.",
       "minimum_zones": "The controller must contain at least one zone.",
       "minimum_tanks": "Each zone must contain at least one tank. To remove the whole zone, use Remove zone."

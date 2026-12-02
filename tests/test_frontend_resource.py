@@ -16,7 +16,7 @@ DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 URL = f"/{DOMAIN}/dashboard.js"
 INTERNAL = "http://192.168.1.223:8123"
-VERSIONED = f"{URL}?v=0.9.10"
+VERSIONED = f"{URL}?v=0.10.0"
 
 
 class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):

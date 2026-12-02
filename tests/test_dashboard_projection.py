@@ -131,7 +131,12 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(state.state, STATE_UNAVAILABLE)
                 else:
                     self.assertEqual(float(state.state), expected_state)
-                self.assertEqual(dict(state.attributes), {
+                visible_attributes = dict(state.attributes)
+                automatic = dict(visible_attributes.pop("uninus_water_auto"))
+                self.assertIs(automatic.pop("mode_confirmed"), True)
+                self.assertIs(type(automatic.pop("requires_cutoff")), bool)
+                self.assertEqual(automatic, {"enabled": False, "refill_status": "disabled", "alarm_status": "disabled"})
+                self.assertEqual(visible_attributes, {
                     "uninus_water_settings_entry": entry.entry_id,
                     ATTR_DASHBOARD: {
                         "version": 1,
@@ -145,7 +150,7 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
                 })
         return {unique: (row.id, row.entity_id) for unique, row in rows.items()}
 
-    async def test_native_inventory_projects_only_layout_metadata_even_when_level_unavailable(self):
+    async def test_native_inventory_projects_layout_and_mode_even_when_level_unavailable(self):
         hass = await self.start_core()
         self.assertIsNone(hass.http)
         source = er.async_get(hass).async_get_or_create("sensor", "test_probe", "private-level")

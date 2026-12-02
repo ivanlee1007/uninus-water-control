@@ -26,10 +26,14 @@ SETUP = """() => {
                 if ('refill' in row) zone.refill = row.refill;
                 const low = 'alarm_lower_m' in row ? row.alarm_lower_m : zone.alarm?.[0] ?? null;
                 const high = 'high_alarm_upper_m' in row ? row.high_alarm_upper_m : zone.high_alarm?.[0] ?? null;
-                const delay = row.alarm_delay_seconds ?? zone.alarm?.[1] ?? zone.high_alarm?.[1] ?? 1;
-                zone.alarm = low === null ? null : [low, delay];
+                const oldLow = zone.alarm, oldHigh = zone.high_alarm;
+                const oldLowEnabled = zone.low_alarm_enabled ?? !!oldLow;
+                const oldHighEnabled = zone.high_alarm_enabled ?? !!oldHigh;
+                zone.alarm = low === null ? null : [low, oldLow?.[1] ?? 1];
                 if (high === null) delete zone.high_alarm;
-                else zone.high_alarm = [high, Math.min(delay, 2147483647)];
+                else zone.high_alarm = [high, oldHigh?.[1] ?? 1];
+                zone.low_alarm_enabled = row.low_alarm_enabled ?? (low !== null && (!oldLow || oldLowEnabled));
+                zone.high_alarm_enabled = row.high_alarm_enabled ?? (high !== null && (!oldHigh || oldHighEnabled));
             }
             for (const row of msg.changes.tanks ?? []) {
                 if ('scale_max_m' in row) server.zones[0].tanks[0].scale_max_m = row.scale_max_m;
@@ -108,26 +112,26 @@ def test_zone_thresholds_save_requires_admin_and_operates_only_configured_mode(b
     summary = page.locator('.zone-thresholds summary')
     page.evaluate("""() => { card.preview = true; }""")
     summary.click()
-    delay = page.get_by_role('slider', name='Water zone · 告警延遲', exact=True)
-    assert delay.is_disabled()
+    low = page.get_by_role('checkbox', name='Water zone · 啟用低液位告警', exact=True)
+    assert low.is_disabled()
     assert page.evaluate('wire') == []
     summary.click()
     page.evaluate("""() => { card.preview = false; }""")
     summary.click()
-    expect(delay).to_be_enabled()
+    expect(low).to_be_enabled()
     page.evaluate("""() => { card.hass = {...hass, user:{id:'admin', is_admin:false}}; }""")
     summary.click()
-    assert delay.is_disabled()
+    assert low.is_disabled()
     assert page.evaluate('wire.length') == 2
     page.evaluate("""() => { card.hass = hass; }""")
     summary.click()
-    expect(delay).to_be_enabled()
-    delay.press('ArrowRight')
+    expect(low).to_be_enabled()
+    low.uncheck()
     page.get_by_role('button', name='儲存共用門檻', exact=True).click()
     page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
     [write] = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
-    assert write['changes'] == {'zones': [{'id': '0' * 31 + '1', 'alarm_delay_seconds': 2}]}
-    assert page.evaluate('server.zones[0].alarm') == [0, 2]
+    assert write['changes'] == {'zones': [{'id': '0' * 31 + '1', 'low_alarm_enabled': False}]}
+    assert page.evaluate('server.zones[0].alarm') == [0, 1]
     assert page.evaluate('server.zones[0].high_alarm ?? null') is None
 
 

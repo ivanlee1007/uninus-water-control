@@ -98,12 +98,13 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         form = await self.opened(entry)
         # Omitted fields retain snapshot values, not implicit disabled/default values.
         shown = self.shown(form)
-        self.assertEqual(shown['alarm_delay_seconds'], 2147483648.0)
+        self.assertNotIn('alarm_delay_seconds', shown)
+        self.assertTrue(shown['low_alarm_enabled'])
         await self.save_delta(entry, form, {'refill_upper_m': 4.0},
                               {'zones': [{'id': zone_id, 'refill': [-0.3, 4.0]}]})
         form = await self.opened(entry)
         await self.save_delta(entry, form, {'clear_alarm_thresholds': ['low']},
-                              {'zones': [{'id': zone_id, 'alarm_lower_m': None}]})
+                              {'zones': [{'id': zone_id, 'alarm_lower_m': None, 'low_alarm_enabled': False}]})
         zone = (await request('get'))['result']['zones'][0]
         self.assertIsNone(zone['alarm'])
         self.assertEqual(zone['refill'], [-0.3, 4.0])
@@ -121,11 +122,11 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         await settings.store.async_save(image)
         self.assertTrue((await request('get'))['success'])
         form = await self.opened(entry)
-        await self.save_delta(entry, form, self.shown(form) | {'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10},
-                              {'zones': [{'id': zone_id, 'alarm_lower_m': 0.2, 'alarm_delay_seconds': 10}]})
+        await self.save_delta(entry, form, self.shown(form) | {'alarm_lower_m': 0.2, 'low_alarm_enabled': True},
+                              {'zones': [{'id': zone_id, 'alarm_lower_m': 0.2, 'low_alarm_enabled': True}]})
         current = (await request('get'))['result']
         self.assertEqual(current['zones'][0]['refill'], image['zones'][0]['refill'])
-        self.assertEqual(current['zones'][0]['alarm'], [0.2, 10])
+        self.assertEqual(current['zones'][0]['alarm'], [0.2, 1])
         form = await self.opened(entry)
         await self.save_delta(entry, form, {'refill_enabled': False}, {'zones': [{'id': zone_id, 'refill': None}]})
 
@@ -136,17 +137,16 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         path = Path(entry.runtime_data.settings.store.path)
         before = path.read_bytes() if path.exists() else None
         with self.assertRaises(InvalidData):
-            await self.submit(form, **(self.shown(form) | {'alarm_delay_seconds': 2147483648.0}))
+            await self.submit(form, **(self.shown(form) | {'alarm_lower_m': 2147483648.0}))
         self.assertEqual(path.read_bytes() if path.exists() else None, before)
-        # Fractional but in-slider-range: reach the native flow's error rerender.
-        invalid = await self.submit(form, **(self.shown(form) | {'alarm_delay_seconds': 2.5}))
+        invalid = await self.submit(form, **(self.shown(form) | {'high_alarm_enabled': True}))
         self.assertEqual(invalid['type'], FlowResultType.FORM, invalid)
-        self.assertEqual(invalid['errors'], {'base': 'invalid_parameters'})
+        self.assertEqual(invalid['errors'], {'high_alarm_enabled': 'high_alarm_enabled_requires_threshold'})
         self.assertEqual(path.read_bytes() if path.exists() else None, before)
-        self.assertEqual(self.shown(invalid)['alarm_delay_seconds'], 2.5)
+        self.assertTrue(self.shown(invalid)['high_alarm_enabled'])
         self.assertTrue((await request('save', **compare(baseline), changes={'tanks': [{'id': ident, 'scale_max_m': 4}]}))['success'])
         physical = path.read_bytes()
-        rejected = await self.submit(invalid, alarm_delay_seconds=5)
+        rejected = await self.submit(invalid, high_alarm_enabled=True, high_alarm_upper_m=5)
         self.assertEqual(rejected['type'], FlowResultType.ABORT, rejected)
         self.assertEqual(rejected['reason'], 'configuration_changed')
         self.assertEqual(path.read_bytes(), physical)

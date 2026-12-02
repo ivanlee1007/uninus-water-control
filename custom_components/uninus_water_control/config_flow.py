@@ -25,7 +25,6 @@ LEVEL_SENSOR = "level_sensor"
 ENTITY_FIELDS = {LEVEL_SENSOR: "sensor", "refill_switch": "switch", "alarm_switch": "switch"}
 _ZONE_ALARM_LEVELS = {"low": "alarm_lower_m", "high": "high_alarm_upper_m"}
 _ALARM_LEVEL_SLIDER = {"min": 0, "max": 5, "step": 0.05, "mode": "slider", "unit_of_measurement": "m"}
-_ALARM_DELAY_SLIDER = {"min": 1, "max": 60, "step": 1, "mode": "slider", "unit_of_measurement": "s"}
 
 
 class _AlarmSlider(NumberSelector):
@@ -52,13 +51,13 @@ def _zone_parameter_fields(values, original):
     }
     for field in PAIRS["refill"]:
         fields[vol.Optional(field, description={"suggested_value": values[field]})] = NumberSelector({"mode": "box"})
-    for field in (*_ZONE_ALARM_LEVELS.values(), "alarm_delay_seconds"):
+    for direction, field in _ZONE_ALARM_LEVELS.items():
+        enabled = f"{direction}_alarm_enabled"
+        fields[vol.Optional(enabled, description={"suggested_value": values[enabled]})] = BooleanSelector()
         value = values[field]
-        # A stock HA slider can display a thumb for an unset value; the blank
-        # number input (no suggested/default value) keeps it out of submissions.
+        # An unset threshold has no suggestion; disabling never blanks a value.
         marker = vol.Optional(field, description=None if value is None else {"suggested_value": value})
-        config = _ALARM_DELAY_SLIDER if field == "alarm_delay_seconds" else _ALARM_LEVEL_SLIDER
-        fields[marker] = _AlarmSlider(config, original[field])
+        fields[marker] = _AlarmSlider(_ALARM_LEVEL_SLIDER, original[field])
     clears = values.get("clear_alarm_thresholds")
     fields[vol.Optional("clear_alarm_thresholds", description={"suggested_value": clears} if clears else None)] = (
         SelectSelector({"options": list(_ZONE_ALARM_LEVELS), "multiple": True, "mode": "dropdown",
@@ -69,13 +68,13 @@ def _zone_parameter_fields(values, original):
 
 def _zone_parameter_values(zone):
     refill, low, high = (zone.get(name) for name in ("refill", "alarm", "high_alarm"))
-    shared = low if low is not None else high
     return {
         "refill_enabled": refill is not None,
         **dict(zip(PAIRS["refill"], refill or (None, None), strict=True)),
         "alarm_lower_m": low[0] if low is not None else None,
         "high_alarm_upper_m": high[0] if high is not None else None,
-        "alarm_delay_seconds": shared[1] if shared is not None else None,
+        "low_alarm_enabled": zone["low_alarm_enabled"],
+        "high_alarm_enabled": zone["high_alarm_enabled"],
     }
 
 
@@ -88,14 +87,14 @@ def _zone_parameter_delta(zone, original, values):
     # clear action, which also wins over HA echoing a saved threshold.
     clears = values.get("clear_alarm_thresholds", ())
     for direction, field in _ZONE_ALARM_LEVELS.items():
-        value = None if direction in clears else values[field]
+        flag = f"{direction}_alarm_enabled"
+        clearing = direction in clears
+        value = None if clearing else values[field]
+        enabled = not clearing and values[flag]
         if value != original[field]:
             delta[field] = value
-    delay = values["alarm_delay_seconds"]
-    if delay != original["alarm_delay_seconds"]:
-        if int(delay) != delay:
-            raise SettingsError("invalid_format")
-        delta["alarm_delay_seconds"] = int(delay)
+        if enabled != original[flag] or (original[field] is None and value is not None):
+            delta[flag] = enabled
     return delta
 
 
@@ -403,7 +402,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         except SettingsError as err:
             reason = str(err)
             if reason == "invalid_format":
-                field = "alarm_delay_seconds" if err.detail == "alarm_delay_requires_threshold" else "base"
+                field = next((f"{side}_alarm_enabled" for side in _ZONE_ALARM_LEVELS
+                              if err.detail == f"{side}_alarm_enabled_requires_threshold"), "base")
                 errors = {field: err.detail or "invalid_parameters"}
             else:
                 raise AbortFlow("configuration_changed" if reason in ("stale_revision", "stale_source") else
@@ -534,6 +534,11 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             # native options on the next loop turn, never this private draft.
             self.hass.loop.call_soon(async_prune_disabled_levels, self.hass, entry)
         options = {**self._base_options, "zones": self._zones} | self._manual_delta
+        if (runtime := getattr(entry, "runtime_data", None)) is not None:
+            try:
+                runtime.settings._protect_automatic_topology({"zones": self._zones, "manual": options.get("manual", {})})
+            except SettingsError as err:
+                raise AbortFlow("auto_enabled") from err
         options.pop(LEGACY_PROVENANCE, None)
         if provenance:
             options[LEGACY_PROVENANCE] = provenance
@@ -566,7 +571,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 self._zones, manual, self._base_settings_generation, authorize, admitted), "water protected tank edit"))
         except SettingsError as err:
             reason = str(err)
-            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required")
+            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required", "auto_enabled")
                             else "topology_writer_unavailable") from err
         return self.async_create_entry(data=None)
 
