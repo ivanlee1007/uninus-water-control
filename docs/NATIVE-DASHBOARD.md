@@ -26,6 +26,8 @@
 
 儲存模式下，新增、重新載入或重新安裝整合會補回已遺失的補水卡片資源，不必重新啟動 HA 或手動加入一份資源。若儀表板分頁原本已開著，重新整理該分頁，再到 **新增面板 → 以面板搜尋** 找「補水控制」。YAML 管理的資源仍由 YAML 設定管理。
 
+從 v0.11.2 起，在 HA 移除最後一筆補水整合設定時，會一併清理此整合在 Lovelace 儲存模式下的 JavaScript 資源；不會移除已放入儀表板的卡片配置，也不碰其他卡片或 YAML 資源。若透過套件管理器解除安裝，請先在「裝置與服務」刪除整合設定，再移除套件檔案。
+
 ## 本機獨立驗證
 
 在隔離的測試環境安裝 `requirements-test.txt` 和 `requirements-browser.txt`，用 `python -m playwright install chromium` 安裝 Chromium；已有受支援的本機 Chromium 可透過 `WATER_CHROMIUM_EXECUTABLE` 指定。執行 `python tools/verify_native_dashboard.py`；只驗證原生卡片編輯器可加 `--editor-only`。工具會啟動臨時、只綁定 `127.0.0.1` 的測試 HA，不需要任何正式站帳號或憑證。可加上 `--screenshots` 及輸出目錄另存檢查圖；再加上 `--reference` 與凍結的提案 HTML 路徑，比對同寬度的桌面、手機畫面與版面尺寸。

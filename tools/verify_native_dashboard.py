@@ -1148,10 +1148,10 @@ async def main(login_only: bool, screenshots: Path | None, reference: Path | Non
                     from homeassistant.components.lovelace.const import LOVELACE_DATA
 
                     resources = hass.data[LOVELACE_DATA].resources
-                    card, = [row for row in resources.async_items() if row["url"].split("?")[0] == URL_PATH]
+                    assert sum(row["url"].split("?")[0] == URL_PATH for row in resources.async_items()) == 1
                     old_entry_id = entry.entry_id
                     await hass.config_entries.async_remove(old_entry_id)
-                    await resources.async_delete_item(card["id"])
+                    assert not any(row["url"].split("?")[0] == URL_PATH for row in resources.async_items())
                     entry = await native_entry(hass)
                     assert entry.entry_id != old_entry_id
                 for pos in range(2, 6):

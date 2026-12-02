@@ -23,6 +23,7 @@ PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
 URL_BASE = f"/{DOMAIN}"
 DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
 _RESOURCE_LOCK = f"{DOMAIN}.dashboard_resource_lock"
+_RESOURCE_REMOVED = f"{DOMAIN}.dashboard_resource_removed"
 
 
 def _integration_version() -> str:
@@ -81,7 +82,9 @@ def _async_schedule_resource_registration(hass: HomeAssistant) -> None:
             if hass.state is CoreState.running:
                 break
             await asyncio.sleep(0.5)
-        await _async_ensure_dashboard_resource(hass)
+        async with hass.data.setdefault(_RESOURCE_LOCK, asyncio.Lock()):
+            if not hass.data.get(_RESOURCE_REMOVED):
+                await _async_converge_dashboard_resource(hass)
 
     hass.async_create_task(_ensure_when_ready())
 
@@ -119,6 +122,16 @@ async def _async_ensure_dashboard_resource(hass: HomeAssistant) -> None:
         await _async_converge_dashboard_resource(hass)
 
 
+def _storage_resources(hass: HomeAssistant):
+    from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
+
+    lovelace = hass.data.get(LOVELACE_DATA)
+    mode = getattr(lovelace, "resource_mode", None)
+    if mode is None:
+        mode = getattr(lovelace, "mode", None)
+    return getattr(lovelace, "resources", None) if mode == MODE_STORAGE else None
+
+
 async def _async_converge_dashboard_resource(hass: HomeAssistant) -> None:
     """Create or update the Lovelace module resource so the card loads itself.
 
@@ -126,21 +139,8 @@ async def _async_converge_dashboard_resource(hass: HomeAssistant) -> None:
     file over HTTP, then register it in the storage-mode resource collection.
     Registration is idempotent and never blocks or fails integration setup.
     """
-    from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
-
-    lovelace = hass.data.get(LOVELACE_DATA)
-    resources = getattr(lovelace, "resources", None)
-    # Core 2026.x renamed the dataclass field from `mode` to `resource_mode`;
-    # read whichever exists so registration works across both.
-    resource_mode = getattr(lovelace, "resource_mode", None)
-    if resource_mode is None:
-        resource_mode = getattr(lovelace, "mode", None)
-    _LOGGER.info(
-        "Dashboard resource registration: mode=%s, collection=%s",
-        resource_mode,
-        "available" if resources is not None else "missing",
-    )
-    if resource_mode != MODE_STORAGE or resources is None:
+    resources = _storage_resources(hass)
+    if resources is None:
         _LOGGER.warning(
             "Dashboard resource registration skipped (Lovelace storage mode unavailable). "
             "Add it manually under Settings > Dashboards > Resources: %s",
@@ -252,6 +252,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if hass.http is not None and hass.data.get(LOVELACE_DATA) is not None:
         await _async_ensure_dashboard_resource(hass)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove our shared module only after the last entry is permanently removed."""
+    async with hass.data.setdefault(_RESOURCE_LOCK, asyncio.Lock()):
+        if any(other.entry_id != entry.entry_id for other in hass.config_entries.async_entries(DOMAIN)):
+            return
+        # A delayed component-startup check must not restore the removed
+        # resource. A subsequent config-entry setup still registers normally.
+        hass.data[_RESOURCE_REMOVED] = True
+        if (resources := _storage_resources(hass)) is None:
+            return
+        await resources.async_get_info()
+        for item in list(resources.async_items()):
+            if _ours(hass, item.get("url") or ""):
+                await resources.async_delete_item(item["id"])
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

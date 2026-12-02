@@ -88,20 +88,21 @@ class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
 
         entry = await install()
         self.assertEqual(self.urls(), [VERSIONED])
+        foreign = await self.resources().async_create_item({"res_type": "module", "url": f"https://cdn.example.com{URL}"})
+        other = await self.resources().async_create_item({"res_type": "module", "url": "/other/card.js"})
         await self.hass.config_entries.async_remove(entry.entry_id)
         self.assertIsNone(self.hass.config_entries.async_get_entry(entry.entry_id))
-        await self.resources().async_delete_item(self.items()[0]["id"])
-        self.assertEqual(self.urls(), [])
+        self.assertCountEqual(self.items(), [foreign, other])
 
         replacement = await install()
         self.assertNotEqual(replacement.entry_id, entry.entry_id)
-        self.assertEqual(self.urls(), [VERSIONED])
-        self.assertEqual(self.items()[0]["type"], "module")
-        item_id = self.items()[0]["id"]
+        self.assertCountEqual(self.urls(), [VERSIONED, foreign["url"], other["url"]])
+        card = next(item for item in self.items() if item["url"] == VERSIONED)
+        self.assertEqual(card["type"], "module")
+        item_id = card["id"]
         await self.resources().async_update_item(item_id, {"res_type": "css", "url": VERSIONED})
         self.assertTrue(await self.hass.config_entries.async_reload(replacement.entry_id))
-        self.assertEqual(self.urls(), [VERSIONED])
-        self.assertEqual((self.items()[0]["id"], self.items()[0]["type"]), (item_id, "module"))
+        self.assertCountEqual(self.items(), [foreign, other, card])
 
     async def test_converges_duplicate_own_resources(self):
         # A stale unversioned copy of our own module collapses into the versioned
