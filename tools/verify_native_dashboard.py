@@ -546,21 +546,28 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             if login_only:
                 print("PASS: fresh native Home Assistant frontend and localhost-only trusted session")
                 return
-            resource = await page.evaluate("""async (args) => {
-                const hass = document.querySelector('home-assistant').hass;
-                return hass.callWS({type: 'lovelace/resources/create', res_type:'module', url:args});
-            }""", URL_PATH)
-            assert resource["url"] == URL_PATH and resource["type"] == "module", resource
+            version = json.loads((ROOT / "custom_components" / DOMAIN / "manifest.json").read_bytes())["version"]
+            resource_url = f"{URL_PATH}?v={version}"
+            resources = await page.evaluate(SETTINGS_CALL, {"type": "lovelace/resources"})
+            owned = [row for row in resources if row["url"].split("?")[0] == URL_PATH]
+            assert len(owned) == 1 and owned[0]["url"] == resource_url and owned[0]["type"] == "module", owned
             await page.evaluate("""async ([title, tag]) => {
                 const {hass} = document.querySelector('home-assistant');
                 await hass.callWS({type:'lovelace/config/save', config:{title, views:[{
                     title, path: 'water-test', type:'panel', cards:[{type:'custom:' + tag}]
-                }]}});
+                }, {title:'Card picker', path:'water-picker', type:'masonry', cards:[]}]}});
             }""", [TITLE, CARD_TAG])
-            async with page.expect_response(base_url + URL_PATH) as served_module:
+            async with page.expect_response(base_url + resource_url) as served_module:
                 await page.goto(base_url + "/lovelace/water-test", wait_until="domcontentloaded")
             served = await served_module.value
             assert served.ok and await served.body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
+            await page.goto(base_url + "/lovelace/water-picker?edit=1", wait_until="domcontentloaded")
+            await page.get_by_role("button", name="Add card", exact=True).click()
+            await expect(page.get_by_text("補水控制", exact=True).first).to_be_visible()
+            if screenshot_dir:
+                await page.screenshot(path=screenshot_dir / "native-reinstall-card-picker.png")
+            print("PASS: same-Core reinstall restores one versioned module; native Add card lists 補水控制")
+            await page.goto(base_url + "/lovelace/water-test", wait_until="domcontentloaded")
             shell = page.locator(CARD_TAG)
             tiles = shell.locator(".tank")
             readings = shell.locator(".level")
@@ -714,13 +721,13 @@ async def verify_native_editor(hass, entry, outputs, url, screenshots):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 if language == "en-US":
                     await native_login(page, url)
-                    await page.evaluate(SETTINGS_CALL, {"type": "lovelace/resources/create", "res_type": "module", "url": URL_PATH})
+
                     await page.evaluate(SETTINGS_CALL, {"type": "lovelace/config/save", "config": {"title": TITLE, "views": [
                         {"title": TITLE, "path": "water-editor", "type": "panel", "cards": [{"type": f"custom:{CARD_TAG}"}]},
                     ]}})
                 dashboard = url + "/lovelace/water-editor"
                 try:
-                    async with page.expect_response(url + URL_PATH) as asset:
+                    async with page.expect_response(lambda res: res.url.split("?", 1)[0] == url + URL_PATH) as asset:
                         if language == "en-US":
                             await page.goto(dashboard, wait_until="domcontentloaded")
                         else:
@@ -991,7 +998,7 @@ async def verify_reference(browser, base_url, hass, entry, outputs, screenshots,
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.add_init_script("window.waterTestUncaught = []; addEventListener('unhandledrejection', e => waterTestUncaught.push(e.reason?.message ?? String(e.reason)))")
-        async with page.expect_response(base_url + URL_PATH) as served_module:
+        async with page.expect_response(lambda res: res.url.split("?", 1)[0] == base_url + URL_PATH) as served_module:
             await native_login(page, base_url + "/lovelace/water-test")
         assert await (await served_module.value).body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
         await page.wait_for_function("() => document.querySelector('home-assistant')?.hass?.locale?.language === 'zh-Hant'")
@@ -1137,6 +1144,16 @@ async def main(login_only: bool, screenshots: Path | None, reference: Path | Non
                 entry = await native_entry(hass)
                 module = sys.modules[f"custom_components.{DOMAIN}"]
                 assert Path(module.__file__).resolve() == root / "custom_components" / DOMAIN / "__init__.py"
+                if not editor_only:
+                    from homeassistant.components.lovelace.const import LOVELACE_DATA
+
+                    resources = hass.data[LOVELACE_DATA].resources
+                    card, = [row for row in resources.async_items() if row["url"].split("?")[0] == URL_PATH]
+                    old_entry_id = entry.entry_id
+                    await hass.config_entries.async_remove(old_entry_id)
+                    await resources.async_delete_item(card["id"])
+                    entry = await native_entry(hass)
+                    assert entry.entry_id != old_entry_id
                 for pos in range(2, 6):
                     await native_add_tank(hass, entry, pos)
             else:

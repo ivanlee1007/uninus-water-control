@@ -8,8 +8,9 @@ import unittest
 
 from homeassistant import loader
 from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
-from homeassistant.config_entries import ConfigEntries
+from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er, frame
 from homeassistant.setup import async_setup_component
 
@@ -70,6 +71,37 @@ class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
         await self.async_setup_stack()
         self.assertEqual(self.urls(), [VERSIONED])
         self.assertEqual(self.items()[0]["type"], "module")
+
+    async def test_reinstall_restores_missing_resource_without_core_restart(self):
+        await self.async_setup_stack()
+        self.hass.states.async_set("sensor.depth", "1.2", {"unit_of_measurement": "m"})
+
+        async def install():
+            flow = self.hass.config_entries.flow
+            form = await flow.async_init(DOMAIN, context={"source": "user"})
+            result = await flow.async_configure(form["flow_id"], {
+                "zone_name": "North", "tank_name": "Storage", "level_sensor": "sensor.depth",
+            })
+            self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
+            self.assertEqual(result["result"].state, ConfigEntryState.LOADED)
+            return result["result"]
+
+        entry = await install()
+        self.assertEqual(self.urls(), [VERSIONED])
+        await self.hass.config_entries.async_remove(entry.entry_id)
+        self.assertIsNone(self.hass.config_entries.async_get_entry(entry.entry_id))
+        await self.resources().async_delete_item(self.items()[0]["id"])
+        self.assertEqual(self.urls(), [])
+
+        replacement = await install()
+        self.assertNotEqual(replacement.entry_id, entry.entry_id)
+        self.assertEqual(self.urls(), [VERSIONED])
+        self.assertEqual(self.items()[0]["type"], "module")
+        item_id = self.items()[0]["id"]
+        await self.resources().async_update_item(item_id, {"res_type": "css", "url": VERSIONED})
+        self.assertTrue(await self.hass.config_entries.async_reload(replacement.entry_id))
+        self.assertEqual(self.urls(), [VERSIONED])
+        self.assertEqual((self.items()[0]["id"], self.items()[0]["type"]), (item_id, "module"))
 
     async def test_converges_duplicate_own_resources(self):
         # A stale unversioned copy of our own module collapses into the versioned

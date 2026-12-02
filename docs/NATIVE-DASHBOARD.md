@@ -22,6 +22,10 @@
 
 **未確認套用：** 不要重送。用「重新讀取（捨棄草稿）」核對整合實際讀出的區桶與設定；若顯示移轉未完成或需要復原，依整合指引處理。缺少控制項不代表已實體關閉。介面契約見[區桶設定](CARD-TOPOLOGY-WIRE.md)。
 
+## 重新安裝後找不到卡片
+
+儲存模式下，新增、重新載入或重新安裝整合會補回已遺失的補水卡片資源，不必重新啟動 HA 或手動加入一份資源。若儀表板分頁原本已開著，重新整理該分頁，再到 **新增面板 → 以面板搜尋** 找「補水控制」。YAML 管理的資源仍由 YAML 設定管理。
+
 ## 本機獨立驗證
 
 在隔離的測試環境安裝 `requirements-test.txt` 和 `requirements-browser.txt`，用 `python -m playwright install chromium` 安裝 Chromium；已有受支援的本機 Chromium 可透過 `WATER_CHROMIUM_EXECUTABLE` 指定。執行 `python tools/verify_native_dashboard.py`；只驗證原生卡片編輯器可加 `--editor-only`。工具會啟動臨時、只綁定 `127.0.0.1` 的測試 HA，不需要任何正式站帳號或憑證。可加上 `--screenshots` 及輸出目錄另存檢查圖；再加上 `--reference` 與凍結的提案 HTML 路徑，比對同寬度的桌面、手機畫面與版面尺寸。
