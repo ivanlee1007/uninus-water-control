@@ -13,7 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
-from .inventory import DOMAIN
+from .inventory import DOMAIN, registry_identity
 from .topology_lifecycle import MAX_RUNTIME_SECONDS, witness
 from .sensor import _level_metres
 
@@ -227,6 +227,7 @@ class ManualRole:
         self._off_baseline = None
         self.auto_owner = None
         self.off_unconfirmed = False
+        self._idle_feedback_loss = None
 
     def output(self):
         row = output_row(self.owner.registry, self.binding.output)
@@ -277,10 +278,10 @@ class ManualRole:
 
     @property
     def closed(self) -> bool:
-        return not (self.requested or self.closing or self.on_task or self.off_task) and self.actual == STATE_OFF
+        return not (self.requested or self.closing or self.on_task or self.off_task or self._idle_feedback_loss) and self.actual == STATE_OFF
 
     def snapshot(self) -> dict:
-        actual = self.actual
+        actual = "unknown" if self._idle_feedback_loss else self.actual
         fault = RESTART_REQUIRED if self.owner.restart_required else self.fault
         if self.closing or self.off_task:
             phase = "stopping"
@@ -356,6 +357,19 @@ class ManualRole:
     def _changed(self, event):
         ident = event.data["entity_id"]
         state = event.data["new_state"]
+        output = self.output()
+        if output and output.entity_id == ident:
+            if self._idle_feedback_loss and state is not None and state.state == STATE_ON:
+                self.stop("unexpected_on")
+                return
+            previous = event.data["old_state"]
+            if (not self._idle_feedback_loss and self.auto_owner is None
+                and not (self.fault or self.owner.restart_required or self.owner.retiring
+                         or self.requested or self.closing or self.on_task or self.off_task or self._off_again)
+                and previous is not None and previous.state == STATE_OFF
+                and state is not None and state.state not in (STATE_ON, STATE_OFF)
+                and self.output_safe()):
+                self._idle_feedback_loss = (ident, registry_identity(output))
         if self.requested:
             source, output = self.source(), self.output()
             if source and source.entity_id == ident and not self.source_healthy(state, captured=True):
@@ -364,11 +378,22 @@ class ManualRole:
             if output and output.entity_id == ident and (state is None or state.state not in (STATE_ON, STATE_OFF)):
                 self.stop("output_unknown")
                 return
-        self._evaluate()
+        self._evaluate(output_event=state if output and output.entity_id == ident else None)
 
     @callback
-    def _evaluate(self):
+    def _evaluate(self, *, output_event=None):
         actual = self.actual
+        if self._idle_feedback_loss:
+            output = self.output()
+            if (output is None or (output.entity_id, registry_identity(output)) != self._idle_feedback_loss
+                or not self.output_safe() or self.auto_owner is not None):
+                self.stop("output_binding_changed")
+                return
+            if actual == STATE_OFF and output_event is self.hass.states.get(output.entity_id):
+                self._idle_feedback_loss = None
+            elif actual != STATE_ON:
+                self._publish()
+                return
         if self.requested:
             if not self.output_safe():
                 self.stop("output_binding_changed")
@@ -429,6 +454,7 @@ class ManualRole:
     @callback
     def stop(self, fault: str | None = None, *, context: Context | None = None):
         was_open = not self.closed
+        self._idle_feedback_loss = None
         if context is not None:
             self._context_id = context.id
             if self.auto_owner is not None:

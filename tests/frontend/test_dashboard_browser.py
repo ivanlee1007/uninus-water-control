@@ -853,6 +853,7 @@ def test_alarm_fault_reset_is_scoped_to_the_expanded_alarm_row(browser_page):
     second.locator('.diagnostics-toggle').click()
     assert row.get_by_text('狀態：故障', exact=True).is_visible()
     assert reset.is_visible(), 'alarm fault must offer its own reset beside the fault status'
+    assert page.locator('.global-pill').inner_text() == '故障鎖定 1 桶'
     assert reset.is_enabled()
     assert reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
     assert page.get_by_role('button', name='清除警報故障', exact=True).count() == 1
@@ -921,6 +922,12 @@ def test_alarm_fault_reset_is_scoped_to_the_expanded_alarm_row(browser_page):
     page.evaluate("() => { put(wire(1, 'status', 'idle')); push(); }")
     assert not reset.is_visible()
     assert first.locator('.diagnostics-toggle').evaluate("el => el === el.getRootNode().activeElement")
+    page.evaluate("() => { put(wire(1, 'status', 'unknown', {actual:'unknown'})); push(); }")
+    assert alarm.get_by_text('狀態：回報中斷', exact=True).is_visible()
+    assert page.locator('.global-pill').inner_text() == '回報中斷 1 桶'
+    assert not reset.is_visible()
+    page.evaluate("() => { put(wire(1, 'status', 'idle')); push(); }")
+    assert page.locator('.global-pill').inner_text() == '全部正常'
     page.evaluate("() => { put(wire(1, 'status', 'fault', {fault:'restart_required'})); push(); }")
     assert not reset.is_visible()
     assert page.evaluate('calls.length') == 3
