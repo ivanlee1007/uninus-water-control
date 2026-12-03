@@ -523,6 +523,55 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
     async def test_cutoff_error_echo_does_not_rebind_alarm_output(self):
         await self.assert_cutoff_echo_keeps_identity("alarm_switch", "alarm")
 
+    async def boot_before_output_feedback(self, *, timeout=None):
+        await self.configure(commission_refill=True, commission_alarm=True, confirm_device_cutoff=True)
+        entry_id = self.entry.entry_id
+        await self.hass.async_stop()
+        await self.boot_core()
+        self.entry = self.hass.config_entries.async_get_entry(entry_id)
+        self.set_depth("1.25")
+        for entity in (self.refill, self.alarm):
+            self.hass.states.async_set(entity, "unavailable")
+            self.drop_feedback.add((entity, "off"))
+        if timeout is not None:
+            self.enterContext(patch(f"custom_components.{DOMAIN}.manual.STARTUP_FEEDBACK_SECONDS", timeout))
+        self.assertTrue(await self.hass.config_entries.async_setup(entry_id))
+
+    async def test_startup_waits_for_first_off_without_latching(self):
+        await self.boot_before_output_feedback()
+        for role in ("refill", "alarm"):
+            await self.wait_status(role, phase="unknown", actual="unknown", fault=None,
+                                   pending_on=False, pending_off=False, can_start=False)
+        with self.assertRaises(HomeAssistantError):
+            await self.press("refill", "start")
+        self.hass.states.async_set(self.refill, "off")
+        await self.wait_status("refill", phase="idle", actual="off", fault=None, can_start=True)
+        await self.wait_status("alarm", phase="unknown", actual="unknown", fault=None)
+        self.hass.states.async_set(self.alarm, "off")
+        await self.wait_status("alarm", phase="idle", actual="off", fault=None, can_start=True)
+        self.assertEqual(self.effects, [])
+
+    async def test_startup_first_on_stops_and_latches(self):
+        await self.boot_before_output_feedback()
+        await self.wait_status("refill", phase="unknown", fault=None)
+        self.hass.states.async_set(self.alarm, "off")
+        self.hass.states.async_set(self.refill, "on")
+        await self.next_call(self.refill, "off")
+        await self.wait_status("refill", phase="stopping", fault="unexpected_on")
+        self.hass.states.async_set(self.refill, "off")
+        await self.wait_status("refill", phase="fault", actual="off", fault="unexpected_on", can_start=False)
+        self.assertEqual(self.effects, [(self.refill, "off")])
+
+    async def test_startup_feedback_timeout_stops_and_latches(self):
+        await self.boot_before_output_feedback(timeout=0.1)
+        commands = {await asyncio.wait_for(self.calls.get(), 3) for _ in range(2)}
+        self.assertEqual(commands, {(self.refill, "off"), (self.alarm, "off")})
+        for role, entity in (("refill", self.refill), ("alarm", self.alarm)):
+            await self.wait_status(role, phase="stopping", fault="output_unknown", can_start=False)
+            self.hass.states.async_set(entity, "off")
+            await self.wait_status(role, phase="fault", actual="off", fault="output_unknown", can_start=False)
+        self.assertTrue(all(value == "off" for _, value in self.effects))
+
     async def test_reload_and_actual_restart_do_not_run_previous_command(self):
         await self.configure(commission_refill=True, confirm_device_cutoff=True)
         await self.press("refill", "start")
