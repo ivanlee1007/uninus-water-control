@@ -196,6 +196,10 @@ const STYLE = `
     font:700 11px/16px system-ui,sans-serif; font-variant-numeric:tabular-nums; color:white; padding:0 4px;
     border-radius:4px; white-space:nowrap; max-width:100%; box-sizing:border-box;
     bottom:var(--badge); background:var(--ink); }
+  /* Longer values need room for wide fallback glyphs in the 58px mobile track.
+     Keep the 16px line box so badge and connector placement stay calibrated. */
+  .marker-label[data-value-length="6"] { font-size:10px; }
+  .marker-label[data-value-length="7"] { font-size:9px; }
   .vessel.alert { border-color:var(--high-border); animation:vessel-throb 1.35s ease-in-out infinite; }
   @keyframes vessel-throb { 0%,100% { box-shadow:0 0 0 0 rgba(255,48,56,0); } 50% { box-shadow:0 0 0 1px rgba(255,48,56,.55),0 0 14px rgba(255,48,56,.35); } }
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
@@ -396,6 +400,7 @@ function updateGauge(slot, depth, display, running, config) {
       // Keep even legacy large bounds legible in the narrow gauge; the title
       // and meter description still report the exact value in metres.
       const badge = value < 1e21 && fixed.length <= 6 ? fixed : value.toExponential(1).replace("e+", "e");
+      label.dataset.valueLength = badge.length;
       text(label, `${kind === "low" ? "下" : "上"} ${badge}`);
       label.title = `${caption} ${value} m`;
       descriptions.push(label.title);
