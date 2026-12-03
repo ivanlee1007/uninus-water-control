@@ -22,7 +22,7 @@ const OPTIONS_PATH = "/config/integrations/integration/uninus_water_control";
 const OUTPUT = { refill: "補水輸出", alarm: "告警輸出" };
 const ACTION_LABEL = { start: "開始", stop: "停止", reset: "解除故障鎖定" };
 const ALARM_RESET_LABEL = "清除警報故障";
-const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "未知" };
+const PHASE_LABEL = { idle: "待命", starting: "啟動中", running: "運轉中", stopping: "停止中", fault: "故障", unknown: "回報中斷" };
 const REPORT = { on: "開", off: "關", unknown: "未知" };
 const FAULT_TEXT = {
   restart_required: "請重新啟動 Home Assistant 以恢復控制",
@@ -1737,6 +1737,8 @@ class UninusWaterDashboard extends HTMLElement {
   }
 
   #updateCards(zones, states) {
+    let faultCount = 0;
+    let unknownCount = 0;
     const focused = this.shadowRoot.activeElement;
     const manual = manualFrom(states);
     const previews = previewsFrom(states);
@@ -1793,7 +1795,7 @@ class UninusWaterDashboard extends HTMLElement {
         const auto = this.#autoView(slot, tank, refillBinding, alarmBinding);
         const refillPanel = slot.roles.get("refill");
         const commissioned = refillPanel.key !== undefined;
-        const pill = auto?.refill_status === "on" ? "補水中" : refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
+        let pill = auto?.refill_status === "on" ? "補水中" : refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
           refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
             refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
           commissioned ? "回報未知" : "未提供";
@@ -1834,6 +1836,12 @@ class UninusWaterDashboard extends HTMLElement {
         }
         const alarmPanel = slot.roles.get("alarm");
         const alarm = this.#updatePanel(alarmPanel, alarmBinding);
+        const hasFault = !!(refill?.fault || alarm?.fault);
+        const hasUnknown = refill?.phase === "unknown" || alarm?.phase === "unknown";
+        if (hasFault) faultCount += 1;
+        else if (hasUnknown) unknownCount += 1;
+        if (alarm?.fault && !refill?.fault && pill !== "補水中") pill = "故障";
+        else if (alarm?.phase === "unknown" && (pill === "待命" || pill === "未提供")) pill = "回報中斷";
         if (auto) {
           for (const [role, panel] of [["refill", refillPanel], ["alarm", alarmPanel]]) {
             const reported = auto[`${role}_status`];
@@ -1847,7 +1855,7 @@ class UninusWaterDashboard extends HTMLElement {
         if (pill === "補水中") this.#globalRunningCount += 1;
         slot.pill.setAttribute("aria-label", `${pill}：詳細狀態`);
         slot.pill.classList.toggle("good", pill === "補水中");
-        slot.pill.classList.toggle("high", refill?.phase === "fault");
+        slot.pill.classList.toggle("high", hasFault);
         slot.pill.classList.toggle("wait", !!(refillPanel.startWait || refill?.pending_on || refill?.pending_off));
       }
       text(current.pill, zoneReport(reports));
@@ -1873,8 +1881,9 @@ class UninusWaterDashboard extends HTMLElement {
     if (global) {
       const alarmCount = this.#globalAlarmCount ?? 0;
       const runningCount = this.#globalRunningCount ?? 0;
-      if (alarmCount > 0) {
-        text(global, `告警中 ${alarmCount} 桶`);
+      if (alarmCount > 0 || faultCount > 0 || unknownCount > 0) {
+        text(global, [alarmCount && `告警中 ${alarmCount} 桶`, faultCount && `故障鎖定 ${faultCount} 桶`,
+          unknownCount && `回報中斷 ${unknownCount} 桶`].filter(Boolean).join(" · "));
         global.dataset.state = "alarm";
       } else if (runningCount > 0) {
         text(global, `運轉中 ${runningCount} 桶`);

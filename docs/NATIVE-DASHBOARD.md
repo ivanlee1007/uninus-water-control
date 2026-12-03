@@ -28,6 +28,10 @@
 
 從 v0.11.2 起，在 HA 移除最後一筆補水整合設定時，會一併清理此整合在 Lovelace 儲存模式下的 JavaScript 資源；不會移除已放入儀表板的卡片配置，也不碰其他卡片或 YAML 資源。若透過套件管理器解除安裝，請先在「裝置與服務」刪除整合設定，再移除套件檔案。
 
+## 輸出回報中斷與故障鎖定
+
+自 v0.11.8 起，手動待命且已確認關閉、無故障也無待處理命令的輸出，短暫失去回報時顯示「回報中斷」並禁止啟動。原綁定開關重新回報關閉後，自動回到待命；不發出啟動命令。若故障原先已鎖定、曾在運轉、啟停未確認，或恢復時回報意外開啟，則保留保護停止及人工復原流程。此變更不放寬自動模式的失聯保護；總覽會分別標示回報中斷與故障鎖定。
+
 ## 本機獨立驗證
 
 在隔離的測試環境安裝 `requirements-test.txt` 和 `requirements-browser.txt`，用 `python -m playwright install chromium` 安裝 Chromium；已有受支援的本機 Chromium 可透過 `WATER_CHROMIUM_EXECUTABLE` 指定。執行 `python tools/verify_native_dashboard.py`；只驗證原生卡片編輯器可加 `--editor-only`。工具會啟動臨時、只綁定 `127.0.0.1` 的測試 HA，不需要任何正式站帳號或憑證。可加上 `--screenshots` 及輸出目錄另存檢查圖；再加上 `--reference` 與凍結的提案 HTML 路徑，比對同寬度的桌面、手機畫面與版面尺寸。

@@ -220,6 +220,38 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         await self.wait_status("refill", phase="idle", can_start=True)
         self.assertEqual(self.effects, [(self.refill, "on"), (self.refill, "off")])
 
+    async def test_idle_feedback_loss_recovers_without_commands(self):
+        await self.configure(commission_refill=True, commission_alarm=True, confirm_device_cutoff=True)
+        pairs = (("refill", self.refill), ("alarm", self.alarm))
+        for role, entity in pairs:
+            await self.wait_status(role, phase="idle", actual="off")
+            self.hass.states.async_set(entity, "unavailable")
+        for role, _ in pairs:
+            await self.wait_status(role, phase="unknown", actual="unknown", fault=None, can_start=False)
+        with self.assertRaises(HomeAssistantError):
+            await self.press("refill", "start")
+        for role, entity in pairs:
+            self.hass.states.async_set(entity, "off")
+            await self.wait_status(role, phase="idle", actual="off", fault=None, can_start=True)
+        self.assertEqual(self.effects, [])
+
+    async def test_idle_feedback_recovery_to_on_requires_fault_reset(self):
+        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.wait_status("refill", phase="idle", actual="off")
+        self.hass.states.async_set(self.refill, "unavailable")
+        await self.wait_status("refill", phase="unknown", actual="unknown", fault=None)
+        self.hass.states.async_set(self.refill, "on")
+        await self.next_call(self.refill, "off")
+        await self.wait_status("refill", phase="fault", actual="off", fault="unexpected_on", can_start=False)
+        self.assertEqual(self.effects, [(self.refill, "off")])
+        self.drop_feedback.add((self.refill, "off"))
+        self.hass.states.async_set(self.refill, "unavailable")
+        await self.next_call(self.refill, "off")
+        await self.wait_status("refill", phase="stopping", fault="unexpected_on")
+        self.hass.states.async_set(self.refill, "off")
+        await self.wait_status("refill", phase="fault", actual="off", fault="unexpected_on", can_start=False)
+        self.assertEqual(self.effects, [(self.refill, "off"), (self.refill, "off")])
+
     async def test_unconfirmed_stop_never_projects_off(self):
         await self.configure(commission_refill=True, confirm_device_cutoff=True)
         await self.press("refill", "start")
