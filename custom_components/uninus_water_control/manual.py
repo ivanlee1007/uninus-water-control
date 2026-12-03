@@ -28,6 +28,7 @@ ACTIONS = ("start", "stop", "reset")
 DEFAULT_SECONDS = 60
 FEEDBACK_SECONDS = 2
 RETRY_SECONDS = 2
+STARTUP_FEEDBACK_SECONDS = 120
 # A blocking Core service awaits the provider inline: cancellation reaches it.
 # Keep its one task owned until it really exits, even if it suppresses cancellation.
 OFF_CALL_SECONDS = 2
@@ -129,7 +130,7 @@ class ManualController:
                 self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_shutdown),
             ]
             for role in self.roles.values():
-                role.observe()
+                role.observe(initial=True)
 
     def _valid_settings(self, settings, role):
         return (
@@ -228,6 +229,7 @@ class ManualRole:
         self.auto_owner = None
         self.off_unconfirmed = False
         self._idle_feedback_loss = None
+        self._startup_feedback_timer = None
 
     def output(self):
         row = output_row(self.owner.registry, self.binding.output)
@@ -336,7 +338,7 @@ class ManualRole:
             listener()
 
     @callback
-    def observe(self):
+    def observe(self, *, initial=False):
         output, source = self.output(), self.source()
         watched = frozenset(row.entity_id for row in (output, source) if row is not None)
         if watched != self._watched:
@@ -346,6 +348,15 @@ class ManualRole:
             self._unsub_state = async_track_state_change_event(self.hass, watched, self._changed) if watched else None
             if output:
                 self._unsub_report = async_track_state_report_event(self.hass, output.entity_id, self._output_reported)
+        if (initial and output is not None and self.auto_owner is None and self.actual == "unknown"
+            and not (self.fault or self.requested or self.closing or self.on_task or self.off_task or self._off_again)
+            and self.output_safe()):
+            # A freshly activated manual role can precede MQTT discovery.
+            # Reuse the exact-bound feedback gate, but bound the startup wait.
+            self._idle_feedback_loss = (output.entity_id, registry_identity(output))
+            self._startup_feedback_timer = async_call_later(
+                self.hass, STARTUP_FEEDBACK_SECONDS, self._startup_feedback_expired
+            )
         self._evaluate()
 
     @callback
@@ -391,6 +402,7 @@ class ManualRole:
                 return
             if actual == STATE_OFF and output_event is self.hass.states.get(output.entity_id):
                 self._idle_feedback_loss = None
+                self._clear_timer("_startup_feedback_timer")
             elif actual != STATE_ON:
                 self._publish()
                 return
@@ -452,9 +464,15 @@ class ManualRole:
         self.stop("on_unconfirmed")
 
     @callback
+    def _startup_feedback_expired(self, _now):
+        self._startup_feedback_timer = None
+        self.stop("output_unknown")
+
+    @callback
     def stop(self, fault: str | None = None, *, context: Context | None = None):
         was_open = not self.closed
         self._idle_feedback_loss = None
+        self._clear_timer("_startup_feedback_timer")
         if context is not None:
             self._context_id = context.id
             if self.auto_owner is not None:
@@ -628,5 +646,5 @@ class ManualRole:
 
     @callback
     def detach(self):
-        for key in ("_runtime_timer", "_feedback_timer", "_retry_timer", "_unsub_state", "_unsub_report"):
+        for key in ("_runtime_timer", "_feedback_timer", "_startup_feedback_timer", "_retry_timer", "_unsub_state", "_unsub_report"):
             self._clear_timer(key)
