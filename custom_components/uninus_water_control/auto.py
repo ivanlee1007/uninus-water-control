@@ -45,6 +45,12 @@ def _saved(tank):
     return [tank.get(f'{field}_registry_id') for field in BINDINGS]
 
 
+def _valid_row(row, domain):
+    return (type(row) is list and len(row) == 6 and row[1] == domain
+            and all(type(row[i]) is str and row[i] for i in (0, 1, 2, 5))
+            and all(row[i] is None or type(row[i]) is str for i in (3, 4)))
+
+
 def _read(path, key):
     try:
         with Path(path).open(encoding='utf8') as stream:
@@ -68,8 +74,11 @@ class AutoController:
         self.registry = er.async_get(hass)
         self.store = Store(hass, 1, f'{DOMAIN}.auto.{entry.entry_id}', private=True, atomic_writes=True)
         self._image = {}
+        self._policies = {}
+        self._closures = {}
         self._disk_image = self._write_candidate = _UNREAD
         self._leases = {}
+        self._closing = {}
         self._listeners = {}
         self._unsubs = []
         self._lock = asyncio.Lock()
@@ -88,37 +97,54 @@ class AutoController:
             if data is None:
                 self._disk_image = None
                 return
-            if type(data) is not dict or set(data) != {'entry_id', 'enrollment', 'tanks'}:
+            if type(data) is not dict or set(data) - {'policies', 'closures'} != {'entry_id', 'enrollment', 'tanks'}:
                 raise ValueError('invalid automatic Store data')
             if data['entry_id'] != self.entry.entry_id or type(data['tanks']) is not dict:
                 raise ValueError('invalid automatic Store owner')
+            policies = data.get('policies', {})
+            if (type(policies) is not dict or any(type(key) is not str or type(flags) is not dict
+                    or set(flags) != set(ROLES) or any(type(value) is not bool for value in flags.values())
+                    for key, flags in policies.items())):
+                raise ValueError('invalid automatic output policy')
             output_ids = set()
             for ident, record in data['tanks'].items():
                 if (type(ident) is not str or type(record) is not dict
                         or set(record) not in ({'rows', 'dirty'}, {'rows', 'dirty', 'cutoff_confirmed'})
                         or type(record.get('cutoff_confirmed', False)) is not bool
                         or type(record['dirty']) is not bool or type(record['rows']) is not list
-                        or len(record['rows']) != len(BINDINGS) or record['rows'][0] is None
-                        or all(row is None for row in record['rows'][1:])):
+                        or len(record['rows']) != len(BINDINGS)
+                        or (record['rows'][0] is None and (any(record['rows'][1:]) or ident not in policies
+                                                           or any(policies[ident].values())))
+                        or (all(row is None for row in record['rows'][1:])
+                            and ident not in policies)):
                     raise ValueError('invalid automatic binding record')
                 for index, row in enumerate(record['rows']):
                     if row is None:
                         continue
-                    if (type(row) is not list or len(row) != 6
-                            or row[1] != ('sensor' if index == 0 else 'switch')
-                            or any(type(row[i]) is not str or not row[i] for i in (0, 1, 2, 5))
-                            or any(row[i] is not None and type(row[i]) is not str for i in (3, 4))):
+                    if not _valid_row(row, 'sensor' if index == 0 else 'switch'):
                         raise ValueError('invalid automatic registry identity')
                     if index > 0:
+                        if ident in policies and not policies[ident][ROLES[index - 1]]:
+                            raise ValueError('disabled output in automatic binding record')
                         if row[0] in output_ids:
                             raise ValueError('shared automatic output in Store')
                         output_ids.add(row[0])
+            closures = data.get('closures', {})
+            if type(closures) is not dict or any(
+                    type(record) is not dict or set(record) != {'tank', 'role', 'row'}
+                    or type(record['tank']) is not str or not record['tank']
+                    or record['role'] not in ROLES or not _valid_row(record['row'], 'switch')
+                    or ident != record['row'][0] or ident in output_ids for ident, record in closures.items()):
+                raise ValueError('invalid automatic closure intent')
+            self._policies, self._closures = policies, closures
             self._image = data['tanks']
             self._disk_image = data
             for ident, record in self._image.items():
                 lease = self._claim(ident, record['rows'])
                 lease.tripped = (record['dirty'] or data['enrollment'] != self.settings.enrollment
                                  or (lease.rows[1] is not None and record.get('cutoff_confirmed') is not True))
+            for record in closures.values():
+                self._claim_closure(record)
         except (KeyError, TypeError, ValueError, OSError):
             self._available = False
             _LOGGER.error('Automatic water control data unavailable; no automatic ON is authorized')
@@ -150,19 +176,41 @@ class AutoController:
                     pass  # GET and the level entity expose unknown until explicit recovery.
             return self._available
 
-    async def _persist(self, image, enrollment):
+    async def _persist(self, image, enrollment, *, policies=None, closures=None, policy_cutover=False):
         data = {'entry_id': self.entry.entry_id, 'enrollment': enrollment, 'tanks': image}
+        policies = self._policies if policies is None else policies
+        closures = self._closures if closures is None else closures
+        if policies:
+            data['policies'] = policies
+        if closures:
+            data['closures'] = closures
         self._write_candidate = data
         try:
-            await self.store.async_save(data)
-            if await self._read() != data:
-                raise ValueError('automatic selection does not match disk')
+            try:
+                await self.store.async_save(data)
+            except Exception:
+                if not policy_cutover:
+                    raise
+                # The Store may fail before or after physical replacement.
+                # Decide from independent readback, not from its exception.
+            observed = await self._read()
         except Exception as err:
             self._storage_unknown()
             raise SettingsError('readback_required') from err
+        if observed != data:
+            if policy_cutover and observed == self._disk_image:
+                # The old policy stayed durable. Keep only the selected roles
+                # fenced OFF for an explicit retry; do not trip healthy peers.
+                self._write_candidate = _UNREAD
+            else:
+                self._storage_unknown()
+            raise SettingsError('readback_required')
         self._disk_image = data
         self._write_candidate = _UNREAD
-        self._image = image
+        if not policy_cutover:
+            self._image = image
+            self._policies = policies
+            self._closures = closures
 
     @callback
     def activate(self):
@@ -207,7 +255,7 @@ class AutoController:
 
     @callback
     def reconcile(self):
-        for lease in tuple(self._leases.values()):
+        for lease in (*self._closing.values(), *self._leases.values()):
             lease.observe()
         for ident in tuple(self._listeners):
             self._publish(ident)
@@ -227,7 +275,7 @@ class AutoController:
         return unsubscribe
 
     def _requires_cutoff(self, tank, *, check_selection=True):
-        if tank is None or (not tank.get('refill_switch') and not tank.get('refill_switch_registry_id')):
+        if tank is None or not self.policy(tank['id'])['refill']:
             return False
         if ((proof := tank.get(AUTO_REFILL_CUTOFF)) is not None
                 and (row := refill_output(self.registry, self.settings.zones, tank)) is not None
@@ -250,12 +298,84 @@ class AutoController:
                     and commissioned.get('source') == role.binding.source == tank.get('level_sensor_registry_id')
                     and role.output_safe() and role.source() is not None)
 
+    def policy(self, tank_id):
+        tank = _tanks(self.settings.zones).get(tank_id) or {}
+        return self._policies.get(tank_id, {name: bool(tank.get(f'{name}_switch_registry_id')
+                                                       or tank.get(f'{name}_switch')) for name in ROLES}).copy()
+
+    async def async_policy(self, ident, expected, flags, authorize):
+        async with self._lock:
+            await self._read_known()
+            await self._authorize(authorize)
+            if not self._available:
+                raise SettingsError('readback_required')
+            if self.policy(ident) != expected or ident not in _tanks(self.settings.zones):
+                raise SettingsError('stale_source')
+            if set(flags) != set(ROLES) or any(type(v) is not bool for v in flags.values()):
+                raise SettingsError('invalid_format')
+            if flags == expected and ident in self._policies:
+                if not await self._close_leases(self._pending_closures(ident)):
+                    raise SettingsError('auto_off_unconfirmed')
+                await self._authorize(authorize)
+                return
+            enrollment = self._disk_image['enrollment'] if self._disk_image else self.settings.enrollment
+            image, closures = self._image, self._closures
+            lease = self._leases.get(ident)
+            if any(flags[name] and not expected[name] for name in ROLES):
+                # A verified master OFF can remove the active record before
+                # its exact OFF-only owner has settled. Historical closure
+                # records with no live owner do not block manual policy edits.
+                if ident in image or lease is not None or self._pending_closures(ident):
+                    raise SettingsError('auto_policy_manual_required')
+            removing = {}
+            if lease:
+                if any(flags[name] for name in lease.blocked):
+                    raise SettingsError('auto_off_unconfirmed')
+                removing = {name: role for name, role in lease.roles.items() if not flags[name]}
+                if removing and not image[ident]['dirty']:
+                    # A still-clean startup lease may rearm its prior policy
+                    # on restart. Do not start a narrowing operation before
+                    # startup has durably parked it or explicit OFF recovers it.
+                    raise SettingsError('auto_policy_manual_required')
+                # Fence queued and in-flight starts before the first stop or await.
+                lease.blocked.update(removing)
+                for role in removing.values():
+                    if not role.closed:
+                        role.stop()
+                try:
+                    async with asyncio.timeout(CLOSE_SECONDS):
+                        await asyncio.gather(*(role.settled.wait() for role in removing.values()))
+                except TimeoutError as err:
+                    raise SettingsError('auto_off_unconfirmed') from err
+                await self._authorize(authorize)
+                if not all(role.closed for role in removing.values()):
+                    raise SettingsError('auto_off_unconfirmed')
+                rows = [lease.rows[0], *(None if name in removing else row
+                                        for name, row in zip(ROLES, lease.rows[1:], strict=True))]
+                if not any(flags.values()):
+                    rows[0] = None
+                image = image | {ident: image[ident] | {'rows': rows, 'cutoff_confirmed': rows[1] is not None
+                                                        and image[ident].get('cutoff_confirmed') is True}}
+                closures = closures | self._closure_records(ident, lease.rows, removing)
+            policies = self._policies | {ident: flags.copy()}
+            await self._persist(image, enrollment, policies=policies, closures=closures, policy_cutover=True)
+            if self._accept_closure_cutover(image, policies, closures):
+                raise SettingsError('auto_off_unconfirmed')
+            self._publish(ident)
+
     def snapshot(self, tank_id):
         lease = self._leases.get(tank_id)
-        return {'enabled': tank_id in self._image,
-                'mode_confirmed': self._available and (lease is None or tank_id in self._image),
+        closing = self._pending_closures(tank_id)
+        enabled = tank_id in self._image
+        statuses = {name: lease.status(name) if lease else 'disabled' for name in ROLES}
+        for owner in closing:
+            for name, role in owner.roles.items():
+                if not role.closed:
+                    statuses[name] = 'off_unconfirmed'
+        return {'enabled': enabled,
+                'mode_confirmed': self._available and (enabled or (lease is None and not closing)),
                 'requires_cutoff': self._requires_cutoff(_tanks(self.settings.zones).get(tank_id)),
-                **{f'{name}_status': lease.status(name) if lease else 'disabled' for name in ROLES}}
+                **{f'{name}_status': status for name, status in statuses.items()}}
 
     def view(self):
         return {'tanks': [{'id': ident, **self.snapshot(ident)} for ident in _tanks(self.settings.zones)]}
@@ -264,7 +384,8 @@ class AutoController:
         """Reject changes to retained leases. Caller holds the Settings gate."""
         old, new = _tanks(self.settings.zones), _tanks(zones)
         previous_manual = self.settings.manual
-        for ident, lease in self._leases.items():
+        for lease in (*self._leases.values(), *self._closing.values()):
+            ident = lease.tank_id
             if ident not in old and ident in new:
                 raise SettingsError('auto_enabled')
             if ident in old and (ident not in new or _saved(old[ident]) != _saved(new[ident])
@@ -284,10 +405,13 @@ class AutoController:
                 raise SettingsError('auto_enabled')
 
     def _capture(self, ident, tank):
+        flags = self.policy(ident)
+        if ident in self._policies and not any(flags.values()):
+            return [None] * len(BINDINGS)  # Monitoring takes no hardware lease.
         rows = []
         for index, row_id in enumerate(_saved(tank)):
             field = BINDINGS[index]
-            if index > 0 and tank.get(field) is None and row_id is None:
+            if index > 0 and (not flags[ROLES[index - 1]] or (tank.get(field) is None and row_id is None)):
                 rows.append(None)
                 continue
             row = self.registry.async_get(row_id) if row_id else None
@@ -303,6 +427,9 @@ class AutoController:
             elif any(saved and row.id == saved[0]
                      for lease in self._leases.values() for saved in lease.rows[1:]):
                 raise SettingsError('auto_enabled')
+            elif (row.id in self._closing or
+                  (prior := self._closures.get(row.id)) is not None and prior['row'] != registry_identity(row)):
+                raise SettingsError('auto_off_unconfirmed')
             rows.append(registry_identity(row))
         policy = self.settings.tank_view(tank)
         if not any(row is not None and (pair := _Lease.policy_for(policy, role)) is not None
@@ -315,6 +442,52 @@ class AutoController:
         lease = self._leases[ident] = _Lease(self, ident, rows)
         return lease
 
+    @staticmethod
+    def _closure_records(ident, rows, names):
+        return {row[0]: {'tank': ident, 'role': name, 'row': row}
+                for name, row in zip(ROLES, rows[1:], strict=True) if row is not None and name in names}
+
+    def _claim_closure(self, record, previous=None):
+        name, row = record['role'], record['row']
+        rows = [None, *(row if role == name else None for role in ROLES)]
+        owner = _Lease(self, record['tank'], rows, closure_id=row[0], previous=previous)
+        self._closing[row[0]] = owner
+        return owner
+
+    def _pending_closures(self, ident):
+        return tuple(owner for owner in self._closing.values() if owner.tank_id == ident)
+
+    def _accept_closure_cutover(self, image, policies, closures):
+        # No await between the verified image and handing exact ownership to
+        # OFF-only leases. Closed witnesses stay on disk, not in live ownership.
+        previous_closures = self._closures
+        self._image, self._policies, self._closures = image, policies, closures
+        moved = set()
+        owners = []
+        for ident, record in closures.items():
+            tank, name = record['tank'], record['role']
+            previous = self._leases.get(tank)
+            if (previous is not None and name in previous.roles
+                    and previous.rows[ROLES.index(name) + 1] == record['row']):
+                moved.add(tank)
+            else:
+                if ident in previous_closures:
+                    continue
+                previous = None
+            owners.append(self._claim_closure(record, previous=previous))
+        pending = tuple(owner.closure_id for owner in owners)
+        for tank in moved:
+            lease = self._leases[tank]
+            if tank in image:
+                lease.rows = image[tank]['rows']
+                owners.append(lease)
+            else:
+                lease.detach()
+                del self._leases[tank]
+        for owner in owners:
+            owner.observe()
+        return any(ident in self._closing for ident in pending)
+
     async def async_set(self, tank_id, enabled, authorize, *, cutoff_confirmed=False):
         """Authorize just before durable cutover. Parent serializes against topology."""
         async with self._lock:
@@ -323,15 +496,18 @@ class AutoController:
             if enabled and (self.retiring or not self.hass.is_running):
                 raise SettingsError('entry_not_loaded')
             lease = self._leases.get(tank_id)
+            closing = self._pending_closures(tank_id)
             # OFF is admitted by retained identity, not by the current tank bindings.
-            tank = _tanks(self.settings.zones).get(tank_id) if enabled or lease is None else None
-            if type(enabled) is not bool or (tank is None and (enabled or lease is None)):
+            tank = _tanks(self.settings.zones).get(tank_id) if enabled or (lease is None and not closing) else None
+            if type(enabled) is not bool or (tank is None and (enabled or (lease is None and not closing))):
                 raise SettingsError('invalid_format')
             if enabled:
                 observed = await self._read_known()
                 if (observed and observed['tanks'] and observed['enrollment'] != self.settings.enrollment):
                     # Never transfer another tank's automatic authority to a new enrollment.
                     raise SettingsError('readback_required')
+                if closing:
+                    raise SettingsError('auto_off_unconfirmed')
             if enabled and lease:
                 # Repeating ON must never clear a trip or cancel a pending OFF.
                 if lease.suspended:
@@ -355,25 +531,55 @@ class AutoController:
                 lease = self._claim(tank_id, rows)
                 lease.observe()
                 # Keep a conservatively owned lease even on ambiguous storage.
+                # A historical witness can only be consumed atomically by an
+                # authorized active record holding that same exact identity.
                 await self._persist(self._image | {tank_id: {
-                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None}}, self.settings.enrollment)
+                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None}}, self.settings.enrollment,
+                    closures={ident: record for ident, record in self._closures.items() if ident not in output_ids})
                 await self._authorize(authorize)
                 lease.armed = True
                 lease.observe()
-            elif lease:
-                lease.suspended = True
-                if not await self._close_leases([lease]):
+            elif lease or closing:
+                if lease:
+                    lease.suspended = True
+                targets = closing + ((lease,) if lease else ())
+                if not await self._close_leases(targets):
                     raise SettingsError('auto_off_unconfirmed')
                 observed = await self._read_known(recovering=True)
                 await self._authorize(authorize, enabling=False)
-                if not all(role.closed for role in lease.roles.values()):
+                if not all(role.closed for target in targets for role in target.roles.values()):
                     raise SettingsError('auto_off_unconfirmed')
                 previous = observed['tanks'] if observed is not None else {}
                 enrollment = observed['enrollment'] if observed is not None else self.settings.enrollment
+                policies = observed.get('policies', {}) if observed is not None else {}
+                closures = observed.get('closures', {}) if observed is not None else {}
                 # Record what we just proved so a failing retry can still recognize it.
                 self._disk_image = observed
-                await self._persist({ident: record for ident, record in previous.items() if ident != tank_id},
-                                    enrollment)
+                if closures.keys() - self._closures.keys():
+                    self._accept_closure_cutover(previous, policies, closures)
+                    lease = self._leases.get(tank_id)
+                if not lease:
+                    if self._pending_closures(tank_id):
+                        raise SettingsError('auto_off_unconfirmed')
+                    self._write_candidate = _UNREAD
+                    self._available = True
+                    self._publish(tank_id)
+                    return self.view()
+                image = {ident: record for ident, record in previous.items() if ident != tank_id}
+                if tank_id in policies:
+                    closures = closures | self._closure_records(tank_id, lease.rows, lease.roles)
+                    await self._persist(image, enrollment, policies=policies, closures=closures, policy_cutover=True)
+                    pending = self._accept_closure_cutover(image, policies, closures)
+                    if self._leases.get(tank_id) is lease:
+                        # Monitor-only has no roles to transfer.
+                        lease.detach()
+                        del self._leases[tank_id]
+                    self._available = True
+                    self._publish(tank_id)
+                    if pending or self._pending_closures(tank_id):
+                        raise SettingsError('auto_off_unconfirmed')
+                    return self.view()
+                await self._persist(image, enrollment, policies=policies, closures=closures)
                 if not all(role.closed for role in lease.roles.values()):
                     # Provider state may change while the write is pending. Keep a
                     # restart-safe, dirty record until all feedback settles again.
@@ -403,6 +609,11 @@ class AutoController:
 
     async def _close_leases(self, leases):
         for lease in leases:
+            if lease.closure_id is not None:
+                # Duplicate requests join this owner's pending I/O; its retry
+                # timer, not the number of callers, owns repeated dispatch.
+                lease.stop()
+                continue
             for role in lease.roles.values():
                 if not role.closed:
                     role.stop()
@@ -417,15 +628,15 @@ class AutoController:
     async def async_close(self) -> bool:
         self.retiring = True
         # Do not defer initial OFF behind an in-progress storage operation.
-        for lease in tuple(self._leases.values()):
+        for lease in (*self._leases.values(), *self._closing.values()):
             lease.stop()
         async with self._lock:
-            leases = tuple(self._leases.values())
+            leases = (*self._leases.values(), *self._closing.values())
             if not await self._close_leases(leases):
                 return False
             # Do not discard the dirty marker after a trip or unresolved disable.
             image = {ident: (rec | {'dirty': False} if (lease := self._leases.get(ident))
-                            and lease.armed and not lease.tripped and not lease.suspended
+                            and lease.armed and not lease.tripped and not lease.suspended and not lease.blocked
                             and lease.binding_valid() else rec)
                      for ident, rec in self._image.items()}
             if self._available and image != self._image:
@@ -443,7 +654,7 @@ class AutoController:
             if await self.async_close():
                 self.detach()
         finally:
-            for lease in self._leases.values():
+            for lease in (*self._leases.values(), *self._closing.values()):
                 for role in lease.roles.values():
                     role._clear_timer('_retry_timer')
 
@@ -452,20 +663,23 @@ class AutoController:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        for lease in self._leases.values():
+        for lease in (*self._leases.values(), *self._closing.values()):
             lease.detach()
 
 
 class _Lease:
     """Tank-local policy driving one ManualRole per persisted output identity."""
 
-    def __init__(self, controller, tank_id, rows):
+    def __init__(self, controller, tank_id, rows, *, closure_id=None, previous=None):
         self.controller = controller
         self.hass, self.entry, self.options = controller.hass, controller.entry, controller.options
         self.registry = controller.registry
         self.tank_id, self.rows = tank_id, rows
+        self.closure_id = closure_id
         self.roles = {}
         self._shared = set()
+        self.blocked = set()
+        self._role_unsubs = {}
         self._unsubs = []
         self._source_unsub = None
         self._source_id = None
@@ -475,18 +689,30 @@ class _Lease:
         for name, saved in zip(ROLES, rows[1:], strict=True):
             if saved is None:
                 continue
-            role = next((candidate for candidate in manual.roles.values()
-                         if candidate.binding.output == saved[0]), None)
-            if role is not None:
-                self._shared.add(role)
-                # Transfer an already-running manual request only through OFF.
-                if role.requested:
-                    self.suspended = True
+            if previous is not None:
+                previous._role_unsubs.pop(name)()
+                role = previous.roles.pop(name)
+                previous.blocked.discard(name)
+                if role in previous._shared:
+                    previous._shared.remove(role)
+                    self._shared.add(role)
+                else:
+                    role.owner = self
             else:
-                role = ManualRole(self, name, Binding(saved[0], rows[0][0], DEFAULT_SECONDS))
+                role = next((candidate for candidate in manual.roles.values()
+                             if candidate.binding.output == saved[0]), None)
+                if role is not None:
+                    self._shared.add(role)
+                    # Transfer an already-running manual request only through OFF.
+                    if role.requested:
+                        self.suspended = True
+                else:
+                    role = ManualRole(self, name, Binding(saved[0], rows[0][0] if rows[0] else None, DEFAULT_SECONDS))
+            if closure_id is not None:
+                self.blocked.add(name)
             role.auto_owner = self
             self.roles[name] = role
-            self._unsubs.append(role.subscribe(self._changed))
+            self._role_unsubs[name] = role.subscribe(self._changed)
 
     @property
     def zones(self):
@@ -509,7 +735,7 @@ class _Lease:
         return self.shutdown_deadline is None or self.hass.loop.time() < self.shutdown_deadline
 
     def source(self):
-        row = self.registry.async_get(self.rows[0][0])
+        row = self.registry.async_get(self.rows[0][0]) if self.rows[0] else None
         return row if row and not row.disabled_by and registry_identity(row) == self.rows[0] else None
 
     def output(self, name):
@@ -524,14 +750,18 @@ class _Lease:
 
     def binding_valid(self):
         tank = _tanks(self.zones).get(self.tank_id)
-        if tank is None or _saved(tank) != [row[0] if row else None for row in self.rows]:
+        if tank is None:
             return False
+        active = self.roles.keys() - self.blocked
+        if not active:
+            return True
+        saved = _saved(tank)
         source = self.source()
-        return (source is not None and not source_conflicts(self.zones, self.tank_id, source)
-                and all((row := self.output(name)) is not None
+        return (source is not None and source.id == saved[0] and not source_conflicts(self.zones, self.tank_id, source)
+                and all((row := self.output(name)) is not None and row.id == saved[index]
                         and not output_conflicts(self.registry, self.zones, self.tank_id, name, row)
-                        and role.name == name and role.auto_owner is self
-                        for name, role in self.roles.items()))
+                        and self.roles[name].name == name and self.roles[name].auto_owner is self
+                        for index, name in enumerate(ROLES, 1) if name in active))
 
     @staticmethod
     def policy_for(policy, name):
@@ -544,7 +774,7 @@ class _Lease:
         tank = _tanks(self.zones).get(self.tank_id)
         source = self.source()
         level = _threshold_level_metres(self.hass.states.get(source.entity_id)) if source else None
-        if tank is None or level is None or level < 0:
+        if name in self.blocked or tank is None or level is None or level < 0:
             return False
         pair = self.policy_for(self.controller.settings.tank_view(tank), name)
         if name == 'alarm':
@@ -556,7 +786,7 @@ class _Lease:
 
     def start_authorized(self, role):
         controller = self.controller
-        return (self.armed and not self.suspended and not self.tripped and controller._available
+        return (self.closure_id is None and self.armed and not self.suspended and not self.tripped and controller._available
                 and not self.retiring and not self.restart_required and not controller.settings.topology_busy
                 and witness(self.entry) == controller.settings.enrollment and self.binding_valid()
                 and self._desired(role.name, role.requested))
@@ -572,12 +802,14 @@ class _Lease:
         if role.requested:
             return 'on' if role.actual == STATE_ON and not role.on_task else 'starting'
         if role.closed:
-            return (role.fault or 'rearm_required') if self.tripped else STATE_OFF
+            return role.fault or ('rearm_required' if self.tripped else STATE_OFF)
         return 'off_unconfirmed'
 
     @callback
     def _changed(self):
-        if any(role.fault for role in self.roles.values()):
+        # Faults of a role already fenced OFF stay local to that closing owner.
+        # The live roles still share the source and trip on its loss.
+        if any(role.fault for name, role in self.roles.items() if name not in self.blocked):
             self.tripped = True
         if not self._queued:
             self._queued = self.hass.loop.call_soon(self._evaluate)
@@ -603,8 +835,11 @@ class _Lease:
                 self._source_unsub()
             self._source_id = ident
             self._source_unsub = async_track_state_change_event(self.hass, ident, self._source_changed) if ident else None
-        for role in self.roles.values():
-            role.observe()
+        # Publishing settled feedback can synchronously notify an observer
+        # that retires this OFF-only owner. Do not iterate a mutable owner map.
+        for role in tuple(self.roles.values()):
+            if role.auto_owner is self:
+                role.observe()
         self._evaluate()
 
     @callback
@@ -612,6 +847,15 @@ class _Lease:
         if self._queued:
             self._queued.cancel()
             self._queued = None
+        if self.closure_id is not None:
+            if all(role.closed for role in self.roles.values()):
+                if self.controller._closing.get(self.closure_id) is self:
+                    del self.controller._closing[self.closure_id]
+                    self.detach()
+                    self.controller._publish(self.tank_id)
+            else:
+                self.stop()
+            return
         if not self.binding_valid():
             self.tripped = True
         if (self.retiring or self.suspended or self.tripped or not self.armed
@@ -629,8 +873,8 @@ class _Lease:
 
     @callback
     def stop(self):
-        for role in self.roles.values():
-            if role.requested or (not role.closing and not role.closed):
+        for role in tuple(self.roles.values()):
+            if role.auto_owner is self and (role.requested or (not role.closing and not role.closed)):
                 role.stop()
 
     @callback
@@ -642,16 +886,20 @@ class _Lease:
         if self._queued:
             self._queued.cancel()
             self._queued = None
-        for unsub in self._unsubs:
-            unsub()
-        self._unsubs.clear()
-        for role in self.roles.values():
-            if role.auto_owner is self:
-                role.auto_owner = None
-                if role not in self._shared:
-                    role.detach()
-                elif not self.controller.manual.retiring:
-                    role.observe()
+        for name in tuple(self.roles):
+            self.release_role(name)
+
+    def release_role(self, name):
+        self._role_unsubs.pop(name)()
+        role = self.roles.pop(name)
+        self.blocked.discard(name)
+        if role.auto_owner is self:
+            role.auto_owner = None
+            if role not in self._shared:
+                role.detach()
+            elif not self.controller.manual.retiring:
+                role.observe()
+        self._shared.discard(role)
 
     @callback
     def release(self):

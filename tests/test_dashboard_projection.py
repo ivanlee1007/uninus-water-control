@@ -138,6 +138,8 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(automatic, {"enabled": False, "refill_status": "disabled", "alarm_status": "disabled"})
                 self.assertEqual(visible_attributes, {
                     "uninus_water_settings_entry": entry.entry_id,
+                    "uninus_water_auto_refill_enabled": bool(tank.get("refill_switch")),
+                    "uninus_water_auto_alarm_enabled": bool(tank.get("alarm_switch")),
                     ATTR_DASHBOARD: {
                         "version": 1,
                         "zone": {"id": zone["id"], "name": zone["name"], "index": zone_index},

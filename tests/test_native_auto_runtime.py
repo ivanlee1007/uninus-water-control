@@ -91,6 +91,467 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def enable(self, enabled=True):
         return await self.auto.async_set(self.ident, enabled, self.authorize, cutoff_confirmed=enabled)
 
+    async def set_roles(self, refill, alarm):
+        await self.auto.async_policy(self.ident, self.auto.policy(self.ident),
+                                     dict(refill=refill, alarm=alarm), self.authorize)
+
+    async def test_disabled_refill_is_not_owned_and_needs_no_cutoff(self):
+        self.policy['alarm'] = [1, 0]
+        await self.initialize()
+        await self.set_roles(False, True)
+        self.assertFalse(self.auto.snapshot(self.ident)['requires_cutoff'])
+        self.level('0.2')
+        await self.auto.async_set(self.ident, True, self.authorize)
+        await self.status(alarm_status='on')
+        self.assertEqual(self.effects, [(self.alarm.entity_id, 'on')])
+        self.assertNotIn('refill', self.auto._leases[self.ident].roles)
+
+    async def test_active_role_policy_waits_for_feedback_without_restarting_or_stopping_peer(self):
+        self.level('0.4')
+        self.policy['alarm'] = [1, 0]
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        self.drop.add((self.refill.entity_id, 'off'))
+        baseline = len(self.effects)
+        with patch('custom_components.uninus_water_control.auto.CLOSE_SECONDS', 0.1):
+            with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+                await self.set_roles(False, True)
+        self.assertTrue(self.auto.policy(self.ident)['refill'])
+        self.assertEqual(self.effects[baseline:], [(self.refill.entity_id, 'off')])
+        self.hass.states.async_set(self.refill.entity_id, 'off')
+        self.level('0.3')
+        await self.hass.async_block_till_done()
+        await self.set_roles(False, True)
+        self.assertEqual(self.effects[baseline:], [(self.refill.entity_id, 'off')])
+        await self.status(alarm_status='on')
+        await self.set_roles(False, False)
+        self.assertEqual(self.effects[-1], (self.alarm.entity_id, 'off'))
+        self.assertEqual(self.auto._leases[self.ident].roles, {})
+        await self.enable(False)
+        await self.enable()
+        self.assertEqual(self.auto._leases[self.ident].roles, {})
+
+    async def test_policy_off_timeout_keeps_peer_and_shared_manual_fault(self):
+        self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
+                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        self.drop.add((self.refill.entity_id, 'off'))
+        with patch('custom_components.uninus_water_control.manual.RETRY_SECONDS', .04), \
+                patch('custom_components.uninus_water_control.auto.CLOSE_SECONDS', .18):
+            with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+                await self.set_roles(False, True)
+        shared = self.manual.roles['refill']
+        self.assertEqual(shared.fault, 'off_unconfirmed')
+        self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'on')
+        self.drop.clear()
+        self.hass.states.async_set(self.refill.entity_id, 'off')
+        await self.set_roles(False, True)
+        self.assertEqual(shared.fault, 'off_unconfirmed')
+        self.assertFalse(shared.can_start())
+        self.assertIsNone(shared.auto_owner)
+        self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'on')
+        await self.set_roles(False, True)
+        self.assertEqual(shared.fault, 'off_unconfirmed')
+        await self.enable(False)
+        await self.enable(False)
+        self.assertEqual(shared.fault, 'off_unconfirmed')
+        self.assertFalse(shared.can_start())
+
+    async def test_contradictory_policy_store_never_resumes_disabled_output(self):
+        await self.initialize(activate=False)
+        await self.auto.store.async_save({'entry_id': self.entry.entry_id, 'enrollment': None, 'tanks': {
+            self.ident: {'rows': self.auto._capture(self.ident, self.tank), 'dirty': False, 'cutoff_confirmed': True}},
+            'policies': {self.ident: {'refill': False, 'alarm': True}}})
+        self.level('0.4')
+        await self.initialize()
+        await self.hass.async_block_till_done()
+        self.assertFalse(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertEqual(self.effects, [])
+
+    async def test_policy_store_refusal_keeps_both_healthy_peers_and_previous_image(self):
+        probe = self.registry.async_get_or_create('sensor', 'test_probe', 'sibling_level')
+        alarm = self.registry.async_get_or_create('switch', 'test_probe', 'sibling_alarm')
+        sibling = {'id': 'b' * 32, 'name': 'Sibling', 'level_sensor': probe.entity_id,
+                   'level_sensor_registry_id': probe.id, 'alarm_switch': alarm.entity_id,
+                   'alarm_switch_registry_id': alarm.id}
+        self.settings.zones[0]['tanks'].append(sibling)
+        self.hass.states.async_set(probe.entity_id, '0.4', {'unit_of_measurement': 'm'})
+        self.hass.states.async_set(alarm.entity_id, 'off')
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        await self.auto.async_set(sibling['id'], True, self.authorize)
+        async with asyncio.timeout(2):
+            while self.auto.snapshot(sibling['id'])['alarm_status'] != 'on':
+                await asyncio.sleep(.005)
+        previous = await self.auto._read()
+        baseline = len(self.effects)
+
+        def refuse(_):
+            raise OSError('synthetic policy Store refusal before replacement')
+
+        with patch.object(self.auto.store, '_write_prepared_data', side_effect=refuse):
+            with self.assertRaisesRegex(SettingsError, 'readback_required'):
+                await self.set_roles(False, True)
+        await self.hass.async_block_till_done()
+        self.assertEqual(await self.auto._read(), previous)
+        self.assertTrue(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertTrue(self.auto.policy(self.ident)['refill'])
+        self.assertEqual(self.effects[baseline:], [(self.refill.entity_id, 'off')])
+        await self.status(alarm_status='on', refill_status='off')
+        self.assertEqual(self.auto.snapshot(sibling['id'])['alarm_status'], 'on')
+        await self.set_roles(False, True)
+        self.assertEqual(self.effects[baseline:], [(self.refill.entity_id, 'off')])
+
+    async def test_policy_feedback_drift_during_write_retains_exact_role_without_peer_trip(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = self.auto.store.async_save
+
+        async def held_save(data):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            await original(data)
+
+        old = self.refill
+        with patch.object(self.auto.store, 'async_save', side_effect=held_save):
+            task = asyncio.create_task(self.set_roles(False, True))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                self.registry.async_remove(old.entity_id)
+                self.hass.states.async_remove(old.entity_id)
+                replacement = self.registry.async_get_or_create('switch', 'test_probe', 'foreign_refill',
+                                                                suggested_object_id=old.entity_id.split('.')[1])
+                self.assertEqual(replacement.entity_id, old.entity_id)
+                self.hass.states.async_set(replacement.entity_id, 'on')
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+                with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+                    await task
+        self.assertFalse(self.auto.policy(self.ident)['refill'])
+        image = await self.auto._read()
+        self.assertTrue(image['tanks'][self.ident]['dirty'])
+        self.assertEqual(image['closures'][old.id]['row'][0], old.id)
+        self.assertEqual(self.hass.states.get(replacement.entity_id).state, 'on')
+        self.assertEqual(self.effects.count((old.entity_id, 'off')), 1)
+        self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'on')
+
+    async def test_policy_closure_survives_post_replace_error_and_rollback_refusal(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        live = self.auto
+        before, replaced, release_write, release_return = (asyncio.Event() for _ in range(4))
+        original_save = live.store.async_save
+        writes = []
+
+        async def staged_save(data):
+            writes.append(data)
+            if len(writes) != 1:
+                raise OSError('synthetic rollback refusal before replacement')
+            before.set()
+            await release_write.wait()
+            await original_save(data)
+            replaced.set()
+            await release_return.wait()
+            raise OSError('synthetic error after physical replacement')
+
+        async def assert_cold_owner(*, narrowed):
+            controller = AutoController(self.hass, self.entry, self.settings, self.manual)
+            await controller.async_initialize()
+            try:
+                self.assertEqual(controller.policy(self.ident)['refill'], not narrowed)
+                owner = getattr(controller, '_closing', {}).get(self.refill.id) or controller._leases[self.ident]
+                self.assertEqual(owner.roles['refill'].binding.output, self.refill.id)
+                if narrowed:
+                    self.assertIn('refill', owner.blocked)
+                    self.assertFalse(owner.start_authorized(owner.roles['refill']))
+            finally:
+                controller.detach()
+
+        baseline = len(self.effects)
+        with patch.object(live.store, 'async_save', side_effect=staged_save):
+            pending = asyncio.create_task(self.set_roles(False, True))
+            try:
+                await asyncio.wait_for(before.wait(), 2)
+                self.assertEqual(self.hass.states.get(self.refill.entity_id).state, 'off')
+                await assert_cold_owner(narrowed=False)
+                release_write.set()
+                await asyncio.wait_for(replaced.wait(), 2)
+                self.drop.add((self.refill.entity_id, 'off'))
+                self.hass.states.async_set(self.refill.entity_id, 'unavailable')
+                self.assertFalse(live._leases[self.ident].roles['refill'].closed)
+                await assert_cold_owner(narrowed=True)
+            finally:
+                release_write.set()
+                release_return.set()
+                with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed|readback_required'):
+                    await asyncio.wait_for(pending, 2)
+        self.assertEqual(len(writes), 1, 'never erase or roll back durable closure intent')
+        self.assertTrue(live.snapshot(self.ident)['mode_confirmed'])
+        self.assertFalse(live.policy(self.ident)['refill'])
+        self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'on')
+        self.assertTrue(all(entity == self.refill.entity_id and value == 'off'
+                            for entity, value in self.effects[baseline:]))
+        await assert_cold_owner(narrowed=True)
+        self.drop.clear()
+        self.hass.states.async_set(self.refill.entity_id, 'off')
+
+    async def test_policy_late_store_error_uses_exact_durable_candidate(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        original = self.auto.store.async_save
+        baseline = len(self.effects)
+
+        async def late_failure(data):
+            await original(data)
+            raise OSError('synthetic error after physical replacement')
+
+        with patch.object(self.auto.store, 'async_save', side_effect=late_failure):
+            await self.set_roles(False, True)
+        observed = await self.auto._read()
+        self.assertEqual(observed['policies'][self.ident], {'refill': False, 'alarm': True})
+        self.assertIsNone(observed['tanks'][self.ident]['rows'][1])
+        self.assertNotIn('refill', self.auto._leases[self.ident].roles)
+        self.assertTrue(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertEqual(self.effects[baseline:], [(self.refill.entity_id, 'off')])
+        await self.status(alarm_status='on')
+
+    async def test_policy_cutover_readback_loss_can_reconcile_through_off(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await self.status(refill_status='on', alarm_status='on')
+        read = self.auto._read
+        write = self.auto.store.async_save
+        candidate_written = False
+        baseline = len(self.effects)
+
+        async def real_write(data):
+            nonlocal candidate_written
+            await write(data)
+            candidate_written = True
+
+        async def read_failure():
+            if candidate_written:
+                raise OSError('synthetic readback failure after replacement')
+            return await read()
+
+        with (patch.object(self.auto.store, 'async_save', side_effect=real_write),
+              patch.object(self.auto, '_read', side_effect=read_failure)):
+            with self.assertRaisesRegex(SettingsError, 'readback_required'):
+                await self.set_roles(False, True)
+        self.assertFalse(self.auto.snapshot(self.ident)['mode_confirmed'])
+        candidate = await read()
+        self.assertEqual(candidate['closures'][self.refill.id]['row'][0], self.refill.id)
+        with self.assertRaisesRegex(SettingsError, 'settings_unavailable'):
+            await self.enable()
+        await self.enable(False)
+        recovered = await read()
+        self.assertEqual(recovered['policies'][self.ident], {'refill': False, 'alarm': True})
+        self.assertEqual(set(recovered['closures']), {self.refill.id, self.alarm.id})
+        self.assertFalse(self.auto.snapshot(self.ident)['enabled'])
+        self.assertTrue(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertCountEqual(self.effects[baseline:], [(self.refill.entity_id, 'off'), (self.alarm.entity_id, 'off')])
+
+    async def test_master_off_replacement_retains_closure_and_exact_rearm_consumes_it(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.set_roles(False, True)
+        await self.enable()
+        await self.status(alarm_status='on')
+        old = await self.auto._read()
+        old_row = old['tanks'][self.ident]['rows'][2]
+        entered, replace, replaced, finish = (asyncio.Event() for _ in range(4))
+        original = self.auto.store.async_save
+
+        async def held_write(data):
+            entered.set()
+            await replace.wait()
+            await original(data)
+            replaced.set()
+            await finish.wait()
+            raise OSError('master OFF provider reported an error after replacement')
+
+        with patch.object(self.auto.store, 'async_save', side_effect=held_write) as write:
+            off = asyncio.create_task(self.enable(False))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertEqual(await self.auto._read(), old)
+                self.assertTrue(old['tanks'][self.ident]['dirty'])
+                replace.set()
+                await asyncio.wait_for(replaced.wait(), 2)
+                self.drop.add((self.alarm.entity_id, 'off'))
+                self.hass.states.async_set(self.alarm.entity_id, 'unavailable')
+                cold = AutoController(self.hass, self.entry, self.settings, self.manual)
+                await cold.async_initialize()
+                try:
+                    self.assertFalse(cold.snapshot(self.ident)['enabled'])
+                    self.assertFalse(cold.snapshot(self.ident)['mode_confirmed'])
+                    self.assertEqual(cold._closures[self.alarm.id]['row'], old_row)
+                    self.assertIn(self.alarm.id, cold._closing)
+                finally:
+                    cold.detach()
+            finally:
+                replace.set()
+                finish.set()
+                with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+                    await asyncio.wait_for(off, 2)
+            self.assertEqual(write.call_count, 1)
+        with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+            await self.enable()
+        self.drop.clear()
+        self.hass.states.async_set(self.alarm.entity_id, 'off')
+        await self.hass.async_block_till_done()
+        recovered = await self.auto._read()
+        await self.enable(False)
+        self.assertEqual(await self.auto._read(), recovered)
+        self.assertEqual(self.effects.count((self.alarm.entity_id, 'on')), 1)
+        await self.enable()
+        await self.status(alarm_status='on')
+        promoted = await self.auto._read()
+        self.assertNotIn(self.alarm.id, promoted.get('closures', {}))
+        self.assertEqual(promoted['tanks'][self.ident]['rows'][2], old_row)
+        self.assertTrue(promoted['tanks'][self.ident]['dirty'])
+
+    async def test_unknown_exact_rearm_then_master_off_reacquires_historical_closure(self):
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.set_roles(False, True)
+        await self.enable()
+        await self.status(alarm_status='on')
+        await self.enable(False)
+        prior = await self.auto._read()
+        self.assertIn(self.alarm.id, prior['closures'])
+
+        read = self.auto._read
+        write = self.auto.store.async_save
+        written = False
+
+        async def real_write(data):
+            nonlocal written
+            await write(data)
+            written = True
+
+        async def lost_readback():
+            if written:
+                raise OSError('rearm write completed without independent readback')
+            return await read()
+
+        baseline = len(self.effects)
+        with (patch.object(self.auto.store, 'async_save', side_effect=real_write),
+              patch.object(self.auto, '_read', side_effect=lost_readback)):
+            with self.assertRaisesRegex(SettingsError, 'readback_required'):
+                await self.enable()
+        active = await read()
+        self.assertNotIn(self.alarm.id, active.get('closures', {}))
+        leased_role = self.auto._leases[self.ident].roles['alarm']
+        self.assertFalse(leased_role.requested)
+
+        async def lose_final_feedback(data):
+            await write(data)
+            self.drop.add((self.alarm.entity_id, 'off'))
+            self.hass.states.async_set(self.alarm.entity_id, 'unavailable')
+
+        with patch.object(self.auto.store, 'async_save', side_effect=lose_final_feedback):
+            with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
+                await self.enable(False)
+        self.assertIs(self.auto._closing[self.alarm.id].roles['alarm'], leased_role)
+        self.assertEqual((await read())['closures'][self.alarm.id], prior['closures'][self.alarm.id])
+        self.assertFalse(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertTrue(all(value == 'off' for _, value in self.effects[baseline:]))
+        self.drop.clear()
+        self.hass.states.async_set(self.alarm.entity_id, 'off')
+
+    async def test_explicit_monitor_only_needs_no_actuator_or_registered_source(self):
+        for name in ('refill_switch', 'alarm_switch', 'refill_switch_registry_id', 'alarm_switch_registry_id',
+                     'level_sensor_registry_id'):
+            self.tank.pop(name)
+        await self.initialize()
+        await self.set_roles(False, False)
+        await self.auto.async_set(self.ident, True, self.authorize)
+        self.assertTrue(await self.auto.async_close())
+        self.auto.detach()
+        self.manual.detach()
+        await self.initialize()
+        await self.hass.async_block_till_done()
+        self.assertTrue(self.auto.snapshot(self.ident)['mode_confirmed'])
+        self.assertTrue(self.auto.snapshot(self.ident)['enabled'])
+        self.assertEqual(self.effects, [])
+
+    async def test_policy_disable_waits_for_late_provider_on_and_confirming_off(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def held_on(call):
+            if call.data['entity_id'] == self.alarm.entity_id:
+                entered.set()
+                await release.wait()
+            await self.switch(call)
+        self.hass.services.async_register('switch', 'turn_on', held_on)
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        await self.enable()
+        await asyncio.wait_for(entered.wait(), 1)
+        await self.next_call(self.refill, 'on')
+        task = asyncio.create_task(self.set_roles(True, False))
+        try:
+            await self.next_call(self.alarm, 'off')
+            self.assertFalse(task.done())
+            self.assertTrue(self.auto.policy(self.ident)['alarm'])
+        finally:
+            release.set()
+            await task
+        await self.next_call(self.alarm, 'on')  # admitted before disable
+        await self.next_call(self.alarm, 'off')
+        self.assertFalse(self.auto.policy(self.ident)['alarm'])
+        self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'off')
+        self.assertEqual(self.hass.states.get(self.refill.entity_id).state, 'on')
+        self.level('0.3')
+        await self.hass.async_block_till_done()
+        self.assertTrue(self.calls.empty())
+
+    async def test_alarm_policy_does_not_take_a_running_manual_refill(self):
+        self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
+                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+        self.policy['alarm'] = [1, 0]
+        self.level('0.4')
+        await self.initialize()
+        self.manual.roles['refill'].start(Context())
+        await self.next_call(self.refill, 'on')
+        await self.set_roles(False, True)
+        await self.auto.async_set(self.ident, True, self.authorize)
+        await self.next_call(self.alarm, 'on')
+        await self.set_roles(False, False)
+        await self.next_call(self.alarm, 'off')
+        await self.enable(False)
+        self.assertIsNone(self.manual.roles['refill'].auto_owner)
+        self.assertTrue(self.manual.roles['refill'].requested)
+        self.assertEqual(self.hass.states.get(self.refill.entity_id).state, 'on')
+        self.assertTrue(self.calls.empty())
+        self.manual.roles['refill'].stop(context=Context())
+        await self.next_call(self.refill, 'off')
+
     async def test_refill_strict_hysteresis(self):
         await self.initialize()
         await self.enable()

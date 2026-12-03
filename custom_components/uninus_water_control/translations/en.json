@@ -43,9 +43,18 @@
           "remove_tank": "Remove tank",
           "zone_parameters": "Zone shared parameters",
           "tank_parameters": "Tank parameters",
+          "tank_auto_policy": "Tank automatic outputs",
           "auto_refill_cutoff": "Commission automatic refill cutoff",
           "enroll_topology": "Transfer topology to the integration store",
           "topology_status": "Topology transfer status"
+        }
+      },
+      "save_auto_policy": {
+        "title": "Tank automatic outputs",
+        "description": "Select which physical outputs automatic mode may operate for {target}. Both off means monitoring only. Disabling an active output waits for OFF feedback. Switch this tank to manual before enabling an additional output. Manual commissioning and threshold indicators are unchanged.",
+        "data": {
+          "auto_refill_enabled": "Automatic refill output",
+          "auto_alarm_enabled": "Automatic alarm output"
         }
       },
       "topology_not_requested": {
@@ -175,6 +184,8 @@
       "configuration_changed": "The configuration changed while this form was open. Open Configure again and retry.",
       "manual_outputs_unsettled": "Stop manual controls and wait for OFF feedback and any outstanding commands before editing.",
       "auto_enabled": "Switch affected tanks back to manual and verify their outputs are off before changing bindings or removing tanks.",
+      "auto_off_unconfirmed": "OFF feedback from the original output could not be confirmed. The policy may already be saved, but the output cannot start automatically. Check the equipment and its independent cutoff, then reopen this form to check the saved policy.",
+      "auto_policy_manual_required": "Switch this tank to manual and confirm its outputs are off before enabling another automatic output. Automatic refill still requires independent cutoff protection.",
       "invalid_target": "The selected zone or tank does not exist.",
       "minimum_zones": "The controller must contain at least one zone.",
       "minimum_tanks": "Each zone must contain at least one tank. To remove the whole zone, use Remove zone."

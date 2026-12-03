@@ -140,10 +140,11 @@ def stage_fixture(root: Path) -> None:
     }), encoding="utf-8")
 
 
-async def native_entry(hass):
+async def native_entry(hass, *, bind_synthetic_outputs=False):
     setup = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     result = await hass.config_entries.flow.async_configure(setup["flow_id"], {
         "zone_name": "育苗區", "tank_name": "一號水桶", "level_sensor": "sensor.test_depth_1",
+        **({f"{role}_switch": entity for role, entity in OUTPUTS.items()} if bind_synthetic_outputs else {}),
     })
     assert result["type"] == FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
@@ -429,7 +430,7 @@ async def verify_threshold_previews(page, options, shell, hass, entry, outputs, 
 
         await refill_state("between_thresholds", "水位在補水門檻內")
         await alarm_state("off", "低液位告警未觸發")
-        await expect(tank.locator(".marker-label:visible")).to_have_text(["1.25 m", "1.85 m"])
+        await expect(tank.locator(".marker-label:visible")).to_have_text(["下 1.25", "上 1.85"])
         tile_before = await refill.element_handle()
         icon = refill
         await icon.focus()
@@ -517,6 +518,7 @@ async def verify_automatic_mode(shell, hass, entry, outputs, calls):
     await dip.click()
     await expect(dip).to_have_attribute("aria-checked", "true")
     await outputs.expect("refill", "on")
+    await expect(tank.get_by_text("補水＋告警", exact=True)).to_be_visible()
     await expect(tank.get_by_text("自動補水：開 · 自動告警：關", exact=True)).to_be_visible()
     outputs.alarm_on.set()
     hass.states.async_set("sensor.test_depth_1", "119.9", {"unit_of_measurement": "cm"})
@@ -532,11 +534,175 @@ async def verify_automatic_mode(shell, hass, entry, outputs, calls):
     print("PASS: native Lovelace per-tank DIP; immediate alarm and refill; confirmed OFF on manual transition; peer unchanged; no direct browser service call")
 
 
-async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path | None, login_only: bool, reference: Path | None) -> None:
+async def verify_inset(page, shell, hass, entry, outputs, calls, reference, screenshots):
+    """Compare the approved B gauge with a native card; never contact a real controller."""
+    first, unbound, *_ = entry.options["zones"][0]["tanks"]
+    ident = first["id"]
+
+    async def configure_tank(step, values, target=ident):
+        manager = hass.config_entries.options
+        menu = await manager.async_init(entry.entry_id)
+        select = await manager.async_configure(menu["flow_id"], {"next_step_id": step})
+        form = await manager.async_configure(select["flow_id"], {"tank_id": target})
+        done = await manager.async_configure(form["flow_id"], values)
+        assert done["type"] == FlowResultType.CREATE_ENTRY, done
+        await hass.async_block_till_done()
+
+    # The initial native ConfigFlow binds the fixture outputs without commissioning them.
+    assert first["refill_switch"] == OUTPUTS["refill"] and first["alarm_switch"] == OUTPUTS["alarm"]
+    assert not unbound.get("refill_switch") and not unbound.get("alarm_switch")
+    await expect(shell.locator(f'.tank[data-tank-id="{ident}"]')).to_be_visible()
+    hass.states.async_set("sensor.test_depth_1", "1.54", {"unit_of_measurement": "m"})
+    current = await read_settings(page, entry)
+    zone = current["zones"][0]
+    await publish_settings(page, current, {
+        "zones": [{"id": zone["id"], "refill": [0.5, 1.9], "alarm": [0.4, 1]}],
+        "tanks": [{"id": t["id"], "scale_max_m": 2} for t in zone["tanks"]],
+    })
+    tank = shell.locator(f'.tank[data-tank-id="{ident}"]')
+    dip = tank.get_by_role("switch")
+    options_monitor = {"auto_refill_enabled": False, "auto_alarm_enabled": False}
+    peer = shell.locator(f'.tank[data-tank-id="{unbound["id"]}"]')
+    peer_dip = peer.get_by_role("switch")
+    await configure_tank("tank_auto_policy", options_monitor, unbound["id"])
+    await expect(peer_dip).to_be_enabled()
+    await peer_dip.click()
+    await expect(peer_dip).to_be_checked()
+    await expect(peer.get_by_text("僅監測", exact=True)).to_be_visible()
+    await expect(peer.get_by_role("meter")).to_have_attribute("aria-valuenow", "1.4")
+    for action in ("開始", "停止"):
+        await expect(peer.get_by_role("button", name=action, exact=True)).to_be_disabled()
+    await peer.locator(".diagnostics-toggle").click()
+    await expect(peer.get_by_text("自動補水：未設定 · 自動告警：未設定", exact=True)).to_be_visible()
+    await peer_dip.click()
+    await expect(peer_dip).not_to_be_checked()
+
+    demo = await page.context.new_page()
+    await demo.set_content(reference.read_text(encoding="utf-8"))
+    variant = demo.locator("article").filter(has_text="B　桶內標籤")
+    await expect(variant.locator("svg text")).to_have_text(["上 1.90", "下 0.50"])
+    await expect(tank.locator(".marker-label")).to_have_text(["下 0.50", "上 1.90"])
+    await expect(tank.get_by_role("meter")).to_have_attribute("aria-valuenow", "1.54")
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+    for refill, alarm, label in [(False, True, "僅告警"), (False, False, "僅監測"),
+                                 (True, True, "補水＋告警"), (True, False, "僅補水")]:
+        await configure_tank("tank_auto_policy", {"auto_refill_enabled": refill, "auto_alarm_enabled": alarm})
+        if refill and alarm:
+            assert entry.runtime_data.auto.snapshot(ident)["requires_cutoff"]
+            await expect(dip).to_be_disabled()
+            await configure_tank("auto_refill_cutoff", {"confirm_device_cutoff": True})
+            await native_login(page, page.url)
+        assert not entry.runtime_data.auto.snapshot(ident)["requires_cutoff"]
+        # An unchecked DIP in an intermediate unconfirmed frame retries OFF,
+        # not ON. Wait for the confirmed native Manual label before clicking.
+        await expect(dip).to_have_text("手動")
+        await expect(dip).to_be_enabled()
+        await dip.click()
+        await expect(dip).to_be_checked()
+        await expect(tank.get_by_text(label, exact=True)).to_be_visible()
+        if refill and alarm:
+            await expect(tank.get_by_role("button", name="待命：詳細狀態", exact=True)).to_be_visible()
+            for width in (260, 984):
+                await shell.evaluate("(e,w) => {e.style.width=w+'px'}", width)
+                await expect(shell).to_have_js_property("offsetWidth", width)
+                tile_width = (await tank.bounding_box())["width"]
+                # Match the subject tile, not the width of the two-variant demo grid.
+                await variant.evaluate("(e,w) => { e.style.width = `${w}px`; }", tile_width)
+                assert abs((await variant.bounding_box())["width"] - tile_width) < 1
+                assert await tank.get_by_role("meter").evaluate("""v => {
+                    const water = v.querySelector('.water').getBoundingClientRect();
+                    const ticks = [...v.querySelectorAll('.vessel-marker')].map(n => n.getBoundingClientRect());
+                    const at = (m) => v.getBoundingClientRect().top + v.clientTop + v.clientHeight * (1 - m / 2);
+                    return Math.abs(water.top - at(1.54)) < 1 && ticks.every((r, i) =>
+                        Math.abs((r.top + r.bottom) / 2 - at([0.5, 1.9][i])) < 1);
+                }""")
+                if screenshots:
+                    await variant.screenshot(path=screenshots / f"approved-B-{width}.png")
+                    await tank.screenshot(path=screenshots / f"native-tank-B-{width}.png")
+                    await shell.evaluate("""el => {
+                        for (let n=el; n; n=n.assignedSlot ?? n.parentNode ?? n.host ?? null) {
+                            if (n instanceof HTMLElement) { n.scrollTop=0; n.scrollLeft=0; }
+                        }
+                        window.scrollTo(0, 0);
+                    }""")
+                    await shell.screenshot(path=screenshots / f"native-B-{width}.png")
+            # An Options edit which removes an output must converge on the open card
+            # without toggling the master or issuing a policy write from Lovelace.
+            await configure_tank("tank_auto_policy", {"auto_refill_enabled": True, "auto_alarm_enabled": False})
+            await expect(tank.get_by_text("僅補水", exact=True)).to_be_visible()
+            await expect(dip).to_be_checked()
+        await dip.click()
+        await expect(dip).not_to_be_checked()
+        await expect(dip).to_have_text("手動")
+        await expect(tank.locator(".auto-policy")).to_be_hidden()
+        assert all(hass.states.get(entity).state == "off" for entity in OUTPUTS.values())
+    await demo.close()
+    assert outputs.calls.empty(), "Within-band policy and mode changes must not write to either synthetic switch"
+    assert not calls, calls
+    print("PASS: four native Options policies, unbound monitor-only peer, zero output calls; calibrated native gauge and approved B at 260 and 984 px")
+    await verify_mixed_role_controls(page, shell, hass, entry, outputs, calls, configure_tank)
+
+
+async def verify_mixed_role_controls(page, shell, hass, entry, outputs, calls, configure_tank):
+    """Exercise independent manual refill and automatic alarm in bundled Lovelace."""
+    tank_id, native = await native_commission(hass, entry)
+    await configure_tank("tank_auto_policy", {"auto_refill_enabled": False, "auto_alarm_enabled": True})
+    await native_login(page, page.url)
+    tank = shell.locator(f'.tank[data-tank-id="{tank_id}"]')
+    dip = tank.get_by_role("switch")
+    start = tank.get_by_role("button", name="開始", exact=True)
+    stop = tank.get_by_role("button", name="停止", exact=True)
+
+    def manual_status():
+        return hass.states.get(native[("refill", "status")]).attributes[MANUAL]
+
+    def auto_status():
+        return entry.runtime_data.auto.snapshot(tank_id)
+
+    await expect(start).to_be_enabled()
+    assert manual_status()["can_start"] is True
+    await start.click()
+    await outputs.expect("refill", "on")
+    await expect(tank.locator('.diagnostics-toggle')).to_have_text("補水中")
+    await dip.click()
+    await expect(dip).to_be_checked()
+    await expect(tank.get_by_text("僅告警", exact=True)).to_be_visible()
+    assert auto_status()["refill_status"] == "not_configured"
+    assert auto_status()["alarm_status"] == "off"
+    assert manual_status()["actual"] == "on"
+    await stop.click()
+    await outputs.expect("refill", "off")
+    await expect(start).to_be_enabled()
+    assert manual_status()["can_start"] is True
+    assert auto_status()["enabled"] is True
+    await expect(dip).to_be_checked()
+    await start.click()
+    await outputs.expect("refill", "on")
+    await expect(tank.locator('.diagnostics-toggle')).to_have_text("補水中")
+    await dip.click()
+    await expect(dip).not_to_be_checked()
+    await expect(dip).to_have_text("手動")
+    assert manual_status()["actual"] == "on"
+    await stop.click()
+    await outputs.expect("refill", "off")
+    await expect(start).to_be_enabled()
+    assert manual_status()["actual"] == "off" and auto_status()["enabled"] is False
+    assert outputs.calls.empty()
+    assert [(m.get("domain"), m.get("service"), m.get("target"), m.get("service_data")) for m in calls] == [
+        ("button", "press", {"entity_id": native[("refill", action)]}, {})
+        for action in ("start", "stop", "start", "stop")
+    ], calls
+    print("PASS: native DIP arms alarm during manual refill; alarm-only Auto permits native Start and Stop; DIP OFF preserves manual refill")
+
+
+async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path | None, login_only: bool, reference: Path | None, inset_reference: Path | None = None) -> None:
     async with async_playwright() as playwright:
         exe = os.environ.get("WATER_CHROMIUM_EXECUTABLE")
         browser = await playwright.chromium.launch(executable_path=exe, headless=True)
-        async with await browser.new_context(viewport={"width": 1180, "height": 900}, locale="en-US") as context:
+        viewport = {"width": 1440, "height": 1800} if inset_reference else {"width": 1180, "height": 900}
+        async with await browser.new_context(viewport=viewport, locale="en-US",
+                                             reduced_motion="reduce" if inset_reference else None) as context:
             external_requests: list[str] = []
             errors: list[str] = []
             async def restrict(route) -> None:
@@ -595,6 +761,11 @@ async def run_browser(hass, entry, outputs, base_url: str, screenshot_dir: Path 
             # same URL independently to verify the bytes.
             module = await context.request.get(served.url)
             assert module.ok and await module.body() == (ROOT / "custom_components" / DOMAIN / "dashboard.js").read_bytes()
+            if inset_reference:
+                await verify_inset(page, page.locator(CARD_TAG), hass, entry, outputs, calls, inset_reference, screenshot_dir)
+                assert not errors, errors
+                assert not await page.evaluate("window.waterTestUncaught")
+                return
             await page.goto(base_url + "/lovelace/water-picker?edit=1", wait_until="domcontentloaded")
             await page.get_by_role("button", name="Add card", exact=True).click()
             await expect(page.get_by_text("補水控制", exact=True).first).to_be_visible()
@@ -1225,7 +1396,7 @@ MEASURE = """root => {
 }"""
 
 
-async def main(login_only: bool, screenshots: Path | None, reference: Path | None, editor_only: bool = False) -> None:
+async def main(login_only: bool, screenshots: Path | None, reference: Path | None, editor_only: bool = False, inset_reference: Path | None = None) -> None:
     print(f"Core {importlib.metadata.version('homeassistant')}; frontend {importlib.metadata.version('home-assistant-frontend')}")
     with TemporaryDirectory(prefix="water-native-browser-") as temp:
         root = Path(temp)
@@ -1265,7 +1436,7 @@ async def main(login_only: bool, screenshots: Path | None, reference: Path | Non
                     old_entry_id = entry.entry_id
                     await hass.config_entries.async_remove(old_entry_id)
                     assert not any(row["url"].split("?")[0] == URL_PATH for row in resources.async_items())
-                    entry = await native_entry(hass)
+                    entry = await native_entry(hass, bind_synthetic_outputs=inset_reference is not None)
                     assert entry.entry_id != old_entry_id
                 for pos in range(2, 6):
                     await native_add_tank(hass, entry, pos)
@@ -1275,7 +1446,7 @@ async def main(login_only: bool, screenshots: Path | None, reference: Path | Non
             if editor_only:
                 await verify_native_editor(hass, entry, outputs, url, screenshots)
             else:
-                await run_browser(hass, entry, outputs, url, screenshots, login_only, reference)
+                await run_browser(hass, entry, outputs, url, screenshots, login_only, reference, inset_reference)
         finally:
             if outputs:
                 outputs.alarm_on.set()
@@ -1293,11 +1464,12 @@ if __name__ == "__main__":
     mode.add_argument("--editor-only", action="store_true", help="Run only the native Lovelace editor acceptance")
     parser.add_argument("--screenshots", type=Path, help="Explicit destination for optional PNGs")
     parser.add_argument("--reference", type=Path, help="Frozen approved proposal HTML for matched measurements and captures")
+    mode.add_argument("--inset-reference", type=Path, help="Verify the native gauge and output policies against the supplied variant B HTML")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("aiohttp.access").disabled = True
-    asyncio.run(main(args.login_only, args.screenshots, args.reference, args.editor_only))
-    if not args.login_only and not args.editor_only:
+    asyncio.run(main(args.login_only, args.screenshots, args.reference, args.editor_only, args.inset_reference))
+    if not args.login_only and not args.editor_only and not args.inset_reference:
         # Each branch gets virgin state and its own Core/runtime.
         command = [sys.executable, "-u", str(Path(__file__).resolve()), "--editor-only"]
         if args.screenshots:

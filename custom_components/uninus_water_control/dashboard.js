@@ -147,13 +147,22 @@ const STYLE = `
     min-height:44px; border:0; border-radius:5px; background:transparent; cursor:pointer;
   }
   .level:hover .value { text-decoration:underline; }
-  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:47px; height:88px; flex:none;
-    border:1px solid var(--panel-line); border-radius:8px; background:var(--panel); }
-  .vessel::after { content:''; position:absolute; inset:0;
-    background:repeating-linear-gradient(0deg, transparent 0 13px, rgba(255,255,255,.55) 13px 14px); pointer-events:none; }
-  .water { position:relative; width:100%; background:linear-gradient(180deg,#08B4EE,#0988D8); transition:height .7s cubic-bezier(.2,.7,.25,1), background .35s; overflow:hidden; }
-  .water.full { background:linear-gradient(180deg,#16C181,#089E66); }
-  .water.alert { background:linear-gradient(180deg,#FF6C70,#E52329); }
+  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:70px; height:88px; flex:none;
+    border:2px solid #648e94; border-radius:9px; background:linear-gradient(90deg,#9ebfc3,#f0f8f8 19%,#deebeb 62%,#a9c6ca);
+    box-shadow:inset 0 2px 1px #dcecec,0 2px 2px #49777c30; }
+  .vessel::before { content:''; position:absolute; inset:0 4px auto; height:6px; z-index:3;
+    border-radius:50%; border-top:2px solid #a6c5c8; pointer-events:none; }
+  .vessel::after { content:''; position:absolute; inset:6% auto 6% 6%; width:2px; border-radius:2px;
+    background:#ffffff75; pointer-events:none; }
+  .water { position:relative; width:100%; background:linear-gradient(90deg,#0c768b,#4abec6 22%,#20a9b7 68%,#087486);
+    transition:height .7s cubic-bezier(.2,.7,.25,1); overflow:hidden; }
+  .water.full { background:linear-gradient(90deg,#087955,#2bc793 24%,#10ae7a 68%,#087955); }
+  .water.alert { background:linear-gradient(90deg,#b53642,#f8878a 24%,#ee6166 68%,#be4149); }
+  .ripple { position:absolute; left:-3%; top:-2px; width:106%; height:5px; border-radius:50%; background:#92e7e4;
+    animation:water-ripple 3s ease-in-out infinite alternate; }
+  .water.full .ripple { background:#abefcf; }
+  .water.alert .ripple { background:#ffc0c1; }
+  @keyframes water-ripple { to { transform:translateX(2px) scaleX(.94); } }
   .water.running::before { content:''; position:absolute; top:0; bottom:0; width:46%; z-index:2;
     background:linear-gradient(90deg,transparent,rgba(255,255,255,.42),transparent); animation:water-shimmer 1.6s linear infinite; }
   .water.running::after { content:''; position:absolute; inset:0; z-index:1;
@@ -163,26 +172,36 @@ const STYLE = `
     background-size:36px 28px,30px 24px,42px 32px; animation:water-bubbles 2.4s linear infinite; }
   @keyframes water-shimmer { from { transform:translateX(-110%); } to { transform:translateX(110%); } }
   @keyframes water-bubbles { from { background-position:0 0,0 0,0 0; } to { background-position:0 -28px,0 -24px,0 -32px; } }
-  .vessel-marker { position:absolute; inset-inline:0; height:1px; z-index:4;
-    border-top:1px solid #fff; box-shadow:0 0 0 1px rgba(20,40,55,.18); pointer-events:none; }
-  .vessel-marker.low { bottom:clamp(0px, var(--low-mark), 100% - 1px); }
-  .vessel-marker.high { bottom:clamp(0px, var(--high-mark), 100% - 1px); }
-  .vessel { --low-badge:clamp(5px, var(--low-mark), 100% - 5px); --high-badge-min:5px; }
-  .vessel[data-both-markers] {
-    --low-badge:clamp(5px, var(--low-mark), 100% - 17px);
-    --high-badge-min:calc(var(--low-badge) + 12px);
+  .vessel {
+    --tick-start:6px; --stem-x:13px;
+    --low-tick:clamp(1px, var(--low-mark), 100% - 1px);
+    --high-tick:clamp(1px, var(--high-mark), 100% - 1px);
+    --low-badge:clamp(9px, var(--low-mark), 100% - 9px);
+    --high-badge-min:9px;
   }
+  .vessel[data-both-markers] {
+    --low-badge:clamp(9px, min(var(--low-mark), (var(--low-mark) + var(--high-mark)) / 2 - 9px), 100% - 27px);
+    --high-badge-min:calc(var(--low-badge) + 18px);
+  }
+  .vessel .low { --ink:#a32938; --tick:var(--low-tick); --badge:var(--low-badge); }
+  .vessel .high { --ink:#086352; --tick:var(--high-tick); --badge:clamp(var(--high-badge-min), var(--high-mark), 100% - 9px); }
+  .vessel-marker { position:absolute; left:var(--tick-start); width:calc(var(--stem-x) - var(--tick-start) + 1px);
+    height:2px; z-index:4; color:var(--ink); border-top:2px solid; bottom:calc(var(--tick) - 1px); pointer-events:none; }
+  .marker-connector { position:absolute; inset:0; z-index:4; pointer-events:none; }
+  .marker-connector::before,.marker-connector::after { content:''; position:absolute; left:var(--stem-x); background:var(--ink); }
+  .marker-connector::before { width:1px; bottom:min(var(--tick), var(--badge));
+    height:calc(max(var(--tick), var(--badge)) - min(var(--tick), var(--badge)) + 1px); }
+  .marker-connector::after { right:50%; height:1px; bottom:var(--badge); }
   .marker-label { position:absolute; left:50%; z-index:5; transform:translate(-50%,50%);
-    font-size:7px; font-weight:800; color:#fff; padding:1px 3px; border-radius:4px; line-height:8px;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:max-content; max-width:100%; }
-  .marker-label.low { bottom:var(--low-badge); background:#FF3038; }
-  .marker-label.high { bottom:clamp(var(--high-badge-min), var(--high-mark), 100% - 5px); background:#086352; }
+    font:700 11px/16px system-ui,sans-serif; font-variant-numeric:tabular-nums; color:white; padding:0 4px;
+    border-radius:4px; white-space:nowrap; max-width:100%; box-sizing:border-box;
+    bottom:var(--badge); background:var(--ink); }
   .vessel.alert { border-color:var(--high-border); animation:vessel-throb 1.35s ease-in-out infinite; }
   @keyframes vessel-throb { 0%,100% { box-shadow:0 0 0 0 rgba(255,48,56,0); } 50% { box-shadow:0 0 0 1px rgba(255,48,56,.55),0 0 14px rgba(255,48,56,.35); } }
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
   @keyframes drop-pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.88); opacity:.8; } }
   @keyframes rise-flash { 0% { box-shadow:0 0 0 0 rgba(8,180,238,.55); } 100% { box-shadow:0 0 0 12px rgba(8,180,238,0); } }
-  @media (prefers-reduced-motion: reduce) { .water, .water.running::before, .water.running::after, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
+  @media (prefers-reduced-motion: reduce) { .water, .ripple, .water.running::before, .water.running::after, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
   .reading { min-width:0; font-size:29px; font-weight:800; letter-spacing:-.045em; line-height:1.05; }
   .value { overflow-wrap:anywhere; }
   .reading small { font-size:12.5px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:3px; }
@@ -275,9 +294,8 @@ const STYLE = `
   }
   @container water-console (max-width:480px) {
     button { font-size:13px; }
-    .vessel { width:32px; height:66px; }
-    /* Keep six-character meter labels readable in the 30px inner gauge across system fonts. */
-    .marker-label { font-family:monospace; padding-inline:1px; }
+    .vessel { width:62px; height:66px; }
+    .marker-label { padding-inline:2px; }
     .reading { font-size:22px; }
     .zone-thresholds-panel { padding:3px 10px 11px; }
     .tank .pill { font-size:10px; }
@@ -367,14 +385,18 @@ function updateGauge(slot, depth, display, running, config) {
   text(slot.rangeMessage, outside ? "超出顯示量程" : "");
   const refill = display?.refill;
   const descriptions = [];
-  for (const [index, { kind, key, caption, line, label }] of slot.markers.entries()) {
+  for (const [index, { kind, key, caption, line, connector, label }] of slot.markers.entries()) {
     const value = refill?.[index];
     const shown = measurable && config[key] !== false && value !== undefined && value >= 0 && value <= max;
-    line.hidden = label.hidden = !shown;
+    line.hidden = connector.hidden = label.hidden = !shown;
     if (shown) {
       // Only the badge is displaced to avoid overlap; the line stays calibrated.
       slot.vessel.style.setProperty(`--${kind}-mark`, `${value / max * 100}%`);
-      text(label, `${value.toFixed(2).replace(/\.00$/, "")} m`);
+      const fixed = value.toFixed(2);
+      // Keep even legacy large bounds legible in the narrow gauge; the title
+      // and meter description still report the exact value in metres.
+      const badge = value < 1e21 && fixed.length <= 6 ? fixed : value.toExponential(1).replace("e+", "e");
+      text(label, `${kind === "low" ? "下" : "上"} ${badge}`);
       label.title = `${caption} ${value} m`;
       descriptions.push(label.title);
     }
@@ -665,6 +687,12 @@ const stopObservation = (binding) => binding?.status && binding.buttons.stop
 const settledOff = (status) => status && (status.phase === "idle" || status.phase === "fault") &&
   status.requested === "off" && status.actual === "off" && !status.pending_on && !status.pending_off;
 const autoFrom = (value) => typeof value?.enabled === "boolean" ? value : undefined;
+const autoPolicyFrom = (attrs) => {
+  const refill = attrs?.uninus_water_auto_refill_enabled;
+  const alarm = attrs?.uninus_water_auto_alarm_enabled;
+  return typeof refill === "boolean" && typeof alarm === "boolean" ? { refill, alarm } : undefined;
+};
+const autoUnconfirmed = (mode) => mode && Object.hasOwn(mode, "mode_confirmed") && mode.mode_confirmed !== true;
 const AUTO_REPORT = { ...REPORT, ...PHASE_LABEL, ...FAULT_TEXT, disabled: "停用", not_configured: "未設定",
   off_unconfirmed: "未確認關閉", rearm_required: "需要重新啟用" };
 const autoReport = (value) => typeof value === "string" && Object.hasOwn(AUTO_REPORT, value) ? AUTO_REPORT[value] : "未知";
@@ -892,7 +920,7 @@ class UninusWaterDashboard extends HTMLElement {
         !buttons[action] || this.#busy(panel, action, buttons[action])) return false;
     // Stop is never gated on the status of ON or on a Start transport flight.
     if (action === "stop") return true;
-    if (action === "start" && this.#autoBlocksManual(panel.tankId, binding.tank.entity)) return false;
+    if (this.#autoBlocksManual(panel, binding.tank.entity)) return false;
     if (!status) return false;
     const off = status.requested === "off" && status.actual === "off" && !status.pending_on &&
       !status.pending_off && !this.#busy(panel, "stop", buttons.stop) && !this.#busy(panel, "start", buttons.start);
@@ -908,10 +936,19 @@ class UninusWaterDashboard extends HTMLElement {
     return autoFrom(this.#hass?.states?.[entity]?.attributes?.[AUTO]);
   }
 
-  #autoBlocksManual(id, entity) {
+  #autoBlocksManual({ tankId, role }, entity) {
     const owner = this.#autoOwner;
-    return owner?.rows?.get(id)?.enabled === true || this.#autoProjection(entity)?.enabled === true ||
-      this.#autoFlight?.id === id || owner?.errors.has(id) === true;
+    const saved = owner?.rows?.get(tankId);
+    const attrs = this.#hass?.states?.[entity]?.attributes;
+    const projected = autoFrom(attrs?.[AUTO]);
+    if (this.#autoFlight?.id === tankId || owner?.errors.has(tankId) ||
+        autoUnconfirmed(saved) || autoUnconfirmed(projected) || (Object.hasOwn(attrs ?? {}, AUTO) && !projected)) return true;
+    if (!saved?.enabled && !projected?.enabled) return false;
+    // Core can leave this role manual while the tank is in Auto. Only a
+    // confirmed native Auto report can prove exclusion; a narrowing policy
+    // can already be false while the previous lease is still closing.
+    return projected?.enabled !== true || projected.mode_confirmed !== true || saved?.enabled === false ||
+      autoPolicyFrom(attrs)?.[role] !== false || projected[`${role}_status`] !== "not_configured";
   }
 
   #syncAutoOwner(tanks) {
@@ -977,16 +1014,20 @@ class UninusWaterDashboard extends HTMLElement {
     const saved = owner?.rows?.get(tank.id);
     const projection = this.#autoProjection(tank.entity);
     const mode = saved ?? projection;
-    const unconfirmed = saved?.mode_confirmed === false || projection?.mode_confirmed === false;
+    const unconfirmed = !!(autoUnconfirmed(saved) || autoUnconfirmed(projection));
     const pending = this.#autoFlight;
     const denied = this.#settingsAuthority.denied && this.#operationView() && this.#hass?.user?.is_admin === true;
     const error = owner?.errors.get(tank.id) ?? owner?.error ?? (denied ? "無法讀取自動模式：管理員權限未獲確認。" : undefined);
-    // Do not begin automatic operation over an in-flight or active manual run.
-    const manualBusy = [refillBinding, alarmBinding].some((binding) =>
-      binding && (!settledOff(binding.status) || binding.status.fault)) ||
-      [...this.#flights.values()].some((flight) => flight.tankId === tank.id) ||
-      ROLES.some((role) => this.#startInterlocks.has(manualSlot({ tankId: tank.id, role })));
-    const uncommissioned = saved && !saved.enabled && !unconfirmed && saved.requires_cutoff === true;
+    const policy = autoPolicyFrom(this.#hass?.states?.[tank.entity]?.attributes);
+    // On enable, only these outputs can be acquired by Core. Without a
+    // confirmed Manual projection and both policy flags, retain both locks.
+    const manualPolicy = projection?.enabled === false && projection.mode_confirmed === true ? policy : undefined;
+    const manualBusy = [["refill", refillBinding], ["alarm", alarmBinding]].some(([role, binding]) =>
+      manualPolicy?.[role] !== false && ((binding && (!settledOff(binding.status) || binding.status.fault)) ||
+        [...this.#flights.values()].some((flight) => flight.tankId === tank.id && flight.role === role) ||
+        this.#startInterlocks.has(manualSlot({ tankId: tank.id, role }))));
+    const uncommissioned = saved && !saved.enabled && !unconfirmed &&
+      (saved.requires_cutoff === true || projection?.requires_cutoff === true);
     const canChange = !!saved && !pending && (!error || saved.enabled || unconfirmed) &&
       (unconfirmed || saved.enabled || (!manualBusy && !uncommissioned));
     const { autoMode, dip, autoStatus, autoFeedback, autoReload } = slot;
@@ -999,6 +1040,11 @@ class UninusWaterDashboard extends HTMLElement {
     dip.setAttribute("aria-busy", String(pending?.id === tank.id));
     autoReload.hidden = !owner || (!!saved && !error && !unconfirmed);
     autoReload.disabled = !!pending;
+    // Policy is per tank, not the zone's alarm thresholds or its live relay state.
+    // During a mode transition never borrow policy from a different native mode.
+    slot.policy.hidden = unconfirmed || mode?.enabled !== true;
+    text(slot.policy, slot.policy.hidden ? "" : !projection?.enabled || !policy ? "輸出策略未知" :
+      policy.refill ? (policy.alarm ? "補水＋告警" : "僅補水") : (policy.alarm ? "僅告警" : "僅監測"));
     const status = projection?.enabled === mode?.enabled ? projection ?? saved : saved;
     text(autoStatus, unconfirmed ? "自動模式未確認" : !mode ? "自動模式未知" : mode.enabled
       ? `自動補水：${autoReport(status?.refill_status)} · 自動告警：${autoReport(status?.alarm_status)}` : "純手動");
@@ -1631,7 +1677,8 @@ class UninusWaterDashboard extends HTMLElement {
     dropicon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#08B4EE" d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
     const titleBlock = element("div", "tank-title");
     const title = element("h3");
-    titleBlock.append(title);
+    const policy = element("span", "dim auto-policy");
+    titleBlock.append(title, policy);
     const pill = button("pill diagnostics-toggle");
     header.append(dropicon, titleBlock, pill);
     const measurement = element("div", "readout");
@@ -1640,14 +1687,17 @@ class UninusWaterDashboard extends HTMLElement {
     vessel.setAttribute("role", "meter");
     vessel.setAttribute("aria-valuemin", "0");
     const water = element("span", "water");
+    water.append(element("span", "ripple"));
     vessel.append(water);
     const markers = REFILL_MARKERS.map(({ kind, key, caption }) => {
       const line = element("span", `vessel-marker ${kind}`);
       line.setAttribute("aria-hidden", "true");
+      const connector = element("span", `marker-connector ${kind}`);
+      connector.setAttribute("aria-hidden", "true");
       const label = element("span", `marker-label ${kind}`);
       label.setAttribute("aria-hidden", "true");
-      vessel.append(line, label);
-      return { kind, key, caption, line, label };
+      vessel.append(line, connector, label);
+      return { kind, key, caption, line, connector, label };
     });
     const reading = element("span", "reading");
     const value = element("span", "value");
@@ -1692,7 +1742,7 @@ class UninusWaterDashboard extends HTMLElement {
     host.append(header, measurement, rangeMessage, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
-    const slot = { host, title, pill, readout, vessel, water, markers, value, unit, relation,
+    const slot = { host, title, policy, pill, readout, vessel, water, markers, value, unit, relation,
       range, rangeMessage, previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
     dip.addEventListener("click", () => slot.toggleAuto());
     autoReload.addEventListener("click", () => slot.reloadAuto());
@@ -1795,10 +1845,16 @@ class UninusWaterDashboard extends HTMLElement {
         const auto = this.#autoView(slot, tank, refillBinding, alarmBinding);
         const refillPanel = slot.roles.get("refill");
         const commissioned = refillPanel.key !== undefined;
-        let pill = auto?.refill_status === "on" ? "補水中" : refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
+        const autoRefill = auto?.refill_status;
+        const manualPill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
           refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
             refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
           commissioned ? "回報未知" : "未提供";
+        // Automatic-only bindings have no manual entity, but can still report
+        // confirmed OFF, an in-flight command, or a fault. An unowned role may
+        // still have genuine manual feedback, so preserve that fallback.
+        let pill = !autoRefill || autoRefill === "not_configured" || autoRefill === "disabled" ? manualPill :
+          autoRefill === "on" ? "補水中" : autoRefill === "off" ? "待命" : autoReport(autoRefill);
         const running = pill === "補水中";
         text(slot.title, tank.name);
         text(slot.value, depth?.shown ?? "—");

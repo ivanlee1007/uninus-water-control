@@ -151,6 +151,58 @@ def test_dip_retains_confirmed_mode_while_saving_and_checks_target_reply(browser
     assert page.evaluate('manualCalls') == []
 
 
+def test_confirmed_auto_shows_read_only_per_tank_output_policy(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate("() => { hass.user = {id:'viewer',is_admin:false}; publish(); }")
+    tank = page.locator('.tank').filter(has=page.get_by_role('heading', name='Tank 3', exact=True))
+    for refill, alarm, label in [(True, True, '補水＋告警'), (False, True, '僅告警'),
+                                 (True, False, '僅補水'), (False, False, '僅監測'),
+                                 ('false', True, '輸出策略未知'), (True, None, '輸出策略未知')]:
+        page.evaluate("""([r,a]) => {
+            Object.assign(hass.states['sensor.p3'].attributes, {
+                uninus_water_auto_refill_enabled:r, uninus_water_auto_alarm_enabled:a});
+            publish();
+        }""", [refill, alarm])
+        expect(tank.get_by_text(label, exact=True)).to_be_visible(timeout=1500)
+    page.evaluate("() => { hass.states['sensor.p3'].attributes.uninus_water_auto.mode_confirmed = false; publish(); }")
+    expect(tank.get_by_text('輸出策略未知', exact=True)).not_to_be_visible()
+    assert page.evaluate('wire') == []
+    assert page.evaluate('manualCalls') == []
+
+
+def test_unbound_monitoring_reports_no_configured_output_and_cannot_submit_manual_actions(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate("""() => {
+        hass.user = {id:'viewer',is_admin:false};
+        const level = hass.states['sensor.p3'];
+        level.entity_id = 'sensor.p3';
+        level.state = '1.54';
+        Object.assign(level.attributes, {
+            uninus_water_auto_refill_enabled:false, uninus_water_auto_alarm_enabled:false,
+            uninus_water_display:{version:1, scale_max_m:2, refill:[0.5, 1.9]},
+        });
+        Object.assign(level.attributes.uninus_water_auto, {
+            refill_status:'not_configured', alarm_status:'not_configured',
+        });
+        publish();
+    }""")
+    tank = page.locator('.tank').filter(has=page.get_by_role('heading', name='Tank 3', exact=True))
+    expect(tank.get_by_text('僅監測', exact=True)).to_be_visible()
+    expect(tank.get_by_role('meter')).to_have_attribute('aria-valuenow', '1.54')
+    details(page, 'Tank 3')
+    expect(tank.get_by_text('自動補水：未設定 · 自動告警：未設定', exact=True)).to_be_visible()
+    for name in ('開始', '停止'):
+        action = tank.get_by_role('button', name=name, exact=True)
+        expect(action).to_be_disabled()
+        action.dispatch_event('click')
+    assert page.evaluate('wire') == []
+    assert page.evaluate('manualCalls') == []
+
+
 def test_general_user_reads_live_projection_without_private_requests(browser_page):
     page = browser_page
     page.evaluate(SETUP)
@@ -199,6 +251,22 @@ def test_automatic_output_report_updates_existing_display_and_animation(browser_
     assert page.evaluate('wire') == []
 
 
+def test_automatic_tank_badge_distinguishes_reported_off_from_unbound(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate("() => { hass.user = {id:'viewer',is_admin:false}; publish(); }")
+    tank = page.locator('.tank').filter(has=page.get_by_role('heading', name='Tank 3', exact=True))
+    for report, label in [('off', '待命'), ('off_unconfirmed', '未確認關閉'), ('not_configured', '未提供')]:
+        page.evaluate("""report => {
+            hass.states['sensor.p3'].attributes.uninus_water_auto.refill_status = report;
+            publish();
+        }""", report)
+        expect(tank.get_by_role('button', name=f'{label}：詳細狀態', exact=True)).to_be_visible(timeout=1500)
+    assert page.evaluate('wire') == []
+    assert page.evaluate('manualCalls') == []
+
+
 def test_dip_and_existing_manual_start_are_interlocked_without_blocking_stop(browser_page):
     page = browser_page
     page.evaluate(SETUP)
@@ -237,3 +305,185 @@ def test_dip_and_existing_manual_start_are_interlocked_without_blocking_stop(bro
     expect(switch).to_be_checked()
     expect(start).to_be_disabled()
     assert page.evaluate('manualCalls') == []
+
+
+ROLE_INTERLOCKS = """() => {
+    const attrs = hass.states['sensor.p1'].attributes;
+    const mode = attrs.uninus_water_auto;
+    window.setMode = (enabled, refill, alarm) => {
+        const reports = {enabled, mode_confirmed:true, requires_cutoff:false,
+            refill_status:enabled ? (refill === false ? 'not_configured' : 'off') : 'disabled',
+            alarm_status:enabled ? (alarm === false ? 'not_configured' : 'off') : 'disabled'};
+        Object.assign(mode, reports);
+        Object.assign(autoRows[0], reports);
+        delete attrs.uninus_water_auto_refill_enabled;
+        delete attrs.uninus_water_auto_alarm_enabled;
+        if (refill !== null) attrs.uninus_water_auto_refill_enabled = refill;
+        if (alarm !== null) attrs.uninus_water_auto_alarm_enabled = alarm;
+    };
+    const plant = (role, action, status) => {
+        const entity_id = `${action === 'status' ? 'sensor' : 'button'}.${role}_${action}`;
+        hass.states[entity_id] = {entity_id, state:status?.phase ?? 'unknown', attributes:{
+            uninus_water_manual:{version:1, tank_id:id(2), role, action, ...status}}};
+    };
+    window.setManual = (role, phase, patch = {}) => {
+        const output = phase === 'running' ? 'on' : 'off';
+        plant(role, 'status', {phase, requested:output, actual:output, pending_on:false, pending_off:false,
+            fault:phase === 'fault' ? 'unexpected_on' : null, can_start:phase === 'idle',
+            max_runtime_seconds:60, ...patch});
+    };
+    for (const role of ['refill', 'alarm']) {
+        for (const action of ['start', 'stop', 'reset']) plant(role, action);
+        setManual(role, 'idle');
+    }
+}"""
+
+
+def setup_role_interlocks(page):
+    for setup in (SETUP, AUTO, ROLE_INTERLOCKS):
+        page.evaluate(setup)
+    return page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
+
+
+@pytest.mark.parametrize('busy_role', ['refill', 'alarm'])
+def test_dip_only_interlocks_manual_roles_it_can_acquire(browser_page, busy_role):
+    page = browser_page
+    tank = setup_role_interlocks(page)
+    page.evaluate("""role => {
+        setMode(false, role === 'alarm', role === 'refill');
+        setManual(role, 'running');
+        publish();
+    }""", busy_role)
+    switch = dip(page, '試驗桶')
+    expect(switch).to_be_enabled()
+    stop = tank.get_by_role('button', name='停止', exact=True)
+    if busy_role == 'refill':
+        expect(stop).to_be_enabled()
+    switch.click()
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))") == [
+        {'type': 'uninus_water_control/auto/set', 'entry_id': '01K00A00000000000000000000',
+         'tank_id': f'{2:032x}', 'enabled': True},
+    ]
+    expect(switch).to_be_disabled()
+    if busy_role == 'refill':
+        expect(stop).to_be_enabled()
+    assert page.evaluate('manualCalls') == []
+    page.evaluate("finishAuto('success')")
+    expect(switch).to_be_checked()
+
+
+@pytest.mark.parametrize('role', ['refill', 'alarm'])
+def test_dip_keeps_affected_or_unknown_roles_interlocked(browser_page, role):
+    page = browser_page
+    setup_role_interlocks(page)
+    page.evaluate("""role => {
+        setMode(false, role === 'refill', role === 'alarm');
+        setManual(role, 'fault');
+        publish();
+    }""", role)
+    switch = dip(page, '試驗桶')
+    expect(switch).to_be_disabled()
+    switch.dispatch_event('click')
+    page.evaluate("""role => {
+        setMode(false, false, 'false');
+        setManual(role, 'idle', {pending_on:true});
+        publish();
+    }""", role)
+    expect(switch).to_be_disabled()
+    switch.dispatch_event('click')
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))") == []
+
+
+def test_dip_preserves_role_lock_after_an_unconfirmed_manual_start(browser_page):
+    page = browser_page
+    tank = setup_role_interlocks(page)
+    page.evaluate("""() => {
+        setMode(false, true, false);
+        hass.callService = (...args) => {
+            manualCalls.push(args);
+            return new Promise((_ok, reject) => { window.failManual = reject; });
+        };
+        publish();
+    }""")
+    switch = dip(page, '試驗桶')
+    stop = tank.get_by_role('button', name='停止', exact=True)
+    tank.get_by_role('button', name='開始', exact=True).click()
+    expect(switch).to_be_disabled()
+    expect(stop).to_be_enabled()
+    page.evaluate("() => failManual(new Error('ambiguous response'))")
+    expect(tank.get_by_text('未確認按鈕請求。')).to_be_visible()
+    expect(switch).to_be_disabled()
+    page.evaluate("() => { setMode(false, false, true); publish(); }")
+    expect(switch).to_be_enabled()
+    expect(stop).to_be_enabled()
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))") == []
+
+
+def test_manual_refill_start_in_alarm_only_auto_still_needs_native_eligibility(browser_page):
+    page = browser_page
+    tank = setup_role_interlocks(page)
+    start = tank.get_by_role('button', name='開始', exact=True)
+    stop = tank.get_by_role('button', name='停止', exact=True)
+    cases = [
+        (True, True, True, None, False),                # Owned role.
+        (False, True, None, None, False),               # Unconfirmed legacy report cannot waive Auto lock.
+        (False, None, True, None, False),               # Missing peer flag.
+        ('false', True, True, None, False),             # Not a boolean.
+        (False, True, False, None, False),              # Unconfirmed mode.
+        (False, True, 'true', None, False),             # Invalid confirmation.
+        (False, True, True, 'off_unconfirmed', False),  # Narrowing still closing this role.
+        (False, True, True, None, True),                # Core denies Start.
+    ]
+    for refill, alarm, confirmed, report, native_denies in cases:
+        page.evaluate("""([r,a,confirmed,report,denied]) => {
+            setMode(true,r,a);
+            const mode = hass.states['sensor.p1'].attributes.uninus_water_auto;
+            if (confirmed === null) delete mode.mode_confirmed;
+            else mode.mode_confirmed = confirmed;
+            if (report) mode.refill_status = report;
+            setManual('refill', 'idle', {can_start:!denied});
+            publish();
+        }""", [refill, alarm, confirmed, report, native_denies])
+        expect(start).to_be_disabled()
+        start.dispatch_event('click')
+    page.evaluate("""() => {
+        setMode(true, false, true);
+        setManual('refill', 'idle');
+        setManual('alarm', 'running');
+        // The last private read says Auto. Do not use Manual plus policy bits
+        // as proof that the native state has caught up to that read.
+        hass.states['sensor.p1'].attributes.uninus_water_auto.enabled = false;
+        publish();
+    }""")
+    expect(start).to_be_disabled()
+    start.dispatch_event('click')
+    assert page.evaluate('manualCalls') == []
+    page.evaluate("() => { setMode(true, false, true); publish(); }")
+    expect(dip(page, '試驗桶')).to_be_checked()
+    expect(start).to_be_enabled()
+    start.click()
+    assert page.evaluate('manualCalls') == [['button', 'press', {}, {'entity_id': 'button.refill_start'}]]
+    expect(stop).to_be_enabled()
+
+
+def test_alarm_reset_is_available_only_for_the_unowned_role(browser_page):
+    page = browser_page
+    tank = setup_role_interlocks(page)
+    page.evaluate("""() => {
+        setMode(true, false, true);
+        setManual('alarm', 'fault');
+        publish();
+    }""")
+    details(page)
+    reset = tank.get_by_role('button', name='清除警報故障', exact=True)
+    expect(reset).to_be_disabled()
+    reset.dispatch_event('click')
+    assert page.evaluate('manualCalls') == []
+    page.evaluate("""() => {
+        setMode(true, true, false);
+        setManual('refill', 'running');
+        publish();
+    }""")
+    expect(reset).to_be_enabled()
+    reset.click()
+    assert page.evaluate('manualCalls') == [['button', 'press', {}, {'entity_id': 'button.alarm_reset'}]]
