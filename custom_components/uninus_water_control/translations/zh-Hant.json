@@ -43,9 +43,18 @@
           "remove_tank": "移除水箱",
           "zone_parameters": "區域共用參數",
           "tank_parameters": "水箱個別參數",
+          "tank_auto_policy": "水槽自動輸出",
           "auto_refill_cutoff": "確認自動補水的獨立關斷保護",
           "enroll_topology": "將區域與水箱移轉至整合儲存",
           "topology_status": "區域與水箱移轉狀態"
+        }
+      },
+      "save_auto_policy": {
+        "title": "水槽自動輸出",
+        "description": "選擇 {target} 在自動模式下可操作的實體輸出。兩項皆關閉時僅監測。停用作用中的輸出時，須等候關閉回報。若要啟用另一項輸出，請先將此水桶切回手動。手動控制設定與水位警示顯示不受影響。",
+        "data": {
+          "auto_refill_enabled": "自動補水輸出",
+          "auto_alarm_enabled": "自動警報輸出"
         }
       },
       "topology_not_requested": {
@@ -175,6 +184,8 @@
       "configuration_changed": "此表單開啟後，設定已變更。請重新開啟「設定」並再試一次。",
       "manual_outputs_unsettled": "請先停止手動控制，並等待關閉回報及未完成指令，再編輯設定。",
       "auto_enabled": "請先將受影響水桶切回手動，並確認輸出已關閉，再修改綁定或移除水桶。",
+      "auto_off_unconfirmed": "無法確認原輸出的關閉回報。策略可能已儲存，但該輸出不得自動啟動。請檢查設備與獨立關斷保護，再重新開啟此表單確認已儲存的策略。",
+      "auto_policy_manual_required": "請先將此水桶切回手動並確認輸出已關閉，再啟用另一項自動輸出。自動補水仍需要獨立關斷保護。",
       "invalid_target": "所選區域或水箱不存在。",
       "minimum_zones": "控制器必須至少包含一個區域。",
       "minimum_tanks": "每個區域必須至少包含一個水箱。若要移除整個區域，請使用「移除區域」。"

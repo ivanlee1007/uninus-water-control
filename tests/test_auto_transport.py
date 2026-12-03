@@ -1,8 +1,11 @@
 """Automatic mode's real Core websocket and level-state projection."""
+import json
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.uninus_water_control.settings import SettingsError
 
@@ -90,6 +93,45 @@ class TestAutoTransport(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertEqual([(call.service, call.data["entity_id"]) for call in self.calls], [
             ("turn_on", "switch.synthetic_refill"), ("turn_off", "switch.synthetic_refill"),
         ])
+
+    async def test_policy_disable_publishes_verified_manual_after_reentrant_closure(self):
+        settings, _ = await super().client()
+        base = (await settings("get"))["result"]
+        saved = await settings("save", **self.compare(base), changes={
+            "zones": [{"id": self.zone["id"], "alarm_lower_m": 1, "low_alarm_enabled": True}],
+        })
+        self.assertTrue(saved["success"], saved)
+        options = self.hass.config_entries.options
+        flow = (await options.async_init(self.entry.entry_id))["flow_id"]
+        await options.async_configure(flow, {"next_step_id": "tank_auto_policy"})
+        await options.async_configure(flow, {"tank_id": self.tank})
+        policy = await options.async_configure(flow, {"auto_refill_enabled": False, "auto_alarm_enabled": True})
+        self.assertEqual(policy["type"], FlowResultType.CREATE_ENTRY, policy)
+        await self.hass.async_block_till_done()
+
+        request, _ = await self.client()
+        level = self.registry.async_get_entity_id("sensor", "uninus_water_control", self.tank)
+        store = Path(self.entry.runtime_data.auto.store.path)
+        on = await request("auto/set", tank_id=self.tank, enabled=True)
+        self.assertTrue(on["success"], on)
+        self.assertEqual(self.hass.states.get(level).attributes["uninus_water_auto"]["alarm_status"], "off")
+        _, _, alarm = json.loads(store.read_bytes())["data"]["tanks"][self.tank]["rows"]
+
+        off = await request("auto/set", tank_id=self.tank, enabled=False)
+        self.assertTrue(off["success"], off)
+        tank, = off["result"]["tanks"]
+        self.assertIs(tank["enabled"], False)
+        self.assertIs(tank["mode_confirmed"], True)
+        persisted = json.loads(store.read_bytes())["data"]
+        self.assertNotIn(self.tank, persisted["tanks"])
+        self.assertEqual(persisted["closures"], {alarm[0]: {"tank": self.tank, "role": "alarm", "row": alarm}})
+        self.assert_state("switch.synthetic_alarm", "off")
+        self.assertEqual(self.calls, [])
+
+        # Read the StateMachine before any GET or further event can mask a stale frame.
+        published = self.hass.states.get(level).attributes["uninus_water_auto"]
+        self.assertEqual(published, {k: v for k, v in tank.items() if k != "id"})
+        self.assertEqual((await request("auto/get"))["result"], off["result"])
 
     async def test_explicit_disable_stops_retained_output_without_live_settings(self):
         auto = await self.configure_refill()

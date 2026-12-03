@@ -296,9 +296,10 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
         update([1.23456789, 1.23456791]);
     }""")
     tank = page.locator(".tank").first
-    for width, size in ((260, [32, 66]), (740, [47, 88]), (1020, [47, 88])):
+    for width, size in ((260, [62, 66]), (740, [70, 88]), (1020, [70, 88])):
         page.locator("#area").evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
         assert page.locator("#area").bounding_box()["width"] == width
+        assert tank.locator(".marker-label:visible").all_text_contents() == ["下 1.23", "上 1.23"]
         assert tank.locator(".vessel").evaluate("v => [v.offsetWidth, v.offsetHeight]") == size
         assert tank.locator(".gauge-key").count() == 0
         assert tank.evaluate("""tank => {
@@ -314,11 +315,16 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
                 [...gauge.querySelectorAll('.vessel-marker')].every(n => getComputedStyle(n).borderTopStyle === 'solid') &&
                 [...gauge.querySelectorAll('.marker-label')].every(n => n.scrollWidth <= n.clientWidth + 1);
         }"""), width
-        assert tank.locator(".marker-label:visible").all_text_contents() == ["1.23 m", "1.23 m"]
+        water = tank.locator(".water")
+        assert "linear-gradient" in water.evaluate("e => getComputedStyle(e).backgroundImage")
+        assert water.locator(".ripple").evaluate("e => getComputedStyle(e).animationName") != "none"
+        page.emulate_media(reduced_motion="reduce")
+        assert water.locator(".ripple").evaluate("e => getComputedStyle(e).animationName") == "none"
+        page.emulate_media(reduced_motion="no-preference")
         assert tank.locator(".marker-label.low").get_attribute("title") == "低補水 1.23456789 m"
         assert tank.locator(".marker-label.high").get_attribute("title") == "高補水 1.23456791 m"
-        assert tank.locator(".marker-label.low").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(255, 48, 56)"
-        assert tank.locator(".marker-label.high").evaluate("el => getComputedStyle(el).backgroundColor") != "rgb(255, 48, 56)"
+        assert tank.locator(".marker-label.low").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(163, 41, 56)"
+        assert tank.locator(".marker-label.high").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(8, 99, 82)"
         if evidence_dir := os.environ.get("P2_EVIDENCE_DIR"):
             directory = Path(evidence_dir)
             directory.mkdir(parents=True, exist_ok=True)
@@ -344,6 +350,100 @@ def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_
             return rects.every(rect => rect.top >= vessel.top && rect.bottom <= vessel.bottom) &&
                 (rects.length < 2 || rects[0].top >= rects[1].bottom);
         }""")
+
+
+@pytest.mark.parametrize("wide_font", [False, True], ids=["system-font", "wide-font"])
+def test_inset_gauge_fill_ticks_and_labels_share_one_calibrated_inner_track(browser_page, wide_font):
+    page = browser_page
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("""() => {
+        window.card = normalCard();
+        card.setConfig(card.constructor.getStubConfig());
+        document.querySelector('#area').append(card);
+        window.publishGauge = (reading, refill, darkMode, scale) => {
+            const level = projection(1);
+            level.entity_id = 'sensor.p1';
+            level.state = String(reading);
+            level.attributes.uninus_water_display = {version: 1, scale_max_m: scale, refill};
+            card.hass = {...snapshot({'sensor.p1': level}), themes: {darkMode}};
+        };
+    }""")
+    if wide_font:
+        page.evaluate("""() => {
+            // Exercise wider glyph advances on Windows and Linux without network fonts.
+            const style = document.createElement('style');
+            style.textContent = '.marker-label { font-family: Verdana, "DejaVu Sans", sans-serif; }';
+            card.shadowRoot.append(style);
+        }""")
+    gauge = page.get_by_role("meter")
+    for width, dark_mode in ((260, False), (260, True), (984, False), (984, True)):
+        page.locator("#area").evaluate("(el, w) => { el.style.width = `${w}px`; }", width)
+        assert page.locator("uninus-water-dashboard").bounding_box()["width"] == width
+        for reading, refill, scale, labels, titles in (
+            (1.54, [0.5, 1.9], 2, ["下 0.50", "上 1.90"], ["低補水 0.5 m", "高補水 1.9 m"]),
+            (0, [0, 0.001], 2, ["下 0.00", "上 0.00"], ["低補水 0 m", "高補水 0.001 m"]),
+            (2, [1.999, 2], 2, ["下 2.00", "上 2.00"], ["低補水 1.999 m", "高補水 2 m"]),
+            (1.54, [12345.678, 1e100], 1e100, ["下 1.2e4", "上 1.0e100"], ["低補水 12345.678 m", "高補水 1e+100 m"]),
+            (1, [999.99, 1.79e308], 1.79e308, ["下 999.99", "上 1.8e308"], ["低補水 999.99 m", "高補水 1.79e+308 m"]),
+        ):
+            page.evaluate("args => publishGauge(...args)", [reading, refill, dark_mode, scale])
+            geometry = gauge.evaluate("""(v, [reading, refill, scale]) => {
+                const box = v.getBoundingClientRect();
+                const top = box.top + v.clientTop, bottom = top + v.clientHeight;
+                const at = (m) => bottom - m / scale * v.clientHeight;
+                const water = v.querySelector('.water');
+                const fill = water.getBoundingClientRect();
+                const contrast = (style) => {
+                    const lum = (rgb) => rgb.match(/\\d+/g).slice(0, 3).map(Number)
+                        .map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+                        .reduce((sum, n, i) => sum + n * [.2126, .7152, .0722][i], 0);
+                    const pair = [lum(style.color), lum(style.backgroundColor)].sort((a, b) => b - a);
+                    return (pair[0] + .05) / (pair[1] + .05);
+                };
+                const badges = [...v.querySelectorAll('.marker-label')];
+                const rects = badges.map(n => n.getBoundingClientRect());
+                const badgeText = badges.map((n) => {
+                    const range = document.createRange();
+                    range.selectNodeContents(n);
+                    return range.getBoundingClientRect();
+                });
+                return {
+                    fillError: Math.abs(fill.top - at(reading)), bottomError: Math.abs(fill.bottom - bottom),
+                    tickErrors: [...v.querySelectorAll('.vessel-marker')].map((n, i) => {
+                        const r = n.getBoundingClientRect();
+                        return Math.abs((r.top + r.bottom) / 2 - at(refill[i]));
+                    }),
+                    labelsFit: rects.every((r, i) => r.top >= top && r.bottom <= bottom &&
+                        r.left >= box.left + v.clientLeft && r.right <= box.left + v.clientLeft + v.clientWidth &&
+                        badges[i].scrollWidth === badges[i].clientWidth &&
+                        Math.abs((r.left + r.right - box.left - box.right) / 2) <= .1),
+                    textFits: badgeText.every((text, i) => text.width > 0 &&
+                        text.left >= rects[i].left && text.right <= rects[i].right),
+                    labelGap: rects[0].top - rects[1].bottom,
+                    contrast: badges.map(n => contrast(getComputedStyle(n))),
+                    ripple: getComputedStyle(water.querySelector('.ripple')).animationName,
+                    duration: getComputedStyle(water).transitionDuration,
+                    vessel: { rect: box.toJSON(), clientWidth: v.clientWidth, scrollWidth: v.scrollWidth },
+                    description: v.getAttribute('aria-description'),
+                    badges: badges.map((n, i) => ({
+                        text: n.textContent, title: n.title, hidden: n.hidden, ariaHidden: n.getAttribute('aria-hidden'),
+                        rect: rects[i].toJSON(), textRect: badgeText[i].toJSON(),
+                        scrollWidth: n.scrollWidth, clientWidth: n.clientWidth, font: getComputedStyle(n).fontFamily,
+                    })),
+                };
+            }""", [reading, refill, scale])
+            assert geometry["fillError"] <= 0.05 and geometry["bottomError"] <= 0.05, geometry
+            assert max(geometry["tickErrors"]) <= 1.05, geometry
+            assert geometry["labelsFit"] and geometry["labelGap"] >= 2, (
+                f"{width=}, {dark_mode=}, {refill=}: {json.dumps(geometry, ensure_ascii=False)}"
+            )
+            assert geometry["textFits"], geometry
+            assert [badge["text"] for badge in geometry["badges"]] == labels
+            assert [badge["title"] for badge in geometry["badges"]] == titles
+            assert all(not badge["hidden"] and badge["ariaHidden"] == "true" for badge in geometry["badges"])
+            assert geometry["description"] == "，".join(titles)
+            assert min(geometry["contrast"]) >= 4.5, geometry
+            assert (geometry["ripple"], geometry["duration"]) == ("none", "0s"), geometry
 
 
 def test_refill_marker_display_switches_are_independent_card_booleans(browser_page):

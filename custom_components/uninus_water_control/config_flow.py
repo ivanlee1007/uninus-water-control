@@ -230,6 +230,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
     def async_remove(self) -> None:
         """Retire cached parameters on native cancellation, denial or completion."""
         self.__dict__.pop("_parameter_snapshot", None)
+        self.__dict__.pop("_auto_original", None)
         self._binding_suggestions._shown.clear()
         super().async_remove()
 
@@ -259,6 +260,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             operations.append("enroll_topology")
         operations.append("topology_status")
         operations.extend(["zone_parameters", "tank_parameters"])
+        if self._entry.state is ConfigEntryState.LOADED:
+            operations.append("tank_auto_policy")
         if self._cutoff_outputs():
             operations.append(AUTO_REFILL_CUTOFF)
         return self.async_show_menu(
@@ -351,6 +354,61 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_tank_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._choose("tank_parameters")
+
+    async def async_step_tank_auto_policy(self, user_input: dict | None = None) -> ConfigFlowResult:
+        return await self._choose("tank_auto_policy")
+
+    async def async_step_save_auto_policy(self, user_input: dict | None = None) -> ConfigFlowResult:
+        entry = self._require_fresh()
+        runtime = getattr(entry, "runtime_data", None)
+        if runtime is None or runtime is not self._base_owner:
+            raise AbortFlow("entry_not_loaded")
+        ident = self._zone["tanks"][self._tank_index]["id"]
+        auto = runtime.auto
+
+        async def authorize():
+            await self._authorize_parameters()
+            self._require_fresh()
+            runtime.settings.require_live()
+
+        if user_input is None:
+            verified = await auto.async_verify_mode()
+            # The original owner can retire while the independent Store read waits.
+            self._require_fresh()
+            try:
+                await authorize()
+            except SettingsError as err:
+                raise AbortFlow("entry_not_loaded" if str(err) == "entry_not_loaded" else
+                                "topology_writer_unavailable") from err
+            if not verified:
+                return self.async_abort(reason="readback_required")
+            self._auto_original = auto.policy(ident)
+        else:
+            flags = {name: user_input[f"auto_{name}_enabled"] for name in ROLES}
+            expected = self._auto_original
+
+            async def save():
+                async with runtime.settings.lock:
+                    await authorize()
+                    await auto.async_policy(ident, expected, flags, authorize)
+                    await authorize()
+
+            try:
+                await asyncio.shield(self.hass.async_create_task(save(), "water automatic output policy"))
+            except SettingsError as err:
+                reason = str(err)
+                if reason == "stale_source":
+                    reason = "configuration_changed"
+                elif reason not in ("entry_not_loaded", "readback_required", "auto_off_unconfirmed",
+                                    "auto_policy_manual_required"):
+                    reason = "topology_writer_unavailable"
+                return self.async_abort(reason=reason)
+            return self.async_create_entry(data=None)
+        return self.async_show_form(
+            step_id="save_auto_policy", description_placeholders={"target": self._target_label},
+            data_schema=vol.Schema({vol.Required(f"auto_{name}_enabled", default=enabled): BooleanSelector()
+                                    for name, enabled in self._auto_original.items()}),
+        )
 
     def _cutoff_outputs(self):
         if self._entry.state is not ConfigEntryState.LOADED:
@@ -547,12 +605,17 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                     or binding_errors(er.async_get(self.hass), self._original_zones, self._zones)):
                 raise AbortFlow("configuration_changed")
             return self._commit(reader.legacy_provenance(self._zones, data))
-        if settings.lock.locked():
+        cutoff_confirmation = self._operation == AUTO_REFILL_CUTOFF
+        # A card's automatic-mode readback can hold the gate without changing
+        # the draft. Serialize cutoff confirmation; keep rebind fail-fast.
+        if not cutoff_confirmation and settings.lock.locked():
             raise AbortFlow("configuration_changed")
         source = settings.source_snapshot(self._zones)
         try:
             async with settings.lock:
                 settings.require_live()
+                if cutoff_confirmation:
+                    self._require_fresh()
                 data = await settings.async_read()
                 await self._authorize_parameters()
                 settings.require_live()
@@ -653,7 +716,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._require_fresh()
         cutoff = self._operation == AUTO_REFILL_CUTOFF
         outputs = self._cutoff_outputs() if cutoff else {}
-        tank_target = self._operation in ("edit_tank", "remove_tank", "tank_parameters", AUTO_REFILL_CUTOFF)
+        tank_target = self._operation in ("edit_tank", "remove_tank", "tank_parameters", "tank_auto_policy", AUTO_REFILL_CUTOFF)
         field = "tank_id" if tank_target else "zone_id"
         targets = {}
         registry = er.async_get(self.hass)
@@ -679,6 +742,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         if target is None:
             return self.async_abort(reason="invalid_target")
         self._zone_index, self._tank_index, self._target_label = target
+        if self._operation == "tank_auto_policy":
+            return await self.async_step_save_auto_policy()
         if cutoff:
             row = outputs[user_input[field]]
             self._cutoff_target = row.entity_id, registry_identity(row)

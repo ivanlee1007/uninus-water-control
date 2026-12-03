@@ -109,6 +109,8 @@ class TankLevel(SensorEntity):
             }
         }
         self._tank = tank
+        self._writing_state = False
+        self._state_write_pending = False
         self._refresh_display()
         self._source: str | None = None
         self._unsub_source: CALLBACK_TYPE | None = None
@@ -117,6 +119,24 @@ class TankLevel(SensorEntity):
     def capability_attributes(self) -> dict[str, Any]:
         """Keep layout metadata discoverable when Core omits unavailable state extras."""
         return (super().capability_attributes or {}) | self._attr_extra_state_attributes
+
+    @callback
+    def async_write_ha_state(self) -> None:
+        # Core can notify registry listeners after capturing these attributes,
+        # but before writing the StateMachine. Reconciliation may settle an
+        # OFF-only owner inline; write that newer projection after this frame.
+        if self._writing_state:
+            self._state_write_pending = True
+            return
+        self._writing_state = True
+        try:
+            while True:
+                self._state_write_pending = False
+                super().async_write_ha_state()
+                if not self._state_write_pending:
+                    return
+        finally:
+            self._writing_state = False
 
     async def async_added_to_hass(self) -> None:
         """Subscribe and read the initial state without an intervening yield."""
@@ -130,9 +150,15 @@ class TankLevel(SensorEntity):
     def _async_auto_changed(self):
         extra = self._attr_extra_state_attributes
         snapshot = self._entry.runtime_data.auto.snapshot(self._tank["id"])
-        if extra.get("uninus_water_auto") != snapshot:
+        policy = self._auto_policy_attributes()
+        if extra.get("uninus_water_auto") != snapshot or any(extra.get(k) != v for k, v in policy.items()):
+            extra.update(policy)
             extra["uninus_water_auto"] = snapshot
             self.async_write_ha_state()
+
+    def _auto_policy_attributes(self):
+        return {f'uninus_water_auto_{name}_enabled': value
+                for name, value in self._entry.runtime_data.auto.policy(self._tank['id']).items()}
 
     def _refresh_display(self) -> bool:
         """Update only the public effective display fields."""
@@ -145,6 +171,7 @@ class TankLevel(SensorEntity):
         # Shipped v1 cards reject unknown keys inside their display attribute.
         high_alarm = policy.get("high_alarm")
         projections = {
+            **self._auto_policy_attributes(),
             "uninus_water_display": display if len(display) > 1 else None,
             "uninus_water_high_alarm": {"version": 1, "high_alarm": tuple(high_alarm)} if high_alarm else None,
             "uninus_water_alarm_enabled": {
