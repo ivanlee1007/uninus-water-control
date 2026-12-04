@@ -11,13 +11,15 @@ import re
 from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_OFF
 from homeassistant.core import CoreState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
-from .inventory import DISPLAY_SCALES, DOMAIN, inventory
+from .inventory import DISPLAY_SCALES, DOMAIN, inventory, registry_identity
 from .topology_lifecycle import (
-    MARK, enrollment_fence, fence_enrollment, fenced, legacy_topology, mark_owned, validate_topology, valid_witness, witness,
+    MARK, enrollment_fence, fence_enrollment, fenced, labels_only, legacy_topology, mark_owned,
+    validate_topology, valid_witness, witness,
 )
 
 KEY = f"{DOMAIN}.settings"
@@ -539,7 +541,7 @@ class Settings:
                            else [entry.entry_id, dict(entry.data), dict(entry.options), self.generation])
         return revision, self.source_snapshot(self.zones)
 
-    def source_snapshot(self, zones):
+    def source_snapshot(self, zones, *, exact=False):
         entry = self.entry
         registry = er.async_get(self.hass)
         sources = []
@@ -549,9 +551,14 @@ class Settings:
                 for field in BINDINGS:
                     binding = _binding(tank, field)
                     row = registry.async_get(binding[1]) if binding[1] else None
-                    bindings.append([binding, row.id if row else None, row.domain if row else None,
-                                     row.platform if row else None, row.disabled_by if row else None,
-                                     row.device_id if row else None])
+                    item = [binding, row.id if row else None, row.domain if row else None,
+                            row.platform if row else None, row.disabled_by if row else None,
+                            row.device_id if row else None]
+                    if exact:
+                        # The default digest is stored by older parameter bridges.
+                        # Native actuator drafts additionally fence provider identity.
+                        item.extend([row.config_entry_id if row else None, row.unique_id if row else None])
+                    bindings.append(item)
                 sources.append([zone["id"], tank["id"], bindings])
         return _digest([entry.entry_id, sources])
 
@@ -647,6 +654,30 @@ class Settings:
         if (automatic := getattr(owner, "auto", None)) is not None:
             automatic.protect_topology(topology["zones"], topology["manual"])
 
+    async def async_guard_native_reload(self):
+        """Native inventory saves reload the entry; do not resume selected outputs."""
+        owner = getattr(self.entry, "runtime_data", None)
+        if (automatic := getattr(owner, "auto", None)) is not None:
+            if (not automatic.manual_reload_safe() or not await automatic.async_verify_mode()
+                    or not automatic.manual_reload_safe()):
+                raise SettingsError("auto_enabled")
+
+    def require_new_manual_outputs_off(self, zones, manual):
+        """Do not acquire new physical output ownership while its feedback is ON or unknown."""
+        from .manual import manual_bindings, output_row
+
+        registry = er.async_get(self.hass)
+        previous = manual_bindings(self.zones, self.manual)
+        for key, binding in manual_bindings(zones, manual).items():
+            if ((prior := previous.get(key)) is not None and prior.output == binding.output
+                    and prior.output_identity == binding.output_identity):
+                continue
+            output = output_row(registry, binding.output)
+            if (output is None or (binding.output_identity is not None
+                                   and tuple(registry_identity(output)) != binding.output_identity)
+                    or (feedback := self.hass.states.get(output.entity_id)) is None or feedback.state != STATE_OFF):
+                raise SettingsError("manual_output_not_off")
+
     async def async_start_manual(self, role, context, authorize):
         """Require the owned image at the actual Start admission boundary."""
         async with self.lock:
@@ -656,7 +687,37 @@ class Settings:
             self.require_live()
             role.start(context)
 
-    async def async_edit_topology(self, zones, manual, generation, authorize, admitted):
+    async def async_edit_labels(self, zones, authorize, admitted):
+        """Persist only labels without unloading any hardware owner."""
+        async with self.lock:
+            self.require_live()
+            data = await self.async_read()
+            await authorize()
+            self.require_live()
+            admitted()
+            if data != self.data or not labels_only(self.zones, zones):
+                raise SettingsError("configuration_changed")
+            if zones == self.zones:
+                return
+            if self.topology is not None:
+                topology = validate_topology(deepcopy(self.topology | {"zones": zones}), _pair, _number)
+                candidate = {key: value for key, value in data.items() if key != "integrity"}
+                candidate.update(topology=topology, generation=uuid4().hex)
+                candidate["integrity"] = _digest(candidate)
+                await self._async_commit_hot_topology(data, candidate)
+                return
+
+            # Legacy labels are still Core-owned. Change the one Options image
+            # synchronously with the live owners, leaving all policy bytes alone.
+            owner = self.entry.runtime_data
+            self.hass.config_entries.async_update_entry(self.entry, options=dict(self.entry.options) | {"zones": zones})
+            owner.options = owner.auto.options = self.entry.options
+            owner.zones = self.zones
+            from .sensor import async_reconcile_settings
+
+            await async_reconcile_settings(self.hass, self.entry, self)
+
+    async def async_edit_topology(self, zones, manual, generation, authorize, admitted, isolate):
         """Serialize a protected native edit with Card writes, then load the verified image."""
         if self.topology is None:
             raise SettingsError("settings_unavailable")
@@ -667,6 +728,12 @@ class Settings:
             self.require_live()
             if self.generation != generation or data != self.data:
                 raise SettingsError("configuration_changed")
+            await self.async_guard_native_reload()
+            self.require_live()
+            # The additional automatic Store read is an await; refresh authority
+            # and native admission checks before any topology mutation.
+            await authorize()
+            self.require_live()
             admitted()
             from .binding_validation import binding_errors
 
@@ -677,6 +744,7 @@ class Settings:
                 DISPLAY_SCALES: {key: value for key, value in self.topology[DISPLAY_SCALES].items() if key in live}}),
                 _pair, _number)
             self._protect_automatic_topology(topology)
+            self.require_new_manual_outputs_off(zones, manual)
             by_id = {row["id"]: row for row in data["tanks"]}
             previous = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
             rows = []
@@ -697,6 +765,7 @@ class Settings:
                         "zones": list(zones.values()), "tanks": list(tanks.values())}
             del candidate["integrity"]
             candidate["integrity"] = _digest(candidate)
+            isolate()
             self._freeze_topology()
             await self._async_commit_topology(candidate)
         # Core's unload drains this same gate. Never await native reload inside it.
@@ -723,12 +792,22 @@ class Settings:
         owner = self.entry.runtime_data
         self.topology = candidate["topology"]
         owner.zones = self.zones
-        for zone in self.zones:
-            for tank in zone["tanks"]:
-                if tank["id"] == owner.tank_id:
-                    owner.tank = tank
-                    owner.labels.update(zone=zone["name"], tank=tank["name"])
         await self.async_use(candidate)
+
+    async def _async_commit_hot_topology(self, data, candidate):
+        try:
+            await self._async_commit_topology(candidate)
+        except SettingsError:
+            if self.topology_busy:
+                self.indeterminate_topology = (data, candidate)
+            raise
+        try:
+            self.require_live()
+            await self._async_use_topology(candidate)
+        except Exception as err:
+            self.indeterminate_topology = (data, candidate)
+            self._freeze_topology()
+            raise SettingsError("readback_required") from err
 
     async def _async_reconcile_topology(self, authorize):
         """A fresh Get may prove either prior or exact admitted bytes; never write."""
@@ -799,19 +878,7 @@ class Settings:
                 self._protect_automatic_topology(zones)
                 next_source = self.source_snapshot(zones["zones"])
                 candidate = self.candidate(msg["changes"], zones)
-                try:
-                    await self._async_commit_topology(candidate)
-                except SettingsError:
-                    if self.topology_busy:
-                        self.indeterminate_topology = (data, candidate)
-                    raise
-                try:
-                    self.require_live()
-                    await self._async_use_topology(candidate)
-                except Exception as err:
-                    self.indeterminate_topology = (data, candidate)
-                    self._freeze_topology()
-                    raise SettingsError("readback_required") from err
+                await self._async_commit_hot_topology(data, candidate)
                 await authorize()
                 self.require_live()
                 if self.tokens()[1] != next_source:

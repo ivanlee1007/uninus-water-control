@@ -93,18 +93,21 @@ async def native_commission(hass, entry):
     result = await manager.async_configure(form["flow_id"], {
         "tank_name": "一號水桶", "level_sensor": "sensor.test_depth_1",
         "refill_switch": OUTPUTS["refill"], "alarm_switch": OUTPUTS["alarm"],
-        "commission_refill": True, "commission_alarm": True, "confirm_device_cutoff": True,
+        "commission_alarm": True, "confirm_alarm_cutoff": True, "confirm_device_cutoff": True,
     })
     assert result["type"] == FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
     assert entry.state == ConfigEntryState.LOADED
+    from custom_components.uninus_water_control.inventory import registry_identity
+
     registry = er.async_get(hass)
     assert entry.options["manual"] == {
         "tank_id": tank["id"],
         **{
             role: {"output": registry.async_get(entity_id).id,
                    "source": registry.async_get("sensor.test_depth_1").id if role == "refill" else None,
-                   "cutoff_confirmed": True, "max_runtime_seconds": 60}
+                   "cutoff_confirmed": True, "max_runtime_seconds": 60,
+                   "output_identity": registry_identity(registry.async_get(entity_id))}
             for role, entity_id in OUTPUTS.items()
         },
     }

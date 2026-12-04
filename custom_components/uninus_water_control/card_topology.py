@@ -8,6 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from .inventory import AUTO_REFILL_CUTOFF, DISPLAY_SCALES, DOMAIN
 from .binding_validation import binding_errors
 from .settings import BINDINGS, IDENT, SettingsError, _fields, _invalid, matches
+from .topology_lifecycle import protected_manual_tanks
 
 _DOMAINS = dict(zip(BINDINGS, ('sensor', 'switch', 'switch'), strict=True))
 _ZONE = ('id', 'name', 'tanks')
@@ -32,10 +33,10 @@ def _binding(registry, tank, field):
 def view(settings):
     registry = er.async_get(settings.hass)
     revision, source = settings.tokens()
-    protected = settings.manual.get('tank_id')
+    protected = protected_manual_tanks(settings.zones, settings.manual)
     return {'version': 1, 'entry_id': settings.entry.entry_id, 'revision': revision, 'source_snapshot': source,
             'zones': [{'id': z['id'], 'name': z['name'], 'tanks': [
-                {'id': t['id'], 'name': t['name'], 'protected': t['id'] == protected,
+                {'id': t['id'], 'name': t['name'], 'protected': t['id'] in protected,
                  **{field: _binding(registry, t, field) for field in BINDINGS}}
                 for t in z['tanks']]} for z in settings.zones],
             'candidates': [{'entity_id': entity, 'registry_id': row.id}
@@ -56,7 +57,7 @@ def build(settings, msg):
     old_zones = {z['id']: z for z in settings.zones}
     old_tanks = {t['id']: t for z in old_zones.values() for t in z['tanks']}
     seen_zones, seen_tanks, zones = set(), set(), []
-    protected = settings.manual.get('tank_id')
+    protected = protected_manual_tanks(settings.zones, settings.manual)
     if not msg['zones']:
         _invalid()
     for z in msg['zones']:
@@ -85,7 +86,7 @@ def build(settings, msg):
                 choice = t[field]
                 if old is not None and choice == _binding(registry, old, field):
                     continue
-                if old is not None and ident == protected:
+                if old is not None and ident in protected:
                     raise SettingsError('protected_topology')
                 if field == 'refill_switch':
                     tank.pop(AUTO_REFILL_CUTOFF, None)
@@ -105,7 +106,7 @@ def build(settings, msg):
                 tank[field], tank[key] = entity, row.id
 
     removed = {'zones': sorted(old_zones.keys() - seen_zones), 'tanks': sorted(old_tanks.keys() - seen_tanks)}
-    if protected in removed['tanks']:
+    if protected.intersection(removed['tanks']):
         raise SettingsError('protected_topology')
     if msg['remove'] != removed:
         raise SettingsError('removal_confirmation_required')

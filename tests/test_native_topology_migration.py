@@ -120,10 +120,10 @@ async def fresh(root, entry_id, kind):
                                   changes={'tanks': []})
         rows = er.async_entries_for_config_entry(er.async_get(hass), entry_id)
         result = {'pid': os.getpid(), 'state': entry.state.name,
-                  'roles': sorted(owner.roles) if owner else [],
+                  'roles': sorted(name for _, name in owner.roles) if owner else [],
                   'active_button_states': sorted(r.unique_id for r in rows if r.domain == 'button'
                       and (state := hass.states.get(r.entity_id)) is not None and state.state != 'unavailable'),
-                  'output': owner.roles['refill'].binding.output if owner and 'refill' in owner.roles else None,
+                  'output': owner.roles[(owner.settings.manual['tank_id'], 'refill')].binding.output if owner and (owner.settings.manual.get('tank_id'), 'refill') in owner.roles else None,
                   'zones': opened['result']['zones'] if opened['success'] else None,
                   'error': opened.get('error', {}).get('code'),
                   'save_error': saved.get('error', {}).get('code') if saved else None,
@@ -201,11 +201,11 @@ class TestNativeTopologyMigration(IsolatedAsyncioTestCase):
         tank, = zone['tanks']
         form = await self.edit_tank(entry, tank['id'])
         rejected = await self.submit(form, tank_name='Storage', level_sensor=source.entity_id,
-                                     refill_switch=output.entity_id, commission_refill=True)
+                                     refill_switch=output.entity_id, refill_max_runtime_seconds=61)
         assert rejected['errors'] == {'confirm_device_cutoff': 'cutoff_required'}, rejected
         await self.saved(rejected, tank_name='Storage', level_sensor=source.entity_id,
-                         refill_switch=output.entity_id, commission_refill=True, confirm_device_cutoff=True)
-        assert sorted(entry.runtime_data.roles) == ['refill']
+                         refill_switch=output.entity_id, confirm_device_cutoff=True)
+        assert sorted(name for _, name in entry.runtime_data.roles) == ['refill']
         root = Path(self.hass.config.config_dir)
         core = root / '.storage/core.config_entries'
         await disk_row(core, entry.entry_id, lambda row: row['options'].get('manual', {}).get('tank_id') == tank['id'])

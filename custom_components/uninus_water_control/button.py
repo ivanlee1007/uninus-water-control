@@ -23,9 +23,9 @@ class ManualButton(ButtonEntity):
     def __init__(self, role, action):
         self._role = role
         self._action = action
-        self._attr_unique_id = f"{role.owner.tank_id}_{role.name}_{action}"
+        self._attr_unique_id = f"{role.tank_id}_{role.name}_{action}"
         self._attr_translation_key = f"{role.name}_{action}"
-        self._attr_translation_placeholders = dict(role.owner.labels)
+        self._attr_translation_placeholders = dict(role.owner.labels_for(role.tank_id))
         self._attr_extra_state_attributes = {"uninus_water_manual": role.identity(action)}
 
     async def _async_authorize(self, context):

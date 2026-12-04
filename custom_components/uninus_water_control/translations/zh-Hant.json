@@ -44,7 +44,7 @@
           "zone_parameters": "區域共用參數",
           "tank_parameters": "水箱個別參數",
           "tank_auto_policy": "水槽自動輸出",
-          "auto_refill_cutoff": "確認自動補水的獨立關斷保護",
+          "auto_refill_cutoff": "確認補水的獨立關斷保護",
           "enroll_topology": "將區域與水箱移轉至整合儲存",
           "topology_status": "區域與水箱移轉狀態"
         }
@@ -81,10 +81,11 @@
         }
       },
       "confirm_auto_refill_cutoff": {
-        "title": "確認自動補水的獨立關斷保護",
-        "description": "水箱：{target}。補水輸出：{output}。請確認此開關僅控制此水箱的補水，且即使 Home Assistant 或網路故障，裝置也能獨立關斷補水。儲存只會記錄您的確認，不會測試輸出或切換為自動模式。儲存會重新載入整合，原先的自動模式可能恢復運作，請在可安全維護的時段操作。",
+        "title": "確認補水的獨立關斷保護",
+        "description": "水箱：{target}。補水輸出：{output}。請確認此開關僅控制這桶的補水，且不依賴 Home Assistant 或網路即可安全關斷。確認後此桶符合液位等安全條件即可手動補水；儲存不會測試輸出、啟動補水或選擇自動模式。",
         "data": {
-          "confirm_device_cutoff": "我已確認此補水輸出僅供此水箱使用，且具備獨立關斷保護"
+          "confirm_device_cutoff": "我已確認此補水輸出僅供此水箱使用，且具備獨立關斷保護",
+          "confirm_old_refill_isolated": "我已在現場實體隔離原補水輸出，並確認它無法通電"
         }
       },
       "add_zone": {
@@ -113,21 +114,24 @@
       },
       "save_tank": {
         "title": "水箱設定",
-        "description": "已選擇：{target}。除非明確啟用手動控制，否則開關綁定僅供參考。編輯前請先停止兩個輸出。一次只能啟用一個水箱。",
+        "description": "水箱：{target}。每桶的補水開關經獨立關斷確認後，即可在符合安全條件時手動補水；不會自行啟動。未確認的綁定可先只作監測。修改前請停止輸出。",
         "data": {
           "tank_name": "水箱名稱",
           "level_sensor": "液位感測器",
           "refill_switch": "補水開關（選填）",
           "alarm_switch": "警報開關（選填）",
-          "commission_refill": "啟用手動補水",
           "commission_alarm": "啟用手動警報",
-          "confirm_device_cutoff": "我已確認每個啟用的輸出皆為獨用，且裝置具備獨立關斷保護",
+          "confirm_device_cutoff": "我已確認補水輸出為獨用，且裝置具備獨立關斷保護",
+          "confirm_alarm_cutoff": "我已確認警報輸出為獨用，且裝置具備獨立關斷保護",
+          "confirm_old_refill_isolated": "我已在現場實體隔離原補水輸出，並確認它無法通電",
+          "confirm_old_alarm_isolated": "我已在現場實體隔離原警報輸出，並確認它無法通電",
           "refill_max_runtime_seconds": "補水的 HA 運轉上限",
           "alarm_max_runtime_seconds": "警報的 HA 運轉上限"
         },
         "data_description": {
           "level_sensor": "已登錄的感測器重新命名後仍可追蹤。補水需要已登錄、未與其他水箱共用，且以 m、cm 或 mm 回報的水位感測器。",
-          "confirm_device_cutoff": "請實地確認輸出對應，並確認沒有其他控制器操作同一輸出。每個啟用的裝置都必須能在不依賴 Home Assistant 或網路的情況下安全關斷。勾選不代表已測試硬體；若無法驗證，請勿啟用。"
+          "confirm_device_cutoff": "請實地核對補水輸出。裝置必須能在 Home Assistant 或網路故障時安全關斷；勾選不會測試硬體。已確認的補水開關未更換時，不必再次勾選。",
+          "confirm_alarm_cutoff": "僅確認警報輸出，不會開放補水。已確認的警報開關未更換時，不必再次勾選。"
         }
       },
       "confirm_remove": {
@@ -164,8 +168,8 @@
       "invalid_parameters": "請輸入有效參數。補水下限須小於上限。新的告警門檻須介於 0 至 5 公尺。液位圖量程須大於零。",
       "low_alarm_enabled_requires_threshold": "請先設定低液位門檻，再啟用告警。",
       "high_alarm_enabled_requires_threshold": "請先設定高液位門檻，再啟用告警。",
-      "one_manual_tank": "請先停用另一水箱的手動控制，再啟用此水箱。",
       "cutoff_required": "啟用前請先驗證輸出為獨用，且裝置具備獨立關斷保護。",
+      "old_output_isolation_required": "請在現場實體隔離原輸出並確認它無法通電。替換輸出的關閉回報不能證明原輸出已隔離。",
       "registered_output_required": "請選擇已登錄且啟用的開關。不可使用已知的虛擬開關或群組。",
       "registered_source_required": "補水需要已登錄且啟用的水位感測器。",
       "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。",
@@ -183,7 +187,8 @@
       "readback_required": "無法確認寫入結果，不會套用舊設定。請保持裝置側關斷，先確認控制器狀態，再決定是否重試。",
       "configuration_changed": "此表單開啟後，設定已變更。請重新開啟「設定」並再試一次。",
       "manual_outputs_unsettled": "請先停止手動控制，並等待關閉回報及未完成指令，再編輯設定。",
-      "auto_enabled": "請先將受影響水桶切回手動，並確認輸出已關閉，再修改綁定或移除水桶。",
+      "auto_enabled": "此整合仍有實體自動輸出被選用。請先將這些水箱切回手動並確認輸出已關閉，再變更區域與水箱設定，避免重新載入後復動。",
+      "manual_output_not_off": "新確認的輸出尚未回報關閉。請在裝置端確認輸出已安全關閉，等候 Home Assistant 回報 OFF，再重新提交。",
       "auto_off_unconfirmed": "無法確認原輸出的關閉回報。策略可能已儲存，但該輸出不得自動啟動。請檢查設備與獨立關斷保護，再重新開啟此表單確認已儲存的策略。",
       "auto_policy_manual_required": "請先將此水桶切回手動並確認輸出已關閉，再啟用另一項自動輸出。自動補水仍需要獨立關斷保護。",
       "invalid_target": "所選區域或水箱不存在。",

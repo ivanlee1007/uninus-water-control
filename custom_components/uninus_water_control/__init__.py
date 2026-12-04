@@ -13,7 +13,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .config_api import register
 from .inventory import DOMAIN, inventory
-from .manual import ACTIONS, ROLES, ManualController
+from .manual import ACTIONS, ManualController, manual_bindings
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
 from .topology_lifecycle import MARK, VERSION
 
@@ -190,10 +190,9 @@ def _async_prune_levels(hass: HomeAssistant, entry: ConfigEntry, settings: Setti
     alarms = {f"{t['id']}_{kind}" for t in projected for policy, kind in ALARM_ENTITY_KINDS.items()
               if settings is None or PAIRS[policy][0] in t["thresholds"]}
     manual = settings.manual if settings else entry.options.get("manual") or {}
-    tank_id = manual.get("tank_id")
-    roles = [role for role in ROLES if tank_id in active_ids and manual.get(role)]
-    buttons = {f"{tank_id}_{role}_{action}" for role in roles for action in ACTIONS}
-    active_ids.update(f"{tank_id}_{role}_status" for role in roles)
+    roles = manual_bindings(settings.zones if settings else inventory(entry), manual)
+    buttons = {f"{tank_id}_{role}_{action}" for tank_id, role in roles for action in ACTIONS}
+    active_ids.update(f"{tank_id}_{role}_status" for tank_id, role in roles)
     registry = er.async_get(hass)
     for row in er.async_entries_for_config_entry(registry, entry.entry_id):
         if row.platform == DOMAIN and (

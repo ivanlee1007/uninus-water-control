@@ -33,10 +33,10 @@ class TestBindingConflicts(IsolatedAsyncioTestCase):
     submit = native.NativeWaterControlTest.submit
 
     async def test_passive_add_cannot_disable_commissioned_refill(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         entry = self.entry
         owner = entry.runtime_data
-        self.assertTrue(owner.roles['refill'].can_start())
+        self.assertTrue(owner.roles[(owner.settings.manual['tank_id'], 'refill')].can_start())
         before = entry.data, entry.options
         effects = list(self.effects)
         form = await self.submit(await self.option(entry, 'add_tank'), zone_id=entry.data['zones'][0]['id'])
@@ -46,7 +46,7 @@ class TestBindingConflicts(IsolatedAsyncioTestCase):
         self.assertIs(entry.data, before[0])
         self.assertIs(entry.options, before[1])
         self.assertIs(entry.runtime_data, owner)
-        self.assertTrue(owner.roles['refill'].can_start())
+        self.assertTrue(owner.roles[(owner.settings.manual['tank_id'], 'refill')].can_start())
         self.assertEqual(self.effects, effects)
         self.hass.config_entries.options.async_abort(form['flow_id'])
         self.assertIs(entry.options, before[1])
@@ -157,10 +157,11 @@ class TestPassiveOutputIdentity(IsolatedAsyncioTestCase):
         fields = {'tank_name': 'Rename only', 'level_sensor': 'sensor.depth', field: original.entity_id}
         form = await self.edit_tank(entry, tank['id'])
         if consent_error:
-            fields[f'commission_{field.removesuffix("_switch")}'] = True
+            fields.update({'refill_max_runtime_seconds': 61} if field == 'refill_switch' else {'commission_alarm': True})
             form = await self.submit(form, **fields)
-            self.assertEqual(form['errors'], {'confirm_device_cutoff': 'cutoff_required'})
-            fields['confirm_device_cutoff'] = True
+            ack = 'confirm_device_cutoff' if field == 'refill_switch' else 'confirm_alarm_cutoff'
+            self.assertEqual(form['errors'], {ack: 'cutoff_required'})
+            fields[ack] = True
         self.assertEqual(self.suggestion(form, field), original.entity_id)
         moved = registry.async_update_entity(original.entity_id, new_entity_id='switch.moved')
         self.hass.states.async_remove(original.entity_id)
@@ -173,7 +174,9 @@ class TestPassiveOutputIdentity(IsolatedAsyncioTestCase):
             self.assertEqual(self.suggestion(denied, field), None if consent_error else moved.entity_id)
             self.assertIs(entry.data, before[0])
             self.assertIs(entry.options, before[1])
-        fields.pop(f'commission_{field.removesuffix("_switch")}', None)
+        fields.pop('commission_alarm', None)
+        # Simulate the real provider reporting OFF at its renamed endpoint.
+        self.hass.states.async_set(moved.entity_id, 'off')
         result = await self.submit(form, **(fields | {field: moved.entity_id}))
         self.assertEqual(result['type'], FlowResultType.CREATE_ENTRY, result)
         self.assertEqual(entry.options['zones'][0]['tanks'][0][f'{field}_registry_id'], original.id)
@@ -221,7 +224,7 @@ async def owned_conflicts(root, entry_id):
         await hass.async_start()
         assert await bank.async_setup(entry_id)
         owner = entry.runtime_data
-        assert owner.roles['refill'].can_start()
+        assert owner.roles[(owner.settings.manual['tank_id'], 'refill')].can_start()
         image = Path(owner.settings.store.path)
         core = root / '.storage/core.config_entries'
         before = image.read_bytes(), core.read_bytes(), entry.data, entry.options
@@ -250,7 +253,7 @@ async def owned_conflicts(root, entry_id):
             bank.options.async_abort(form['flow_id'])
             assert image.read_bytes() == before[0] and core.read_bytes() == before[1]
             assert entry.data is before[2] and entry.options is before[3] and entry.runtime_data is owner
-            assert owner.roles['refill'].can_start() and calls == []
+            assert owner.roles[(owner.settings.manual['tank_id'], 'refill')].can_start() and calls == []
             current = await request('get', type=f'{native.DOMAIN}/topology_get')
             assert current['success'] and current['result'] == snapshot
         print('OWNED_CONFLICT_FENCE', json.dumps({'disk_unchanged': True, 'calls': calls, 'can_start': True}))
@@ -280,7 +283,7 @@ class TestOwnedBindingConflicts(IsolatedAsyncioTestCase):
         zone = entry.data['zones'][0]
         await self.saved(await self.edit_tank(entry, zone['tanks'][0]['id']), tank_name='Protected',
                          level_sensor=source.entity_id, refill_switch=output.entity_id,
-                         commission_refill=True, confirm_device_cutoff=True)
+                         confirm_device_cutoff=True)
         form = await self.submit(await self.option(entry, 'add_tank'), zone_id=zone['id'])
         await self.saved(form, tank_name='Passive', level_sensor='sensor.backup')
         confirmed = await self.submit(await self.option(entry, migration.OPERATION), confirm_device_cutoff=True)

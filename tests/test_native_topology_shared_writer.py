@@ -56,7 +56,7 @@ async def protected(root, entry_id, output_id):
 
         def commissioning(confirm):
             return {'tank_name': 'Commissioned', 'level_sensor': 'sensor.migration_depth',
-                    'refill_switch': 'switch.probe_output', 'commission_refill': True,
+                    'refill_switch': 'switch.probe_output',
                     'confirm_device_cutoff': confirm, 'refill_max_runtime_seconds': 45}
 
         with patch.object(bank, 'async_update_entry', wraps=bank.async_update_entry) as updates, \
@@ -85,7 +85,7 @@ async def protected(root, entry_id, output_id):
             assert core.read_bytes() == core_before
             await hass.async_block_till_done()
             assert entry.state is ConfigEntryState.LOADED and entry.runtime_data is not owner
-            role = entry.runtime_data.roles['refill']
+            role = entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')]
             assert role.binding.output == output_id and role.binding.seconds == 45
             assert role.can_start()
             stale_card = await request('save', **compare(card['result']), changes={'tanks': [{'id': tank_id, 'scale_max_m': 8}]})
@@ -102,7 +102,7 @@ async def protected(root, entry_id, output_id):
         assert result['type'] is FlowResultType.CREATE_ENTRY and result['data'] is None, result
         await hass.async_block_till_done()
         assert entry.state is ConfigEntryState.LOADED
-        reloaded = entry.runtime_data.roles['refill']
+        reloaded = entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')]
         assert reloaded is not role and reloaded.binding.seconds == 1800 and reloaded.can_start()
         reopened = await native_form()
         field, = (key for key in reopened['data_schema'].schema if key.schema == 'refill_max_runtime_seconds')

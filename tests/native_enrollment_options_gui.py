@@ -46,7 +46,7 @@ async def seed(hass):
     tank = entry.data['zones'][0]['tanks'][0]
     step = await mgr.async_configure(step['flow_id'], {'tank_id': tank['id']})
     actual = await mgr.async_configure(step['flow_id'], {'tank_name': 'Storage', 'level_sensor': 'sensor.migration_depth',
-        'refill_switch': 'switch.probe_output', 'commission_refill': True, 'confirm_device_cutoff': True})
+        'refill_switch': 'switch.probe_output', 'confirm_device_cutoff': True})
     assert actual['type'].value == 'create_entry', actual
     await hass.async_block_till_done()
     return entry
@@ -70,12 +70,16 @@ async def verify_manual_refill_reopen(page, url):
         await expect(dialog.locator('[slot="title"]').filter(has_text='Tank settings')).to_be_visible()
         toggles = dialog.locator('ha-selector-boolean ha-switch')
         await expect(toggles).to_have_count(3)
-        await expect(toggles.nth(0)).to_have_js_property('checked', True)
-        await expect(toggles.nth(1)).to_have_js_property('checked', False)
-        await expect(toggles.nth(2)).to_have_js_property('checked', False)
+        for control in await toggles.all():
+            await expect(control).to_have_js_property('checked', False)
+        for label in ('I verified the exclusive refill output and its independent device cutoff',
+                      'I verified the exclusive alarm output and its independent device cutoff'):
+            rendered = dialog.locator('ha-selector-boolean p.primary').filter(has_text=label)
+            await expect(rendered).to_be_visible()
+            await expect(rendered).to_have_text(label)
+        await expect(dialog.get_by_text('Commission manual refill', exact=True)).to_have_count(0)
         if resubmit:
-            # Keeping commissioning requires a fresh safety acknowledgement.
-            await toggles.nth(2).click()
+            # An unchanged verified binding does not require another acknowledgement.
             await dialog.get_by_role('button', name='Submit', exact=True).click()
             finish = dialog.get_by_role('button', name='Finish', exact=True)
             await finish.click()
@@ -196,7 +200,7 @@ async def run(root, entry_id, mode):
         if restore_method:
             record['restore_method'] = restore_method
         if entry.state is gui.ConfigEntryState.LOADED:
-            record['roles'] = sorted(entry.runtime_data.roles)
+            record['roles'] = sorted(name for _, name in entry.runtime_data.roles)
         record['rows'] = sorted((r.unique_id, r.id, r.entity_id) for r in er.async_entries_for_config_entry(er.async_get(hass), entry_id))
         if image.exists():
             record['image'] = migration.digest(image)

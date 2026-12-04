@@ -50,6 +50,30 @@ class LegacyMatrix(IsolatedAsyncioTestCase):
     async def test_scale_and_zone_policy_reopen_after_explicit_rebind(self):
         await self.retention()
 
+    async def test_preexisting_source_digest_remains_valid_after_precise_actuator_fences(self):
+        from hashlib import sha256
+        from homeassistant.helpers import entity_registry as er
+
+        entry, request, _, ident = await self.prepared()
+        registry = er.async_get(self.hass)
+        sensor = registry.async_get_or_create('sensor', 'test_probe', 'bridge_sensor', suggested_object_id='bridge')
+        self.set_depth(sensor.entity_id, '1.2', 'm')
+        await self.saved(await self.edit_tank(entry, ident), tank_name='Storage', level_sensor=sensor.entity_id)
+        # Historical v0.11.11 payload, not the current Settings.source_snapshot method.
+        snapshot = [entry.entry_id, [[ident, ident, [
+            [['row', sensor.id], sensor.id, 'sensor', sensor.platform, None, sensor.device_id],
+            [['name', None], None, None, None, None, None],
+            [['name', None], None, None, None, None, None],
+        ]]]]
+        historical = sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        options = dict(entry.options)
+        options['parameter_provenance'] = {ident: {**options['parameter_provenance'][ident], 'source': historical}}
+        self.hass.config_entries.async_update_entry(entry, options=options)
+        await self.hass.async_block_till_done()
+        reopened = await request('get')
+        self.assertTrue(reopened['success'], reopened)
+        self.assertEqual(reopened['result']['zones'][0]['tanks'][0]['scale_max_m'], 8)
+
     async def test_cancel_rebind_draft_zero_options_or_settings_writes(self):
         entry, request, view, ident = await self.prepared()
         path = Path(entry.runtime_data.settings.store.path)

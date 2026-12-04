@@ -1,4 +1,4 @@
-"""Own the one commissioned tank's fixed native switch operations."""
+"""Own each verified tank’s fixed native switch operations."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
-from .inventory import DOMAIN, registry_identity
-from .topology_lifecycle import MAX_RUNTIME_SECONDS, witness
+from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
+from .topology_lifecycle import MAX_RUNTIME_SECONDS, _valid_output_identity, manual_rows, witness
 from .sensor import _level_metres
 
 if TYPE_CHECKING:
@@ -44,6 +44,7 @@ class Binding:
     output: str
     source: str | None
     seconds: int
+    output_identity: tuple | None = None
 
 
 def output_row(registry: er.EntityRegistry, ident: str):
@@ -87,6 +88,42 @@ def source_conflicts(zones: list, tank_id: str, row) -> bool:
     )
 
 
+def manual_binding(tank, role, saved):
+    """Project only verified fixed targets; a passive switch binding is not proof."""
+    output = tank.get(f"{role}_switch_registry_id")
+    source = tank.get("level_sensor_registry_id") if role == "refill" else None
+    if not isinstance(output, str) or (role == "refill" and not isinstance(source, str)):
+        return None
+    if saved is not None:
+        if (not isinstance(saved, Mapping) or saved.get("output") != output
+                or saved.get("source") != source or saved.get("cutoff_confirmed") is not True
+                or type(seconds := saved.get("max_runtime_seconds")) is not int
+                or not 1 <= seconds <= MAX_RUNTIME_SECONDS[role]):
+            return None
+        proof = saved.get("output_identity")
+        if "output_identity" not in saved:
+            # The legacy row still supplies the cap, but must not weaken an
+            # existing exact cutoff proof for that same physical output.
+            cutoff = tank.get(AUTO_REFILL_CUTOFF) if role == "refill" else None
+            if not _valid_output_identity(cutoff, output):
+                return Binding(output, source, seconds)  # Grandfathered Registry IDs.
+            proof = cutoff
+    elif role == "refill":
+        proof, seconds = tank.get(AUTO_REFILL_CUTOFF), DEFAULT_SECONDS
+    else:
+        return None
+    if type(proof) is list and len(proof) == 6 and proof[0] == output and proof[1] == "switch":
+        return Binding(output, source, seconds, tuple(proof))
+    return None
+
+
+def manual_bindings(zones, manual):
+    rows = manual_rows(manual)
+    return {(tank["id"], name): binding for zone in zones for tank in zone["tanks"]
+            if isinstance(saved := rows.get(tank["id"], {}), Mapping)
+            for name in ROLES if (binding := manual_binding(tank, name, saved.get(name))) is not None}
+
+
 class ManualController:
     """Own role lifetimes without exposing a raw service or caller-selected target."""
 
@@ -102,23 +139,15 @@ class ManualController:
         self.retiring = True
         self.restart_required = False
         self.shutdown_deadline: float | None = None
-        self.tank = None
-        self.roles: dict[str, ManualRole] = {}
-        manual = settings.manual
-        self.tank_id = manual.get("tank_id")
-        self.labels = {}
-        for zone in self.zones:
-            for tank in zone["tanks"]:
-                if tank["id"] == self.tank_id:
-                    self.tank = tank
-                    self.labels = {"zone": zone["name"], "tank": tank["name"]}
-        if self.tank is not None:
-            for role in ROLES:
-                if (role_settings := manual.get(role)) and self._valid_settings(role_settings, role):
-                    binding = Binding(role_settings["output"], role_settings.get("source"),
-                                      role_settings["max_runtime_seconds"])
-                    self.roles[role] = ManualRole(self, role, binding)
+        self.roles: dict[tuple[str, str], ManualRole] = {
+            (ident, name): ManualRole(self, name, binding, tank_id=ident)
+            for (ident, name), binding in manual_bindings(self.zones, settings.manual).items()
+        }
         self._unsubs = []
+
+    def labels_for(self, ident):
+        return next(({"zone": z["name"], "tank": t["name"]} for z in self.zones
+                     for t in z["tanks"] if t["id"] == ident), {})
 
     @callback
     def activate(self):
@@ -132,27 +161,14 @@ class ManualController:
             for role in self.roles.values():
                 role.observe(initial=True)
 
-    def _valid_settings(self, settings, role):
-        return (
-            isinstance(settings, Mapping)
-            and isinstance(settings.get("output"), str)
-            and settings.get("output") == self.tank.get(f"{role}_switch_registry_id")
-            and type(settings.get("max_runtime_seconds")) is int
-            and 1 <= settings["max_runtime_seconds"] <= MAX_RUNTIME_SECONDS[role]
-            and settings.get("cutoff_confirmed") is True
-            and (
-                role != "refill"
-                or settings.get("source") == self.tank.get("level_sensor_registry_id")
-                and isinstance(settings.get("source"), str)
-            )
-        )
-
     @property
     def off_attempt_allowed(self) -> bool:
         return self.shutdown_deadline is None or self.hass.loop.time() < self.shutdown_deadline
 
-    def start_authorized(self) -> bool:
-        return witness(self.entry) == self.enrollment and not self.settings.topology_busy
+    def start_authorized(self, role) -> bool:
+        automatic = getattr(self, "auto", None)
+        return (witness(self.entry) == self.enrollment and not self.settings.topology_busy
+                and (automatic is None or automatic.manual_start_allowed(role)))
 
     @callback
     def _registry_changed(self, event):
@@ -173,19 +189,19 @@ class ManualController:
     async def async_close(self) -> bool:
         """Arm every role before waiting; retain unresolved owners across unload refusal."""
         self.retiring = True
-        for role in self.roles.values():
-            if not role.closed:
-                role.stop()
-        if self.roles:
+        waiting = tuple(role for role in self.roles.values() if not role.can_release)
+        for role in waiting:
+            role.stop()
+        if waiting:
             try:
                 deadline = self.shutdown_deadline
                 if deadline is None:
                     deadline = self.hass.loop.time() + CLOSE_SECONDS
                 async with asyncio.timeout_at(deadline):
-                    await asyncio.gather(*(role.settled.wait() for role in self.roles.values()))
+                    await asyncio.gather(*(role.settled.wait() for role in waiting))
             except TimeoutError:
                 return False
-        return True
+        return all(role.can_release for role in self.roles.values())
 
     @callback
     def require_restart(self):
@@ -206,10 +222,11 @@ class ManualController:
 class ManualRole:
     """Separate requested action, pending service I/O and current HA feedback."""
 
-    def __init__(self, owner: ManualController, name: str, binding: Binding):
+    def __init__(self, owner: ManualController, name: str, binding: Binding, *, tank_id=None):
         self.owner = owner
         self.hass = owner.hass
         self.name = name
+        self.tank_id = owner.tank_id if tank_id is None else tank_id
         self.binding = binding
         self.requested = False
         self.closing = False
@@ -228,10 +245,19 @@ class ManualRole:
         self._off_baseline = None
         self.auto_owner = None
         self.off_unconfirmed = False
+        self._proved_closed = False
         self._idle_feedback_loss = None
+        self._missing_at_activation = False
+        self._isolated = False
 
     def output(self):
+        if self._isolated:
+            return None
         row = output_row(self.owner.registry, self.binding.output)
+        if row is not None and self.binding.output_identity is not None and (
+            tuple(registry_identity(row)) != self.binding.output_identity
+        ):
+            return None
         if row is not None and self.auto_owner is not None and not self.auto_owner.matches_output(row):
             return None
         return row
@@ -250,7 +276,7 @@ class ManualRole:
     def source_healthy(self, frame: State | None = None, *, captured: bool = False) -> bool:
         if self.name != "refill":
             return True
-        if not (row := self.source()) or source_conflicts(self.owner.zones, self.owner.tank_id, row):
+        if not (row := self.source()) or source_conflicts(self.owner.zones, self.tank_id, row):
             return False
         value = _level_metres(frame if captured else self.hass.states.get(row.entity_id))
         return value is not None and value >= 0
@@ -258,7 +284,7 @@ class ManualRole:
     def output_safe(self) -> bool:
         row = self.output()
         return row is not None and not output_conflicts(
-            self.owner.registry, self.owner.zones, self.owner.tank_id, self.name, row
+            self.owner.registry, self.owner.zones, self.tank_id, self.name, row
         )
 
     @property
@@ -280,6 +306,46 @@ class ManualRole:
     @property
     def closed(self) -> bool:
         return not (self.requested or self.closing or self.on_task or self.off_task or self._idle_feedback_loss) and self.actual == STATE_OFF
+
+    @property
+    def _retired_identity(self) -> bool:
+        proof = self.binding.output_identity
+        if (proof is None or not self._proved_closed or self.auto_owner is not None
+                or self.requested or self.closing or self.on_task or self.off_task or self._off_again):
+            return False
+        row = self.owner.registry.async_get(self.binding.output)
+        # Only the *original* endpoint's previously settled OFF can justify
+        # dropping inactive ownership. Never read OFF from the replacement.
+        return row is None or tuple(registry_identity(row)) != proof
+
+    @property
+    def can_release(self) -> bool:
+        return self._isolated or self.closed or self._retired_identity
+
+    @property
+    def startup_identity_missing(self) -> bool:
+        return self._missing_at_activation and self._identity_missing()
+
+    @property
+    def can_confirm_isolation(self) -> bool:
+        """Only an exact identity that was already lost at activation."""
+        return (self.startup_identity_missing
+                and not (self.auto_owner or self.requested or self.on_task or self.off_task or self._off_again))
+
+    def _identity_missing(self):
+        proof = self.binding.output_identity
+        row = self.owner.registry.async_get(self.binding.output)
+        return proof is not None and (row is None or tuple(registry_identity(row)) != proof)
+
+    @callback
+    def confirm_isolation(self):
+        """Retire this owner without projecting or accepting device OFF."""
+        assert self.can_confirm_isolation
+        self._isolated = True
+        self.closing = False
+        self._clear_timer("_retry_timer")
+        self.fault = "output_binding_changed"
+        self._publish()
 
     def snapshot(self) -> dict:
         actual = "unknown" if self._idle_feedback_loss else self.actual
@@ -304,12 +370,12 @@ class ManualRole:
         }
 
     def identity(self, action: str) -> dict:
-        return {"version": 1, "tank_id": self.owner.tank_id, "role": self.name, "action": action}
+        return {"version": 1, "tank_id": self.tank_id, "role": self.name, "action": action}
 
     def _start_authorized(self, auto) -> bool:
         if self.auto_owner is not auto:
             return False
-        return self.owner.start_authorized() if auto is None else auto.start_authorized(self)
+        return self.owner.start_authorized(self) if auto is None else auto.start_authorized(self)
 
     def can_start(self, *, auto=None) -> bool:
         return (
@@ -330,14 +396,21 @@ class ManualRole:
     @callback
     def _publish(self):
         if self.closed:
+            self._proved_closed = True
             self.settled.set()
         else:
+            if not self._retired_identity:
+                self._proved_closed = False
             self.settled.clear()
         for listener in tuple(self._listeners):
             listener()
 
     @callback
     def observe(self, *, initial=False):
+        if initial:
+            self._missing_at_activation = self._identity_missing()
+        elif not self._identity_missing() and not self._isolated:
+            self._missing_at_activation = False
         output, source = self.output(), self.source()
         watched = frozenset(row.entity_id for row in (output, source) if row is not None)
         if watched != self._watched:
@@ -389,6 +462,10 @@ class ManualRole:
 
     @callback
     def _evaluate(self, *, output_event=None):
+        if self._isolated or self._retired_identity:
+            self.fault = self.fault or "output_binding_changed"
+            self._publish()
+            return
         actual = self.actual
         if self._idle_feedback_loss:
             output = self.output()
@@ -431,6 +508,7 @@ class ManualRole:
         if not self.can_start(auto=auto):
             raise HomeAssistantError("Manual start is not safe or commissioned")
         self._context_id = context.id
+        self._proved_closed = False
         self.requested = True
         self.running_seen = False
         if auto is None or self.name == "refill":
@@ -460,6 +538,10 @@ class ManualRole:
 
     @callback
     def stop(self, fault: str | None = None, *, context: Context | None = None):
+        if self._isolated or self._retired_identity:
+            self.fault = self.fault or "output_binding_changed"
+            self._publish()
+            return
         was_open = not self.closed
         self._idle_feedback_loss = None
         if context is not None:
@@ -519,6 +601,7 @@ class ManualRole:
 
     @callback
     def _send(self, desired: str):
+        self._missing_at_activation = False
         stopping = desired == STATE_OFF and self._shutdown_deadline is not None
         create_task = self.owner.entry.async_create_task if stopping else self.owner.entry.async_create_background_task
         task = create_task(self.hass, self._dispatch(desired), f"water {self.name} {desired}", eager_start=False)

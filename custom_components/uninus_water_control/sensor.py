@@ -53,9 +53,9 @@ class ManualStatus(SensorEntity):
 
     def __init__(self, role):
         self._role = role
-        self._attr_unique_id = f"{role.owner.tank_id}_{role.name}_status"
+        self._attr_unique_id = f"{role.tank_id}_{role.name}_status"
         self._attr_translation_key = f"{role.name}_status"
-        self._attr_translation_placeholders = dict(role.owner.labels)
+        self._attr_translation_placeholders = dict(role.owner.labels_for(role.tank_id))
 
     async def async_added_to_hass(self):
         self.async_on_remove(self._role.subscribe(self.async_write_ha_state))
@@ -451,7 +451,7 @@ async def async_reconcile_settings(hass, entry, settings):
     registry = er.async_get(hass)
     for platform in settings.platforms.values():
         for entity in platform.entities.values():
-            if isinstance(entity, (ManualStatus, ManualButton)) and async_update_labels(entity, entity._role.owner.labels):
+            if isinstance(entity, (ManualStatus, ManualButton)) and async_update_labels(entity, entity._role.owner.labels_for(entity._role.tank_id)):
                 entity.async_write_ha_state()
         if platform.domain == "button":
             continue

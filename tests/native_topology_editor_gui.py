@@ -102,7 +102,7 @@ async def run(root, entry_id):
         assert entry.state is gui.ConfigEntryState.LOADED, entry.state
         assert Path(sys.modules[f'custom_components.{gui.DOMAIN}'].__file__).resolve().is_relative_to(root)
         owner = entry.runtime_data
-        existing_role = owner.roles['refill']
+        existing_role = owner.roles[(owner.settings.manual['tank_id'], 'refill')]
         assert existing_role.can_start(), existing_role.snapshot()
         asserted = (root / 'custom_components' / gui.DOMAIN / 'dashboard.js').read_bytes()
         assert asserted == (gui.ROOT / 'custom_components' / gui.DOMAIN / 'dashboard.js').read_bytes()
@@ -196,7 +196,7 @@ async def run(root, entry_id):
                 stored = json.loads(image.read_bytes())['data']
                 new = stored['topology']['zones'][0]['tanks'][-1]
                 assert new['name'] == '新水桶' and new['refill_switch'] is None and new['alarm_switch'] is None
-                assert new['level_sensor_registry_id'] == source.id and entry.runtime_data is owner and owner.roles['refill'] is existing_role
+                assert new['level_sensor_registry_id'] == source.id and entry.runtime_data is owner and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is existing_role
                 assert not calls and core_entry_row() == core_before
                 native = registry.async_get_entity_id('sensor', gui.DOMAIN, new['id'])
                 assert hass.states.get(native).attributes['uninus_water_dashboard']['tank']['id'] == new['id']
@@ -213,13 +213,13 @@ async def run(root, entry_id):
                         expected_name = f"{zone['name']} · {tank['name']} water level"
                         assert row.original_name == expected_name
                         assert hass.states.get(entity_id).attributes['friendly_name'] == expected_name
-                manual_row = registry.async_get(registry.async_get_entity_id('sensor', gui.DOMAIN, f"{owner.tank_id}_refill_status"))
+                manual_row = registry.async_get(registry.async_get_entity_id('sensor', gui.DOMAIN, f"{existing_role.tank_id}_refill_status"))
                 assert manual_row.original_name == '同名區 · Storage refill status'
                 print('NATIVE_TOPOLOGY_NAMES_OK registered rename refreshes real Core names', flush=True)
                 replacement = await same_name_replacement(page, entry_id, image, registry, hass, source, native)
                 writes.clear()
                 await revision_conflict(page, ctx, dashboard, image, entry, new['id'], writes)
-                assert entry.runtime_data is owner and owner.roles['refill'] is existing_role and not calls
+                assert entry.runtime_data is owner and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is existing_role and not calls
                 assert core_entry_row() == core_before
         print('NATIVE_TOPOLOGY_GUI', json.dumps({'id': new['id'], 'entity_id': native, 'writes': initial_write_count,
               'replacement': replacement.id, 'calls': calls}), flush=True)

@@ -142,9 +142,11 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
         self.assertTrue(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'])
         self.assertEqual(calls, [])
 
-    async def test_native_cutoff_commissions_two_tanks_without_native_manual_roles(self):
+    async def test_native_cutoff_grants_default_manual_refill_to_two_tanks(self):
         main = self.register_depth('main', 'main_probe')
         second = self.register_depth('second', 'second_probe')
+        for probe in (main, second):
+            self.set_depth(probe.entity_id, '1.2', 'm')
         first_output = self.register_output('first_output')
         second_output = self.register_output('second_output')
         entry = await self.setup_controller(level_sensor=main.entity_id, refill_switch=first_output.entity_id)
@@ -162,8 +164,61 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
         self.assertTrue(entry.runtime_data.auto.snapshot(backup['id'])['requires_cutoff'])
         await self.saved(await self.commission_form(entry, backup), confirm_device_cutoff=True)
         self.assertTrue(await self.hass.config_entries.async_reload(entry.entry_id))
-        self.assertEqual(entry.runtime_data.roles, {})
+        self.assertEqual(set(entry.runtime_data.roles), {(first['id'], 'refill'), (backup['id'], 'refill')})
+        self.assertTrue(all(role.can_start() for role in entry.runtime_data.roles.values()))
         self.assertEqual([row['requires_cutoff'] for row in entry.runtime_data.auto.view()['tanks']], [False, False])
+
+    async def test_cutoff_save_cannot_reload_a_peer_with_selected_automatic_output(self):
+        first = self.register_depth('selected_depth', 'selected_depth')
+        peer = self.register_depth('manual_peer_depth', 'manual_peer_depth')
+        automatic = self.register_output('selected_alarm')
+        manual = self.register_output('manual_peer_refill')
+        self.set_depth(first.entity_id, '1.2', 'm')
+        self.set_depth(peer.entity_id, '1.2', 'm')
+        entry = await self.setup_controller(level_sensor=first.entity_id, alarm_switch=automatic.entity_id)
+        zone, = entry.runtime_data.zones
+        selected, = zone['tanks']
+        add = await self.submit(await self.option(entry, 'add_tank'), zone_id=zone['id'])
+        await self.saved(add, tank_name='Manual peer', level_sensor=peer.entity_id, refill_switch=manual.entity_id)
+        _, target = entry.runtime_data.zones[0]['tanks']
+        await self.saved(await self.submit(await self.option(entry, 'zone_parameters'), zone_id=zone['id']),
+                         alarm_lower_m=1, low_alarm_enabled=True)
+        request, _ = await settings_client(self.hass, entry)
+        calls = []
+
+        @callback
+        def feedback(call):
+            calls.append((call.service, call.data['entity_id']))
+            self.hass.states.async_set(call.data['entity_id'], call.service.removeprefix('turn_'))
+
+        for action in ('turn_on', 'turn_off'):
+            self.hass.services.async_register('switch', action, feedback)
+        auto = f'{native.DOMAIN}/auto/set'
+        reply = await request('set', type=auto, tank_id=selected['id'], enabled=True)
+        self.assertTrue(reply['success'], reply)
+        await self.hass.async_block_till_done()
+        self.assertEqual(calls, [])  # A selected but idle output can still resume after reload.
+        owner, before = entry.runtime_data, entry.options
+        result = await self.submit(await self.commission_form(entry, target), confirm_device_cutoff=True)
+        self.assertEqual((result['type'], result.get('reason')), (FlowResultType.ABORT, 'auto_enabled'), result)
+        self.assertIs(entry.runtime_data, owner)
+        self.assertIs(entry.options, before)
+        self.assertEqual(calls, [])
+
+        rename = await self.submit(await self.option(entry, 'edit_zone'), zone_id=zone['id'])
+        result = await self.submit(rename, zone_name='Renamed while Auto selected')
+        self.assertEqual((result['type'], result.get('reason')), (FlowResultType.ABORT, 'auto_enabled'), result)
+        self.assertIs(entry.options, before)
+        self.assertIs(entry.runtime_data, owner)
+        self.assertEqual(calls, [])
+
+        reply = await request('set', type=auto, tank_id=selected['id'], enabled=False)
+        self.assertTrue(reply['success'], reply)
+        await self.saved(await self.commission_form(entry, target), confirm_device_cutoff=True)
+        role = entry.runtime_data.roles[(target['id'], 'refill')]
+        self.assertTrue(role.can_start())
+        self.assertNotIn(('turn_on', automatic.entity_id), calls)
+        self.assertNotIn(('turn_on', manual.entity_id), calls)
 
     async def test_tank_output_policy_saved_reopened_and_projected(self):
         probe = self.register_depth('policy', 'policy_depth')
@@ -613,6 +668,47 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
             await self.saved(edit, tank_name='Renamed tank', level_sensor=probe.entity_id, refill_switch=output.entity_id)
             self.assertIs(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'], requires)
 
+    async def test_can_rename_a_monitoring_tank_with_cutoff_but_unregistered_sensor(self):
+        output = self.register_output('legacy_cutoff_output')
+        entry = await self.setup_controller(level_sensor='sensor.depth', refill_switch=output.entity_id)
+        tank, = entry.runtime_data.zones[0]['tanks']
+        self.assertNotIn('level_sensor_registry_id', tank)
+        calls = []
+
+        @callback
+        def record(call):
+            calls.append(call.service)
+
+        for action in ('turn_on', 'turn_off'):
+            self.hass.services.async_register('switch', action, record)
+        await self.saved(await self.commission_form(entry, tank), confirm_device_cutoff=True)
+        cutoff = entry.runtime_data.zones[0]['tanks'][0]['auto_refill_cutoff']
+        self.assertNotIn((tank['id'], 'refill'), entry.runtime_data.roles)
+        edit = await self.submit(await self.option(entry, 'edit_tank'), tank_id=tank['id'])
+        await self.saved(edit, tank_name='Legacy monitoring renamed', level_sensor='sensor.depth',
+                         refill_switch=output.entity_id, refill_max_runtime_seconds=60)
+        saved = entry.runtime_data.zones[0]['tanks'][0]
+        self.assertEqual(saved['name'], 'Legacy monitoring renamed')
+        self.assertEqual(saved['auto_refill_cutoff'], cutoff)
+        self.assertNotIn((tank['id'], 'refill'), entry.runtime_data.roles)
+        self.assertEqual(calls, [])
+
+    async def test_output_cutoff_proof_survives_a_sensor_only_edit(self):
+        original = self.register_depth('new_scope_original', 'old_depth')
+        next_sensor = self.register_depth('new_scope_next', 'next_depth')
+        for source in (original, next_sensor):
+            self.set_depth(source.entity_id, '1.2', 'm')
+        output = self.register_output('cutoff_only_output')
+        entry = await self.setup_controller(level_sensor=original.entity_id, refill_switch=output.entity_id)
+        tank, = entry.runtime_data.zones[0]['tanks']
+        await self.saved(await self.commission_form(entry, tank), confirm_device_cutoff=True)
+        form = await self.submit(await self.option(entry, 'edit_tank'), tank_id=tank['id'])
+        await self.saved(form, tank_name=tank['name'], level_sensor=next_sensor.entity_id, refill_switch=output.entity_id)
+        self.assertFalse(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'])
+        role = entry.runtime_data.roles[(tank['id'], 'refill')]
+        self.assertEqual(role.binding.source, next_sensor.id)
+        self.assertTrue(role.can_start())
+
     async def test_registry_provenance_change_cannot_inherit_or_stale_confirm(self):
         probe = self.register_depth('probe', 'capable_probe')
         first = self.register_output('original')
@@ -659,13 +755,20 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
             await self.hass.async_block_till_done()
             self.assertEqual(calls[-1], expected)
             self.assertFalse(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'])
+            status = er.async_get(self.hass).async_get_entity_id('sensor', native.DOMAIN, f"{tank['id']}_refill_status")
+            self.assertIs(self.hass.states.get(status).attributes['uninus_water_manual']['can_start'], not enabled)
         self.assertEqual(calls, ['turn_on', 'turn_off', 'turn_on', 'turn_off'])
 
-    async def test_owned_native_cutoff_is_discarded_by_card_rebind(self):
+    async def test_owned_cutoff_blocks_card_rebind_and_requires_fresh_native_confirmation(self):
         probe = self.register_depth('probe', 'capable_probe')
         output = self.register_output('original')
         replacement = self.register_output('replacement')
         entry = await self.setup_controller(level_sensor=probe.entity_id, refill_switch=output.entity_id)
+        peer_probe = self.register_depth('peer_probe', 'peer_probe')
+        peer_output = self.register_output('peer_output')
+        zone, = entry.runtime_data.zones
+        add = await self.submit(await self.option(entry, 'add_tank'), zone_id=zone['id'])
+        await self.saved(add, tank_name='Peer', level_sensor=peer_probe.entity_id, refill_switch=peer_output.entity_id)
         ready = await self.submit(await self.option(entry, 'enroll_topology'), confirm_device_cutoff=True)
         self.assertEqual(ready['type'], FlowResultType.CREATE_ENTRY, ready)
         root = Path(self.hass.config.config_dir)
@@ -686,18 +789,35 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
         self.assertTrue(await bank.async_setup(entry.entry_id))
         entry = bank.async_get_entry(entry.entry_id)
         prior_options = entry.options
-        tank, = entry.runtime_data.zones[0]['tanks']
-        await self.saved(await self.commission_form(entry, tank), confirm_device_cutoff=True)
+        tank, peer = entry.runtime_data.zones[0]['tanks']
+        for source in (probe, peer_probe):
+            self.set_depth(source.entity_id, '1.2', 'm')
+        for row in (output, peer_output, replacement):
+            hass.states.async_set(row.entity_id, 'off')
+        for target in (tank, peer):
+            await self.saved(await self.commission_form(entry, target), confirm_device_cutoff=True)
+            self.assertFalse(entry.runtime_data.auto.snapshot(target['id'])['requires_cutoff'])
+            self.assertTrue(entry.runtime_data.roles[(target['id'], 'refill')].can_start())
         self.assertIs(entry.options, prior_options)
-        self.assertFalse(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'])
         request, _ = await settings_client(hass, entry)
-        for row in (replacement, output):
+        image = Path(entry.runtime_data.settings.store.path)
+        before = image.read_bytes()
+        for selected in range(2):
             fresh = await request('get', type=f'{native.DOMAIN}/topology_get')
             self.assertTrue(fresh['success'], fresh)
             zones = fresh['result']['zones']
-            zones[0]['tanks'][0].pop('protected')  # Response-only metadata.
-            zones[0]['tanks'][0]['refill_switch'] = {'entity_id': row.entity_id, 'registry_id': row.id}
+            for row in zones[0]['tanks']:
+                self.assertTrue(row.pop('protected'))
+            zones[0]['tanks'][selected]['refill_switch'] = {
+                'entity_id': replacement.entity_id, 'registry_id': replacement.id,
+            }
             result = await request('save', type=f'{native.DOMAIN}/topology_save', **compare(fresh['result']),
                                    zones=zones, remove={'zones': [], 'tanks': []}, changes={})
-            self.assertTrue(result['success'], result)
+            self.assertEqual(result['error']['code'], 'protected_topology', result)
+            self.assertEqual(image.read_bytes(), before)
+        for chosen in (replacement, output):
+            edit = await self.submit(await self.option(entry, 'edit_tank'), tank_id=tank['id'])
+            await self.saved(edit, tank_name=tank['name'], level_sensor=probe.entity_id, refill_switch=chosen.entity_id)
             self.assertTrue(entry.runtime_data.auto.snapshot(tank['id'])['requires_cutoff'])
+            self.assertNotIn((tank['id'], 'refill'), entry.runtime_data.roles)
+            self.assertTrue(entry.runtime_data.roles[(peer['id'], 'refill')].can_start())

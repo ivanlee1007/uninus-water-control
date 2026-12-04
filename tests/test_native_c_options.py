@@ -410,7 +410,7 @@ async def owned_crud(root, entry_id):
         assert rebound['scale_max_m'] == 8 and rebound['refill'] == [0.5, 2], (
             'Explicit native source edit erased the stable tank parameter record', rebound)
         assert rebound['high_alarm'] == high_pair, rebound
-        assert entry.runtime_data.roles['refill'].can_start()
+        assert entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')].can_start()
         pending = await option('remove_tank', tank_id=original_tank)
         before = image.read_bytes()
         rejected = await submit(pending, confirm=False)
@@ -466,7 +466,7 @@ class TestOwnedCOptions(IsolatedAsyncioTestCase):
         tank_id = entry.data['zones'][0]['tanks'][0]['id']
         await self.saved(await self.edit_tank(entry, tank_id), tank_name='Protected',
                          level_sensor=source.entity_id, refill_switch=output.entity_id,
-                         commission_refill=True, confirm_device_cutoff=True)
+                         confirm_device_cutoff=True)
         request, _ = await settings_client(self.hass, entry)
         original = await request('get')
         self.assertTrue(original['success'], original)

@@ -46,7 +46,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(origin.read_bytes(), expected.read_bytes())
 
     async def test_stalled_off_is_cancelled_then_retried_without_overlap(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         runtime = self.entry.runtime_data
         self.assert_import_origin(runtime)
         module = inspect.getmodule(type(runtime))
@@ -83,10 +83,10 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         try:
             await self.press("refill", "stop")
             await self.next_call(self.refill, "off")
-            first = runtime.roles["refill"].off_task
+            first = runtime.roles[(self.tank, "refill")].off_task
             for _ in range(5):
                 await self.press("refill", "stop")
-            self.assertIs(runtime.roles["refill"].off_task, first)
+            self.assertIs(runtime.roles[(self.tank, "refill")].off_task, first)
             self.assertEqual(attempts, 1)
             self.assertEqual(self.status("refill")["phase"], "stopping")
             self.assertFalse(self.status("refill")["can_start"])
@@ -111,7 +111,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
             release.set()
 
     async def test_cancel_resistant_off_retains_owner_and_bounded_close(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         runtime = self.entry.runtime_data
         self.assert_import_origin(runtime)
         module = inspect.getmodule(type(runtime))
@@ -141,13 +141,13 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         try:
             await self.press("refill", "stop")
             await self.next_call(self.refill, "off")
-            task = runtime.roles["refill"].off_task
+            task = runtime.roles[(self.tank, "refill")].off_task
             async with asyncio.timeout(1):
                 await cancelled.wait()
             for _ in range(10):
                 await self.press("refill", "stop")
             self.assertEqual(attempts, 1)
-            self.assertIs(runtime.roles["refill"].off_task, task)
+            self.assertIs(runtime.roles[(self.tank, "refill")].off_task, task)
             self.assertFalse(task.done())
             self.assertEqual(self.status("refill")["phase"], "stopping")
             self.assertEqual(self.status("refill")["actual"], "on")
@@ -160,7 +160,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
             # native provider or hands ownership to a replacement controller.
             async with asyncio.timeout(0.8):
                 self.assertFalse(await runtime.async_close())
-            self.assertIs(runtime.roles["refill"].off_task, task)
+            self.assertIs(runtime.roles[(self.tank, "refill")].off_task, task)
             self.assertEqual(attempts, 1)
         finally:
             release.set()
@@ -170,7 +170,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.status("refill")["can_start"])
 
     async def test_late_on_during_held_off_requires_another_off_pass(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         runtime = self.entry.runtime_data
         self.assert_import_origin(runtime)
         self.on_ack.clear()
@@ -181,11 +181,11 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
             await self.next_call(self.refill, "on")
             await self.press("refill", "stop")
             await self.next_call(self.refill, "off")
-            task = runtime.roles["refill"].off_task
+            task = runtime.roles[(self.tank, "refill")].off_task
             self.on_ack.set()
             await self.wait_status("refill", pending_on=False, pending_off=True, actual="on", phase="stopping")
-            self.assertIs(runtime.roles["refill"].off_task, task)
-            self.assertTrue(runtime.roles["refill"]._off_again)
+            self.assertIs(runtime.roles[(self.tank, "refill")].off_task, task)
+            self.assertTrue(runtime.roles[(self.tank, "refill")]._off_again)
             for _ in range(5):
                 await self.press("refill", "stop")
             self.assertEqual(self.effects, [(self.refill, "on"), (self.refill, "off")])
@@ -197,7 +197,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.effects, [(self.refill, "on"), (self.refill, "off"), (self.refill, "off")])
 
     async def test_default_deadline_retries_stalled_native_off(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         self.assert_import_origin(self.entry.runtime_data)
         await self.press("refill", "start")
         await self.next_call(self.refill, "on")
@@ -207,7 +207,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         try:
             await self.press("refill", "stop")
             await self.next_call(self.refill, "off")
-            first = self.entry.runtime_data.roles["refill"].off_task
+            first = self.entry.runtime_data.roles[(self.tank, "refill")].off_task
             for _ in range(5):
                 await self.press("refill", "stop")
             self.assertEqual(await asyncio.wait_for(self.calls.get(), 5), (self.refill, "off"))
@@ -222,7 +222,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         await self.wait_status("refill", phase="fault", actual="off", pending_off=False)
 
     async def test_core_stop_bounds_retries_and_keeps_unconfirmed_truth(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         runtime = self.entry.runtime_data
         self.assert_import_origin(runtime)
         module = inspect.getmodule(type(runtime))
@@ -244,16 +244,16 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.2)
             self.assertEqual(self.effects.count((self.refill, "off")), count)
             self.assertTrue(runtime.retiring)
-            self.assertIsNone(runtime.roles["refill"]._retry_timer)
-            self.assertIsNone(runtime.roles["refill"].off_task)
-            self.assertEqual(runtime.roles["refill"].snapshot()["phase"], "stopping")
+            self.assertIsNone(runtime.roles[(self.tank, "refill")]._retry_timer)
+            self.assertIsNone(runtime.roles[(self.tank, "refill")].off_task)
+            self.assertEqual(runtime.roles[(self.tank, "refill")].snapshot()["phase"], "stopping")
             self.assertEqual(self.hass.states.get(self.refill).state, "on")
-            self.assertFalse(runtime.roles["refill"].closed)
+            self.assertFalse(runtime.roles[(self.tank, "refill")].closed)
         finally:
             self.off_ack.set()
 
     async def test_failed_platform_setup_retires_owner_before_retry(self):
-        await self.configure(commission_refill=True, confirm_device_cutoff=True)
+        await self.configure(confirm_device_cutoff=True)
         failed_owners = []
 
         async def fail_forward(manager, entry, platforms):
@@ -267,9 +267,9 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assert_import_origin(failed)
         self.assertTrue(failed.retiring, "failed setup must retire its controller")
         self.assertEqual(failed._unsubs, [])
-        self.assertIsNone(failed.roles["refill"]._unsub_state)
-        self.assertIsNone(failed.roles["refill"]._unsub_report)
-        self.assertIsNone(failed.roles["refill"].off_task)
+        self.assertIsNone(failed.roles[(self.tank, "refill")]._unsub_state)
+        self.assertIsNone(failed.roles[(self.tank, "refill")]._unsub_report)
+        self.assertIsNone(failed.roles[(self.tank, "refill")].off_task)
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         self.assertIsNot(self.entry.runtime_data, failed)
         await self.press("refill", "start")
@@ -277,7 +277,7 @@ class AuditActuationRecoveryTest(unittest.IsolatedAsyncioTestCase):
         await self.wait_status("refill", phase="running", actual="on", fault=None)
         await asyncio.sleep(0.05)
         self.assertEqual(self.effects, [(self.refill, "on")], "retired setup owner must not send competing OFF")
-        self.assertFalse(failed.roles["refill"].requested)
+        self.assertFalse(failed.roles[(self.tank, "refill")].requested)
         await self.press("refill", "stop")
         await self.next_call(self.refill, "off")
         await self.wait_status("refill", phase="idle", pending_off=False, actual="off")

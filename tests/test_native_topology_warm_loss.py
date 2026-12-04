@@ -59,7 +59,7 @@ async def warm(root, entry_id, *, configure=False):
             assert copied == root / 'custom_components' / migration.DOMAIN / f'{name}.py'
             assert migration.digest(copied) == migration.digest(migration.legacy.SOURCE / f'{name}.py')
         request, user = await settings_client(hass, entry)
-        role = entry.runtime_data.roles['refill']
+        role = entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')]
         image = Path(entry.runtime_data.settings.store.path)
         core = root / '.storage/core.config_entries'
         core_before = core.read_bytes()
@@ -83,7 +83,7 @@ async def warm(root, entry_id, *, configure=False):
                 return {(r.id, r.entity_id, r.unique_id) for r in er.async_entries_for_config_entry(registry, entry_id)}
 
             def projected():
-                entity_id = registry.async_get_entity_id('sensor', migration.DOMAIN, f'{role.owner.tank_id}_refill_status')
+                entity_id = registry.async_get_entity_id('sensor', migration.DOMAIN, f'{role.tank_id}_refill_status')
                 return hass.states.get(entity_id).attributes['uninus_water_manual']
 
             expected_rows = rows()
@@ -107,7 +107,7 @@ async def warm(root, entry_id, *, configure=False):
                 # Read the cached native state immediately. Neither a Card Get
                 # nor an attempted Start may quarantine first and mask this defect.
                 assert projected()['can_start'] is False, f'Configure reported {kind} image but still advertised Start'
-                assert projected()['actual'] == 'off' and entry.runtime_data.roles['refill'] is role
+                assert projected()['actual'] == 'off' and entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')] is role
                 assert calls == [] and core.read_bytes() == core_before
                 assert (image.read_bytes() if image.exists() else None) == observed_bytes
                 if kind == 'missing':
@@ -117,7 +117,7 @@ async def warm(root, entry_id, *, configure=False):
                 image.write_bytes(original)  # Exact disposable fixture; not a product restore path.
                 assert await bank.async_reload(entry_id)
                 await hass.async_block_till_done()
-                old_role, role = role, entry.runtime_data.roles['refill']
+                old_role, role = role, entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')]
                 assert role is not old_role and rows() == expected_rows and calls == []
                 assert image.read_bytes() == original
 
@@ -128,7 +128,7 @@ async def warm(root, entry_id, *, configure=False):
         if configure:
             assert await status(hass, entry) == 'topology_recovery_required'
             assert projected()['can_start'] is False and projected()['actual'] == 'on'
-            assert entry.runtime_data.roles['refill'] is role and role.running_seen and role.requested
+            assert entry.runtime_data.roles[(entry.runtime_data.settings.manual['tank_id'], 'refill')] is role and role.running_seen and role.requested
             assert calls == [('turn_on', 'switch.probe_output')] and not image.exists()
             hold_off_feedback = True
         await press('stop')
@@ -220,7 +220,7 @@ class TestNativeTopologyWarmLoss(migration.IsolatedAsyncioTestCase):
         entry = await self.setup_controller(level_sensor=source.entity_id, refill_switch=output.entity_id)
         tank = entry.data['zones'][0]['tanks'][0]
         await self.saved(await self.edit_tank(entry, tank['id']), tank_name='Storage', level_sensor=source.entity_id,
-                         refill_switch=output.entity_id, commission_refill=True, confirm_device_cutoff=True)
+                         refill_switch=output.entity_id, confirm_device_cutoff=True)
         confirmed = await self.submit(await self.option(entry, migration.OPERATION), confirm_device_cutoff=True)
         assert confirmed['data'] is None
         root = Path(self.hass.config.config_dir)

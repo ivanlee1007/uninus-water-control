@@ -55,6 +55,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def initialize(self, activate=True):
         self.manual = ManualController(self.hass, self.entry, self.settings)
         self.auto = AutoController(self.hass, self.entry, self.settings, self.manual)
+        self.manual.auto = self.auto
         await self.auto.async_initialize()
         auto, manual = self.auto, self.manual
         async def close():
@@ -65,6 +66,60 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         if activate:
             self.manual.activate()
             self.auto.activate()
+
+    async def test_cold_inconsistent_saved_source_leases_exact_output_for_off_once(self):
+        from custom_components.uninus_water_control.inventory import registry_identity
+
+        await self.initialize(activate=False)
+        old_source = self.registry.async_get_or_create('sensor', 'test_probe', 'retired_source')
+        peer_source = self.registry.async_get_or_create('sensor', 'test_probe', 'peer_source')
+        peer_output = self.registry.async_get_or_create('switch', 'test_probe', 'peer_output')
+        peer = {'id': 'c' * 32, 'name': 'Peer', 'level_sensor': peer_source.entity_id,
+                'level_sensor_registry_id': peer_source.id, 'refill_switch': peer_output.entity_id,
+                'refill_switch_registry_id': peer_output.id, 'alarm_switch': None}
+        self.settings.zones[0]['tanks'].append(peer)
+        self.hass.states.async_set(peer_source.entity_id, '1.2', {'unit_of_measurement': 'm'})
+        self.hass.states.async_set(peer_output.entity_id, 'off')
+        self.hass.states.async_set(self.refill.entity_id, 'on')
+        self.settings.manual = {'by_tank': {
+            ident: {'refill': {'source': source.id, 'output': output.id, 'cutoff_confirmed': True,
+                              'output_identity': registry_identity(output), 'max_runtime_seconds': 60}}
+            for ident, source, output in ((self.ident, self.probe, self.refill), (peer['id'], peer_source, peer_output))
+        }}
+        await self.auto.store.async_save({'entry_id': self.entry.entry_id, 'enrollment': None, 'tanks': {
+            self.ident: {'rows': [registry_identity(old_source), registry_identity(self.refill), None],
+                         'dirty': True, 'cutoff_confirmed': True},
+        }})
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def held_off(call):
+            entity_id = call.data['entity_id']
+            calls.append(entity_id)
+            if entity_id == self.refill.entity_id:
+                entered.set()
+                await release.wait()
+            self.hass.states.async_set(entity_id, 'off')
+
+        self.hass.services.async_register('switch', 'turn_off', held_off)
+        try:
+            await self.initialize()
+            await asyncio.wait_for(entered.wait(), 2)
+            exact = self.manual.roles[(self.ident, 'refill')]
+            self.assertIs(self.auto._leases[self.ident].roles['refill'], exact)
+            self.assertFalse(exact.can_start())
+            self.assertFalse(exact.can_start(auto=self.auto._leases[self.ident]))
+            independent = self.manual.roles[(peer['id'], 'refill')]
+            independent.start(Context())
+            await self.next_call(peer_output, 'on')
+            self.assertEqual(calls, [self.refill.entity_id])
+            self.assertEqual(self.hass.states.get(peer_output.entity_id).state, 'on')
+            independent.stop(context=Context())
+        finally:
+            release.set()
+        await asyncio.wait_for(exact.settled.wait(), 2)
+        await asyncio.wait_for(independent.settled.wait(), 2)
+        self.assertCountEqual(calls, [self.refill.entity_id, peer_output.entity_id])
 
     def level(self, value):
         self.hass.states.async_set(self.probe.entity_id, value, {'unit_of_measurement': 'm'})
@@ -145,7 +200,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 patch('custom_components.uninus_water_control.auto.CLOSE_SECONDS', .18):
             with self.assertRaisesRegex(SettingsError, 'auto_off_unconfirmed'):
                 await self.set_roles(False, True)
-        shared = self.manual.roles['refill']
+        shared = self.manual.roles[(self.ident, 'refill')]
         self.assertEqual(shared.fault, 'off_unconfirmed')
         self.assertEqual(self.hass.states.get(self.alarm.entity_id).state, 'on')
         self.drop.clear()
@@ -537,7 +592,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.policy['alarm'] = [1, 0]
         self.level('0.4')
         await self.initialize()
-        self.manual.roles['refill'].start(Context())
+        self.manual.roles[(self.ident, 'refill')].start(Context())
         await self.next_call(self.refill, 'on')
         await self.set_roles(False, True)
         await self.auto.async_set(self.ident, True, self.authorize)
@@ -545,11 +600,11 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.set_roles(False, False)
         await self.next_call(self.alarm, 'off')
         await self.enable(False)
-        self.assertIsNone(self.manual.roles['refill'].auto_owner)
-        self.assertTrue(self.manual.roles['refill'].requested)
+        self.assertIsNone(self.manual.roles[(self.ident, 'refill')].auto_owner)
+        self.assertTrue(self.manual.roles[(self.ident, 'refill')].requested)
         self.assertEqual(self.hass.states.get(self.refill.entity_id).state, 'on')
         self.assertTrue(self.calls.empty())
-        self.manual.roles['refill'].stop(context=Context())
+        self.manual.roles[(self.ident, 'refill')].stop(context=Context())
         await self.next_call(self.refill, 'off')
 
     async def test_refill_strict_hysteresis(self):
@@ -609,7 +664,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.auto.snapshot(self.ident)['requires_cutoff'], False)
         await self.auto.async_set(self.ident, True, self.authorize)
         await self.next_call(self.refill, 'on')
-        manual_role = self.manual.roles['refill']
+        manual_role = self.manual.roles[(self.ident, 'refill')]
         with self.assertRaises(HomeAssistantError):
             manual_role.start(Context())
         manual_role.stop(context=Context())
@@ -625,7 +680,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
                                 'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
         await self.initialize()
-        manual_role = self.manual.roles['refill']
+        manual_role = self.manual.roles[(self.ident, 'refill')]
         manual_role.start(Context())
         await self.next_call(self.refill, 'on')
         with self.assertRaisesRegex(SettingsError, 'auto_manual_active'):

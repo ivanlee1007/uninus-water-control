@@ -34,7 +34,7 @@ class TestNativeLovelaceTopology(IsolatedAsyncioTestCase):
         entry = await self.setup_controller(level_sensor=original.entity_id, refill_switch=output.entity_id)
         tank_id = entry.data['zones'][0]['tanks'][0]['id']
         await self.saved(await self.edit_tank(entry, tank_id), tank_name='Storage', level_sensor=original.entity_id,
-                         refill_switch=output.entity_id, commission_refill=True, confirm_device_cutoff=True)
+                         refill_switch=output.entity_id, confirm_device_cutoff=True)
         root = Path(self.hass.config.config_dir)
         confirmed = await self.submit(await self.option(entry, migration.OPERATION), confirm_device_cutoff=True)
         assert confirmed['type'] is FlowResultType.CREATE_ENTRY, confirmed

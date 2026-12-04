@@ -16,12 +16,12 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
 from .manual import (
-    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, output_conflicts, output_row,
+    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_bindings, output_conflicts, output_row,
     source_conflicts,
 )
 from .settings import BINDINGS, SettingsError
 from .sensor import _threshold_level_metres
-from .topology_lifecycle import witness
+from .topology_lifecycle import manual_rows, witness
 from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
@@ -289,14 +289,22 @@ class AutoController:
             if (record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid()
                     and self._disk_image['enrollment'] == self.settings.enrollment == witness(self.entry)):
                 return False
-        role = self.manual.roles.get('refill')
-        commissioned = self.settings.manual.get('refill') or {}
-        return not (self.settings.manual.get('tank_id') == self.manual.tank_id == ident
-                    and role is not None and self.manual._valid_settings(commissioned, 'refill')
-                    and commissioned['max_runtime_seconds'] == role.binding.seconds
-                    and commissioned.get('output') == role.binding.output == tank.get('refill_switch_registry_id')
-                    and commissioned.get('source') == role.binding.source == tank.get('level_sensor_registry_id')
+        role = self.manual.roles.get((ident, 'refill'))
+        saved = manual_rows(self.settings.manual).get(ident, {})
+        return not (role is not None and role.binding == manual_binding(tank, 'refill', saved.get('refill'))
                     and role.output_safe() and role.source() is not None)
+
+    def manual_start_allowed(self, role):
+        return self._available and not any(
+            owned.binding.output == role.binding.output for lease in (*self._leases.values(), *self._closing.values())
+            for owned in lease.roles.values()
+        )
+
+    def manual_reload_safe(self):
+        # A native reload may otherwise resume a previously selected automatic ON.
+        return self._available and not any(
+            any(lease.rows[1:]) for lease in (*self._leases.values(), *self._closing.values())
+        )
 
     def policy(self, tank_id):
         tank = _tanks(self.settings.zones).get(tank_id) or {}
@@ -383,7 +391,8 @@ class AutoController:
     def protect_topology(self, zones, manual):
         """Reject changes to retained leases. Caller holds the Settings gate."""
         old, new = _tanks(self.settings.zones), _tanks(zones)
-        previous_manual = self.settings.manual
+        previous_manual = manual_bindings(self.settings.zones, self.settings.manual)
+        next_manual = manual_bindings(zones, manual)
         for lease in (*self._leases.values(), *self._closing.values()):
             ident = lease.tank_id
             if ident not in old and ident in new:
@@ -398,8 +407,9 @@ class AutoController:
                 row = lease.output(role)
                 if row is not None and output_conflicts(self.registry, zones, ident, role, row):
                     raise SettingsError('auto_enabled')
-                if manual != previous_manual and (ident in (manual.get('tank_id'), previous_manual.get('tank_id'))
-                        or (manual.get(role) or {}).get('output') == lease.rows[index][0]):
+                if (previous_manual.get((ident, role)) != next_manual.get((ident, role))
+                        or any(key != (ident, role) and binding.output == lease.rows[index][0]
+                               for key, binding in next_manual.items())):
                     raise SettingsError('auto_enabled')
             if (source := lease.source()) and source_conflicts(zones, ident, source):
                 raise SettingsError('auto_enabled')
@@ -699,8 +709,16 @@ class _Lease:
                 else:
                     role.owner = self
             else:
-                role = next((candidate for candidate in manual.roles.values()
-                             if candidate.binding.output == saved[0]), None)
+                def same_output(candidate):
+                    return (candidate.auto_owner is None and candidate.binding.output == saved[0]
+                            and (candidate.binding.output_identity is None
+                                 or candidate.binding.output_identity == tuple(saved)))
+
+                role = manual.roles.get((tank_id, name))
+                if role is None or not same_output(role):
+                    role = next((candidate for candidate in manual.roles.values() if same_output(candidate)), None)
+                # Different logical bindings may share OFF ownership for the
+                # exact same endpoint. binding_valid still prevents Auto ON.
                 if role is not None:
                     self._shared.add(role)
                     # Transfer an already-running manual request only through OFF.
@@ -761,6 +779,8 @@ class _Lease:
                 and all((row := self.output(name)) is not None and row.id == saved[index]
                         and not output_conflicts(self.registry, self.zones, self.tank_id, name, row)
                         and self.roles[name].name == name and self.roles[name].auto_owner is self
+                        and self.roles[name].tank_id == self.tank_id
+                        and (name != 'refill' or self.roles[name].binding.source == source.id)
                         for index, name in enumerate(ROLES, 1) if name in active))
 
     @staticmethod

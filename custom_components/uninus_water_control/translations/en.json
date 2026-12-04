@@ -44,7 +44,7 @@
           "zone_parameters": "Zone shared parameters",
           "tank_parameters": "Tank parameters",
           "tank_auto_policy": "Tank automatic outputs",
-          "auto_refill_cutoff": "Commission automatic refill cutoff",
+          "auto_refill_cutoff": "Verify the independent refill cutoff",
           "enroll_topology": "Transfer topology to the integration store",
           "topology_status": "Topology transfer status"
         }
@@ -81,10 +81,11 @@
         }
       },
       "confirm_auto_refill_cutoff": {
-        "title": "Commission automatic refill cutoff",
-        "description": "Tank: {target}. Refill output: {output}. Verify that this switch controls only this tank's refill and that the device has an independent cutoff that stops refill even if Home Assistant or the network fails. Saving records your verification; it does not test the output or select Automatic. Save during a safe maintenance window because configuration reloads and existing automatic modes can resume.",
+        "title": "Verify the independent refill cutoff",
+        "description": "Tank: {target}. Refill output: {output}. Verify that this output serves only this tank and can fail OFF without Home Assistant or the network. This lets eligible tanks refill manually; saving does not test the output, start a refill, or select Automatic mode.",
         "data": {
-          "confirm_device_cutoff": "I verified the exclusive physical mapping and independent cutoff for this refill output"
+          "confirm_device_cutoff": "I verified the exclusive physical mapping and independent cutoff for this refill output",
+          "confirm_old_refill_isolated": "I physically isolated the previous refill output and verified it cannot energize"
         }
       },
       "add_zone": {
@@ -113,21 +114,24 @@
       },
       "save_tank": {
         "title": "Tank settings",
-        "description": "Selection: {target}. Switch bindings are references unless you explicitly commission manual control. Stop both outputs before editing. Only one tank can be commissioned.",
+        "description": "Tank: {target}. A refill output with verified independent cutoff is available for manual use when safe; it does not start by itself. Unverified bindings can be saved for monitoring. Stop outputs before editing.",
         "data": {
           "tank_name": "Tank name",
           "level_sensor": "Liquid-level sensor",
           "refill_switch": "Refill switch (optional)",
           "alarm_switch": "Alarm switch (optional)",
-          "commission_refill": "Commission manual refill",
           "commission_alarm": "Commission manual alarm",
-          "confirm_device_cutoff": "I verified exclusive outputs and an independent device cutoff for each enabled role",
+          "confirm_device_cutoff": "I verified the exclusive refill output and its independent device cutoff",
+          "confirm_alarm_cutoff": "I verified the exclusive alarm output and its independent device cutoff",
+          "confirm_old_refill_isolated": "I physically isolated the previous refill output and verified it cannot energize",
+          "confirm_old_alarm_isolated": "I physically isolated the previous alarm output and verified it cannot energize",
           "refill_max_runtime_seconds": "Refill HA runtime limit",
           "alarm_max_runtime_seconds": "Alarm HA runtime limit"
         },
         "data_description": {
           "level_sensor": "Registered sensors are followed when renamed. Refill requires an unshared registered level sensor reporting m, cm, or mm.",
-          "confirm_device_cutoff": "Verify the physical mapping and ensure no other controller uses the same output. Each enabled device must fail OFF independently of Home Assistant and the network. This checkbox does not test hardware. Leave both roles disabled if you cannot verify these conditions."
+          "confirm_device_cutoff": "Verify the refill output can fail OFF without Home Assistant or the network. This does not test hardware. An unchanged verified refill switch does not need reconfirmation.",
+          "confirm_alarm_cutoff": "This verifies only the alarm output and does not grant refill control. An unchanged verified alarm switch does not need reconfirmation."
         }
       },
       "confirm_remove": {
@@ -164,8 +168,8 @@
       "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m. Graph scale must be positive.",
       "low_alarm_enabled_requires_threshold": "Set a low-level threshold before enabling this alarm.",
       "high_alarm_enabled_requires_threshold": "Set a high-level threshold before enabling this alarm.",
-      "one_manual_tank": "Decommission the other tank before commissioning this tank.",
       "cutoff_required": "Verify the exclusive physical mapping and independent device cutoff before enabling control.",
+      "old_output_isolation_required": "Physically isolate the previous output and confirm that it cannot energize. The replacement's OFF report does not prove this.",
       "registered_output_required": "Select an enabled, registered switch. Known virtual or grouped switches cannot be used.",
       "registered_source_required": "Refill requires an enabled, registered level sensor.",
       "shared_source": "The level source is already referenced by another tank. Verify the physical mapping first.",
@@ -183,7 +187,8 @@
       "readback_required": "The write could not be confirmed and the old settings will not be reapplied. Keep the device-side cutoff engaged and check the controller status before trying again.",
       "configuration_changed": "The configuration changed while this form was open. Open Configure again and retry.",
       "manual_outputs_unsettled": "Stop manual controls and wait for OFF feedback and any outstanding commands before editing.",
-      "auto_enabled": "Switch affected tanks back to manual and verify their outputs are off before changing bindings or removing tanks.",
+      "auto_enabled": "Physical automatic outputs are still selected. Switch those tanks to Manual and verify OFF before changing tank or zone settings so reloading cannot resume them.",
+      "manual_output_not_off": "A newly verified output has not reported OFF. Verify that it is safely off at the device and wait for Home Assistant to report OFF before submitting again.",
       "auto_off_unconfirmed": "OFF feedback from the original output could not be confirmed. The policy may already be saved, but the output cannot start automatically. Check the equipment and its independent cutoff, then reopen this form to check the saved policy.",
       "auto_policy_manual_required": "Switch this tank to manual and confirm its outputs are off before enabling another automatic output. Automatic refill still requires independent cutoff protection.",
       "invalid_target": "The selected zone or tank does not exist.",

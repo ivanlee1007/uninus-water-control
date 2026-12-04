@@ -27,13 +27,19 @@ from .topology_lifecycle import (
     MARK,
     MAX_RUNTIME_SECONDS,
     VERSION as TOPOLOGY_VERSION,
+    _valid_output_identity,
     enrollment_fence,
+    labels_only,
+    manual_rows,
+    pack_manual,
     request_enrollment,
     valid_witness,
     witness,
 )
 
 LEVEL_SENSOR = "level_sensor"
+_CUTOFF_ACK = {"refill": "confirm_device_cutoff", "alarm": "confirm_alarm_cutoff"}
+_ISOLATION_ACK = {role: f"confirm_old_{role}_isolated" for role in ROLES}
 ENTITY_FIELDS = {LEVEL_SENSOR: "sensor", "refill_switch": "switch", "alarm_switch": "switch"}
 _ZONE_ALARM_LEVELS = {"low": "alarm_lower_m", "high": "high_alarm_upper_m"}
 _ALARM_LEVEL_SLIDER = {"min": 0, "max": 5, "step": 0.05, "mode": "slider", "unit_of_measurement": "m"}
@@ -146,12 +152,14 @@ class _BindingSuggestions:
     """Fence every selector default, including passive outputs and error echoes."""
 
     def __init__(self) -> None:
-        self._shown: dict[str, str | None] = {}
+        self._shown: dict[str, tuple | None] = {}
+        self._cutoff_candidates: dict[str, tuple] = {}
+        self._cutoff_identities: set[tuple] = set()
 
     @staticmethod
-    def _row_id(registry: er.EntityRegistry, source: str) -> str | None:
+    def _identity(registry: er.EntityRegistry, source: str) -> tuple | None:
         row = registry.async_get(source)
-        return row.id if row is not None else None
+        return tuple(registry_identity(row)) if row is not None else None
 
     def form_input(
         self, hass: HomeAssistant, user_input: dict | None, defaults: dict | None = None
@@ -163,18 +171,34 @@ class _BindingSuggestions:
             errors = _field_errors(hass, user_input)
             for field in ENTITY_FIELDS:
                 selected = user_input.get(field)
-                if selected and selected in self._shown and self._shown[selected] != self._row_id(registry, selected):
+                if selected and selected in self._shown and self._shown[selected] != self._identity(registry, selected):
                     # An unchanged default and a deliberate choice of the same
                     # string are indistinguishable. Retain the first identity.
                     errors[field] = "level_source_changed" if field == LEVEL_SENSOR else "output_source_changed"
                     values[field] = (defaults or {}).get(field)
+                cutoff = _CUTOFF_ACK.get(field.removesuffix("_switch"))
+                if (selected and cutoff is not None and user_input.get(cutoff) is True
+                        and (current := self._identity(registry, selected)) is not None
+                        and (current not in self._cutoff_identities
+                             or self._cutoff_candidates.get(selected, current) != current)):
+                    errors[field] = "output_source_changed"
+                    values[field] = None
         return values, errors
+
+    def capture_cutoff_candidates(self, registry: er.EntityRegistry) -> None:
+        # Native EntitySelector candidates can include switches that were not a
+        # suggested default. A confirmation cannot follow an existing name to
+        # a different physical identity while the Options form is open.
+        for entity_id, row in registry.entities.items():
+            if row.domain == "switch":
+                identity = self._cutoff_candidates.setdefault(entity_id, tuple(registry_identity(row)))
+                self._cutoff_identities.add(identity)
 
     def capture(self, registry: er.EntityRegistry, values: dict) -> None:
         """Record what the form will show, after all submission checks."""
         for field in ENTITY_FIELDS:
             if suggested := values.get(field):
-                row_id = self._row_id(registry, suggested)
+                row_id = self._identity(registry, suggested)
                 if self._shown.setdefault(suggested, row_id) != row_id:
                     values[field] = None
 
@@ -223,6 +247,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._target_label: str
         self._binding_suggestions = _BindingSuggestions()
         self._manual_delta: dict = {}
+        self._isolations = ()
         self._parameter_zone_id: str | None = None
         self._parameter_tank_id: str | None = None
 
@@ -232,6 +257,8 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self.__dict__.pop("_parameter_snapshot", None)
         self.__dict__.pop("_auto_original", None)
         self._binding_suggestions._shown.clear()
+        self._binding_suggestions._cutoff_candidates.clear()
+        self._binding_suggestions._cutoff_identities.clear()
         super().async_remove()
 
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
@@ -435,16 +462,33 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._require_fresh()
         tank = self._require_cutoff_target()
         output, identity = self._cutoff_target
-        if user_input is not None and user_input.get("confirm_device_cutoff") is True:
-            if tank.get(AUTO_REFILL_CUTOFF) == identity:
+        fields = {vol.Required("confirm_device_cutoff", default=False): BooleanSelector()}
+        errors = {}
+        candidates = self._isolation_candidates(tank, ("refill",))
+        if user_input is not None:
+            if user_input.get("confirm_device_cutoff") is not True:
+                errors = {"confirm_device_cutoff": "cutoff_required"}
+            else:
+                errors = self._check_isolations(candidates, {"refill": tuple(identity)}, user_input)
+        if user_input is not None and not errors:
+            rows = dict(manual_rows(self._base_manual))
+            current = rows.get(tank["id"], {})
+            refill = current.get("refill")
+            if (refill and refill.get("output") == identity[0]
+                    and refill.get("source") == tank.get("level_sensor_registry_id")
+                    and refill.get("output_identity") != identity):
+                rows[tank["id"]] = current | {"refill": refill | {"output_identity": identity}}
+                self._manual_delta = {"manual": pack_manual(rows)}
+            if tank.get(AUTO_REFILL_CUTOFF) == identity and not self._manual_delta:
                 return self.async_create_entry(data=None)
             tank[AUTO_REFILL_CUTOFF] = identity
             return await self._commit_owned_inventory() if self._owned else await self._commit_legacy_inventory()
+        for candidate in candidates:
+            fields[vol.Optional(_ISOLATION_ACK[candidate.name])] = BooleanSelector()
         return self.async_show_form(
             step_id="confirm_auto_refill_cutoff",
             description_placeholders={"target": self._target_label, "output": output},
-            data_schema=vol.Schema({vol.Required("confirm_device_cutoff", default=False): BooleanSelector()}),
-            errors={"confirm_device_cutoff": "cutoff_required"} if user_input is not None else {},
+            data_schema=vol.Schema(fields), errors=errors,
         )
 
     async def async_step_save_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
@@ -579,20 +623,41 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         return actor
 
     @staticmethod
-    def _require_settled(entry: ConfigEntry) -> None:
+    def _require_settled(entry: ConfigEntry, isolations=()) -> None:
         runtime = getattr(entry, "runtime_data", None)
-        if runtime and (runtime.retiring or any(not role.closed for role in runtime.roles.values())):
+        if runtime and (runtime.retiring
+                        or any(runtime.roles.get((role.tank_id, role.name)) is not role
+                               or not role.can_confirm_isolation for role in isolations)
+                        or any(not role.can_release and role not in isolations for role in runtime.roles.values())):
             raise AbortFlow("manual_outputs_unsettled")
+
+    def _isolation_candidates(self, tank, roles=ROLES):
+        owner = self._base_owner
+        if tank is None or owner is None:
+            return ()
+        return tuple(role for name in roles if (role := owner.roles.get((tank["id"], name))) is not None
+                     and role.can_confirm_isolation)
+
+    def _check_isolations(self, candidates, next_proofs, values):
+        replacing = tuple(role for role in candidates if next_proofs.get(role.name)
+                          and next_proofs[role.name] != role.binding.output_identity)
+        errors = {_ISOLATION_ACK[role.name]: "old_output_isolation_required" for role in replacing
+                  if values.get(_ISOLATION_ACK[role.name]) is not True}
+        if not errors:
+            self._isolations = replacing
+        return errors
 
     async def _commit_legacy_inventory(self) -> ConfigFlowResult:
         entry = self._require_fresh()
+        if self._rename_without_reload():
+            return await self._commit_labels()
         settings = getattr(getattr(entry, "runtime_data", None), "settings", None)
         if settings is None:
             # User-disabled legacy entries have no active numeric writer. Read
             # the SAME Store without writing/activating an owner, then recheck
             # disabled admission and native CAS before one Options transaction.
             reader = Settings(self.hass, entry)
-            source = reader.source_snapshot(self._zones)
+            source = reader.source_snapshot(self._zones, exact=True)
             try:
                 data = await reader.async_read()
             except SettingsError as err:
@@ -601,7 +666,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             self._require_fresh()
             if (entry.state is not ConfigEntryState.NOT_LOADED or not entry.disabled_by
                     or getattr(entry, "runtime_data", None) is not None
-                    or reader.source_snapshot(self._zones) != source
+                    or reader.source_snapshot(self._zones, exact=True) != source
                     or binding_errors(er.async_get(self.hass), self._original_zones, self._zones)):
                 raise AbortFlow("configuration_changed")
             return self._commit(reader.legacy_provenance(self._zones, data))
@@ -610,7 +675,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         # the draft. Serialize cutoff confirmation; keep rebind fail-fast.
         if not cutoff_confirmation and settings.lock.locked():
             raise AbortFlow("configuration_changed")
-        source = settings.source_snapshot(self._zones)
+        source = settings.source_snapshot(self._zones, exact=True)
         try:
             async with settings.lock:
                 settings.require_live()
@@ -620,10 +685,18 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 await self._authorize_parameters()
                 settings.require_live()
                 self._require_fresh()
-                self._require_settled(entry)
-                if data != settings.data or settings.source_snapshot(self._zones) != source:
+                self._require_settled(entry, self._isolations)
+                if data != settings.data or settings.source_snapshot(self._zones, exact=True) != source:
                     raise AbortFlow("configuration_changed")
                 if binding_errors(er.async_get(self.hass), self._original_zones, self._zones):
+                    raise AbortFlow("configuration_changed")
+                try:
+                    await settings.async_guard_native_reload()
+                except SettingsError as err:
+                    raise AbortFlow(str(err)) from err
+                await self._authorize_parameters()
+                self._require_fresh()
+                if settings.source_snapshot(self._zones, exact=True) != source:
                     raise AbortFlow("configuration_changed")
                 # The bridge and new bindings are one native Options image.
                 # No numeric write, no two-file commit or rollback is implied.
@@ -638,36 +711,61 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         entry = self._require_fresh()
         if self._owned:
             raise AbortFlow("topology_writer_unavailable")
-        self._require_settled(entry)
+        self._require_settled(entry, self._isolations)
         if self._operation == AUTO_REFILL_CUTOFF:
             self._require_cutoff_target()
-        if (manual := self._base_options.get("manual")) and not any(
-            tank["id"] == manual["tank_id"] for zone in self._zones for tank in zone["tanks"]
-        ):
-            self._manual_delta = {"manual": {}}
+        manual = self._next_manual()
         if entry.disabled_by and self._operation in ("remove_zone", "remove_tank"):
             # Disabled entries do not set up on reload. Read only the committed
             # native options on the next loop turn, never this private draft.
             self.hass.loop.call_soon(async_prune_disabled_levels, self.hass, entry)
-        options = {**self._base_options, "zones": self._zones} | self._manual_delta
-        if (runtime := getattr(entry, "runtime_data", None)) is not None:
-            try:
-                runtime.settings._protect_automatic_topology({"zones": self._zones, "manual": options.get("manual", {})})
-            except SettingsError as err:
-                raise AbortFlow("auto_enabled") from err
+        options = {**self._base_options, "zones": self._zones}
+        if manual != self._base_manual:
+            options["manual"] = manual
+        runtime = getattr(entry, "runtime_data", None)
+        settings = runtime.settings if runtime is not None else Settings(self.hass, entry)
+        try:
+            settings._protect_automatic_topology({"zones": self._zones, "manual": manual})
+            settings.require_new_manual_outputs_off(self._zones, manual)
+        except SettingsError as err:
+            raise AbortFlow(str(err)) from err
         options.pop(LEGACY_PROVENANCE, None)
         if provenance:
             options[LEGACY_PROVENANCE] = provenance
+        for role in self._isolations:
+            role.confirm_isolation()
         return self.async_create_entry(data=options)
+
+    def _next_manual(self):
+        manual = self._manual_delta.get("manual", self._base_manual)
+        rows = manual_rows(manual)
+        live = {t["id"] for z in self._zones for t in z["tanks"]}
+        return pack_manual({ident: saved for ident, saved in rows.items() if ident in live}) if rows.keys() - live else manual
+
+    def _rename_without_reload(self):
+        return (self._operation in ("edit_zone", "edit_tank") and self._base_owner is not None
+                and any(role.startup_identity_missing for role in self._base_owner.roles.values())
+                and self._next_manual() == self._base_manual
+                and labels_only(self._original_zones, self._zones))
+
+    async def _commit_labels(self):
+        try:
+            await asyncio.shield(self.hass.async_create_task(self._base_owner.settings.async_edit_labels(
+                self._zones, self._authorize_parameters, self._require_fresh), "water native label edit"))
+        except SettingsError as err:
+            reason = str(err)
+            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required")
+                            else "topology_writer_unavailable") from err
+        return self.async_create_entry(data=None)
 
     async def _commit_owned_inventory(self) -> ConfigFlowResult:
         entry = self._require_fresh()
-        self._require_settled(entry)
+        if self._rename_without_reload():
+            return await self._commit_labels()
+        self._require_settled(entry, self._isolations)
         settings = entry.runtime_data.settings
-        source = settings.source_snapshot(self._zones)
-        manual = self._manual_delta.get("manual", self._base_manual)
-        if manual and not any(t["id"] == manual["tank_id"] for z in self._zones for t in z["tanks"]):
-            manual = {}
+        source = settings.source_snapshot(self._zones, exact=True)
+        manual = self._next_manual()
 
         async def authorize():
             actor = self._native_actor()
@@ -678,18 +776,22 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
         def admitted():
             self._require_fresh()
-            self._require_settled(entry)
+            self._require_settled(entry, self._isolations)
             if self._operation == AUTO_REFILL_CUTOFF:
                 self._require_cutoff_target()
-            if settings.source_snapshot(self._zones) != source:
+            if settings.source_snapshot(self._zones, exact=True) != source:
                 raise AbortFlow("configuration_changed")
+
+        def isolate():
+            for role in self._isolations:
+                role.confirm_isolation()
 
         try:
             await asyncio.shield(self.hass.async_create_task(settings.async_edit_topology(
-                self._zones, manual, self._base_settings_generation, authorize, admitted), "water protected tank edit"))
+                self._zones, manual, self._base_settings_generation, authorize, admitted, isolate), "water protected tank edit"))
         except SettingsError as err:
             reason = str(err)
-            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required", "auto_enabled")
+            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required", "auto_enabled", "manual_output_not_off")
                             else "topology_writer_unavailable") from err
         return self.async_create_entry(data=None)
 
@@ -812,49 +914,63 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 field = f"{role}_switch"
                 defaults[field] = binding_source(registry, tank, field)
         values, errors = self._binding_suggestions.form_input(self.hass, user_input, defaults)
-        manual = self._base_manual
-        manual_delta = {}
-        if tank is not None and user_input is not None and not errors:
-            manual_delta, errors = self._commission(registry, tank, user_input, manual)
+        saved = manual_rows(self._base_manual).get(tank["id"], {}) if tank else {}
+        candidates = self._isolation_candidates(tank)
         if user_input is not None and not errors:
             edited = new_tank(registry, user_input, tank["id"] if tank else None)
             if tank is not None and "thresholds" in tank:
                 edited["thresholds"] = tank["thresholds"]
-            if (tank is not None and (proof := tank.get(AUTO_REFILL_CUTOFF)) is not None
-                    and (output_id := edited.get("refill_switch_registry_id"))
-                    and (row := output_row(registry, output_id)) is not None and proof == registry_identity(row)):
-                edited[AUTO_REFILL_CUTOFF] = proof
+            if (tank is not None and (output_id := edited.get("refill_switch_registry_id"))
+                    and _valid_output_identity(proof := tank.get(AUTO_REFILL_CUTOFF), output_id)):
+                row = output_row(registry, output_id)
+                if user_input.get(_CUTOFF_ACK["refill"]) is not True or (row and proof == registry_identity(row)):
+                    edited[AUTO_REFILL_CUTOFF] = proof
             proposed = deepcopy(self._zones)
             if index is None:
                 proposed[self._zone_index]["tanks"].append(edited)
             else:
                 proposed[self._zone_index]["tanks"][index] = edited
-            errors = {field: error for (_, field), error in binding_errors(
-                registry, self._original_zones, proposed).items()}
-        if user_input is not None and not errors:
-            self._manual_delta = manual_delta
-            self._zones = proposed
-            return None
-        # Any rejected submission, including cutoff confirmation, can echo a
-        # newly selected entity. Capture identities only once rendering is known.
+            if (duplicate := binding_errors(registry, self._original_zones, proposed)):
+                # Report the selected tank's own field, rather than a sibling's
+                # field, when two roles on one tank or two tanks share an output.
+                errors = {field: error for (ident, field), error in duplicate.items() if ident == edited["id"]}
+                if not errors:
+                    errors = {field: error for (_, field), error in duplicate.items()}
+            else:
+                commissioned, errors = self._commission(registry, edited, user_input, saved, proposed)
+            if not errors:
+                errors = self._check_isolations(candidates, {
+                    name: tuple(commissioned.get(name, {}).get("output_identity", ())) for name in ROLES
+                }, user_input)
+            if not errors:
+                records = dict(manual_rows(self._base_manual))
+                if commissioned:
+                    records[edited["id"]] = commissioned
+                else:
+                    records.pop(edited["id"], None)
+                self._manual_delta = {"manual": pack_manual(records)}
+                self._zones = proposed
+                return None
+        # A rejected submission can echo a new selection; snapshot what is shown.
         self._binding_suggestions.capture(registry, values)
-
+        self._binding_suggestions.capture_cutoff_candidates(registry)
         fields = _tank_fields(values)
-        if tank is not None:
-            show_saved_commissioning = user_input is None and manual.get("tank_id") == tank["id"]
-            for role in ROLES:
-                field = f"commission_{role}"
-                enabled = bool(manual.get(role)) if show_saved_commissioning else values.get(field, False)
-                fields[vol.Optional(field, description={"suggested_value": enabled})] = BooleanSelector()
-                seconds = f"{role}_max_runtime_seconds"
-                saved = (manual.get(role) or {}).get("max_runtime_seconds", DEFAULT_SECONDS)
-                fields[vol.Optional(seconds, description={"suggested_value": values.get(seconds, saved)})] = (
-                    NumberSelector({
-                        "min": 1, "max": MAX_RUNTIME_SECONDS[role], "step": 1,
-                        "mode": "box", "unit_of_measurement": "s",
-                    })
-                )
-            fields[vol.Optional("confirm_device_cutoff")] = BooleanSelector()
+        fields[vol.Optional("commission_alarm", description={
+            "suggested_value": values.get("commission_alarm", bool(saved.get("alarm")) if user_input is None else False),
+        })] = BooleanSelector()
+        for role in ROLES:
+            seconds = f"{role}_max_runtime_seconds"
+            limit = (saved.get(role) or {}).get("max_runtime_seconds", DEFAULT_SECONDS)
+            fields[vol.Optional(seconds, description={"suggested_value": values.get(seconds, limit)})] = (
+                NumberSelector({
+                    "min": 1, "max": MAX_RUNTIME_SECONDS[role], "step": 1,
+                    "mode": "box", "unit_of_measurement": "s",
+                })
+            )
+        for field in _CUTOFF_ACK.values():
+            fields[vol.Optional(field)] = BooleanSelector()
+        for candidate in candidates:
+            fields[vol.Optional(_ISOLATION_ACK[candidate.name])] = BooleanSelector()
         return self.async_show_form(
             step_id="save_tank",
             description_placeholders={"target": self._target_label},
@@ -862,48 +978,70 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             errors=errors,
         )
 
-    def _commission(self, registry, tank, values, manual):
+    def _commission(self, registry, tank, values, saved, zones):
         tank_id = tank["id"]
-        requested = [role for role in ROLES if values.get(f"commission_{role}") is True]
-        if not requested:
-            return ({"manual": {}} if manual.get("tank_id") == tank_id else {}), {}
-        if manual and manual.get("tank_id") != tank_id:
-            return {}, {f"commission_{role}": "one_manual_tank" for role in requested}
-        if values.get("confirm_device_cutoff") is not True:
-            return {}, {"confirm_device_cutoff": "cutoff_required"}
-        proposed = new_tank(registry, values, tank_id)
-        zones = [
-            dict(zone, tanks=[proposed if t["id"] == tank_id else t for t in zone["tanks"]]) for zone in self._zones
-        ]
-        settings = {"tank_id": tank_id}
-        for role in requested:
+        settings = {}
+        for role in ROLES:
             field = f"{role}_switch"
-            entity_id = values.get(field, "")
-            output = output_row(registry, entity_id)
+            cutoff = _CUTOFF_ACK[role]
+            confirmed = values.get(cutoff) is True
+            previous = saved.get(role) or {}
+            output_id = tank.get(f"{field}_registry_id")
+            source_id = tank.get("level_sensor_registry_id") if role == "refill" else None
+            same_output = bool(previous and previous.get("cutoff_confirmed") is True and previous.get("output") == output_id)
+            same = same_output and previous.get("source") == source_id
+            if role == "alarm":
+                if values.get("commission_alarm", bool(previous)) is not True:
+                    continue
+                if not (confirmed or same):
+                    return {}, {cutoff: "cutoff_required"}
+            elif not tank.get(field):
+                continue
+            elif not (confirmed or same_output or AUTO_REFILL_CUTOFF in tank):
+                if values.get("refill_max_runtime_seconds", DEFAULT_SECONDS) != DEFAULT_SECONDS:
+                    return {}, {cutoff: "cutoff_required"}
+                continue  # A passive binding does not grant control.
+            seconds_field = f"{role}_max_runtime_seconds"
+            seconds = values.get(seconds_field, previous.get("max_runtime_seconds", DEFAULT_SECONDS) if same_output else DEFAULT_SECONDS)
+            if not float(seconds).is_integer():
+                return {}, {seconds_field: "whole_seconds_required"}
+            if role == "refill" and not previous and not confirmed and seconds == DEFAULT_SECONDS:
+                # A pre-existing output cutoff already provides default refill
+                # eligibility where the level source qualifies. A metadata-only
+                # save must not force commissioning on a monitoring-only tank.
+                continue
+            # An unrelated edit can preserve an unchanged, currently unavailable
+            # binding; it must not manufacture fresh proof or ownership.
+            if same and not confirmed:
+                settings[role] = previous | {"max_runtime_seconds": int(seconds)}
+                continue
+            output = output_row(registry, output_id) if output_id else None
             if output is None:
                 return {}, {field: "registered_output_required"}
-
             if output_conflicts(registry, zones, tank_id, role, output):
                 return {}, {field: "shared_output"}
-            source_id = None
             if role == "refill":
-                source = registry.async_get(values[LEVEL_SENSOR])
-                if source is None or source.disabled_by:
+                source = registry.async_get(source_id) if source_id else None
+                if source is None or source.domain != "sensor" or source.platform == DOMAIN or source.disabled_by:
                     return {}, {LEVEL_SENSOR: "registered_source_required"}
                 if source_conflicts(zones, tank_id, source):
                     return {}, {LEVEL_SENSOR: "shared_source"}
-                source_id = source.id
-            seconds_field = f"{role}_max_runtime_seconds"
-            seconds = values.get(seconds_field, DEFAULT_SECONDS)
-            if not float(seconds).is_integer():
-                return {}, {seconds_field: "whole_seconds_required"}
+            if same_output and not confirmed:
+                proof = previous.get("output_identity")
+                if proof is not None and proof != registry_identity(output):
+                    return {}, {cutoff: "cutoff_required"}
+                # Cutoff proof describes the unchanged output. The replacement
+                # level source was separately revalidated above; keep its cap.
+                settings[role] = previous | {"source": source_id, "max_runtime_seconds": int(seconds)}
+                continue
             settings[role] = {
                 "output": output.id,
                 "source": source_id,
                 "cutoff_confirmed": True,
                 "max_runtime_seconds": int(seconds),
+                "output_identity": registry_identity(output),
             }
-        return {"manual": settings}, {}
+        return settings, {}
 
     async def async_step_confirm_remove(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._confirm_remove(user_input)

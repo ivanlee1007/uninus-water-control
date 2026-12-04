@@ -120,7 +120,9 @@ class TestAuditManualNames(IsolatedAsyncioTestCase):
                 for row in rows:
                     self.registry.async_update_entity(row.entity_id, name=custom)
                 await self.hass.async_block_till_done()
-            owner.labels.update(zone=f'Changed zone {index}', tank=f'Changed tank {index}')
+            owner.zones = [{**zone, 'name': f'Changed zone {index}', 'tanks': [
+                {**tank, 'name': f'Changed tank {index}'} for tank in zone['tanks']
+            ]} for zone in owner.zones]
             await sensor.async_reconcile_settings(self.hass, self.entry, owner.settings)
             await self.hass.async_block_till_done()
             for initial in rows:

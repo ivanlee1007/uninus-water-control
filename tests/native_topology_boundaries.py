@@ -42,7 +42,7 @@ async def run(root, entry_id):
         await hass.async_start()
         assert await bank.async_setup(entry_id)
         owner = entry.runtime_data
-        role = owner.roles['refill']
+        role = owner.roles[(owner.settings.manual['tank_id'], 'refill')]
         settings = owner.settings
         request, actor = await settings_client(hass, entry)
         other, _ = await settings_client(hass, entry, 'system-users')
@@ -80,7 +80,7 @@ async def run(root, entry_id):
         zones[0]['tanks'][0]['level_sensor'] = binding(third)
         original = image.read_bytes()
         assert (await request('save', **save_request(before, zones)))['error']['code'] == 'protected_topology'
-        assert image.read_bytes() == original and owner.roles['refill'] is role
+        assert image.read_bytes() == original and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role
         zones = editable(before)
         zones[0]['name'] = '同名區'
         zones[0]['tanks'][0]['name'] = '同名桶'
@@ -95,7 +95,7 @@ async def run(root, entry_id):
         assert existing_tank['id'] == first['id'] and added_tank['id'] != first['id']
         assert existing_tank['name'] == added_tank['name'] == '同名桶'
         assert projection(first['id']).attributes['uninus_water_dashboard']['zone']['name'] == '同名區'
-        assert projection(added_tank['id']).state == '0.6' and owner.roles['refill'] is role and role.can_start()
+        assert projection(added_tank['id']).state == '0.6' and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role and role.can_start()
         assert (await request('save', **compare(before), changes={}))['error']['code'] == 'stale_revision'
 
         # The saved name belongs to a different switch after rename/reuse. An
@@ -137,7 +137,7 @@ async def run(root, entry_id):
         physical = json.loads(image.read_bytes())['data']['topology']['zones'][1]['tanks'][0]
         assert (physical['refill_switch'], physical['refill_switch_registry_id']) == (reused.entity_id, switched.id)
         assert (physical['alarm_switch'], physical['alarm_switch_registry_id']) == (reused.entity_id, reused.id)
-        assert owner.roles['refill'] is role and role.can_start() and not calls
+        assert owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role and role.can_start() and not calls
         saved = accepted['result']
 
         zones = editable(saved)
@@ -191,7 +191,7 @@ async def run(root, entry_id):
             result = await task
         assert result['success'], result
         assert not projection(added_tank['id']) and len(json.loads(image.read_bytes())['data']['topology']['zones']) == 1
-        assert entry.runtime_data is owner and owner.roles['refill'] is role and role.can_start()
+        assert entry.runtime_data is owner and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role and role.can_start()
 
         # Lose the acknowledgement after the real write, before any registry/state
         # publication; fresh authenticated Get must reconcile without a second write.
@@ -219,7 +219,7 @@ async def run(root, entry_id):
             assert writes.call_count == 1
         assert recovered['zones'][0]['name'] == '讀回復原'
         assert projection(first['id']).attributes['uninus_water_dashboard']['zone']['name'] == '讀回復原'
-        assert entry.runtime_data is owner and owner.roles['refill'] is role and role.can_start()
+        assert entry.runtime_data is owner and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role and role.can_start()
 
         policy = await request('save', **compare(recovered), changes={'zones': [
             {'id': recovered['zones'][0]['id'], 'alarm': [1.6, 45]}
@@ -251,7 +251,7 @@ async def run(root, entry_id):
         zones[0]['tanks'].append(add(replacement, name='監看桶'))
         accepted = await request('save', **save_request(active, zones))
         assert accepted['success'], accepted
-        assert role is owner.roles['refill'] and role.actual == 'on' and role._runtime_timer is command_timer
+        assert role is owner.roles[(owner.settings.manual['tank_id'], 'refill')] and role.actual == 'on' and role._runtime_timer is command_timer
         assert settings.platforms['binary_sensor'].entities[alarm_id] is alarm
         assert hass.states.get(alarm_id).state == 'on'
         assert calls == [['turn_on', 'switch.probe_output']]

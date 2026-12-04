@@ -89,7 +89,7 @@ async def cold(root, entry_id, mode):
         assert module.is_relative_to(root)
         assert module.read_bytes() == (migration.legacy.SOURCE / '__init__.py').read_bytes()
         result = {'status': await status(hass, entry), 'state': entry.state.name,
-                  'roles': sorted(entry.runtime_data.roles) if entry.state is ConfigEntryState.LOADED else [],
+                  'roles': sorted(name for _, name in entry.runtime_data.roles) if entry.state is ConfigEntryState.LOADED else [],
                   'rows': sorted((r.unique_id, r.id, r.entity_id) for r in er.async_entries_for_config_entry(er.async_get(hass), entry_id)),
                   'active_buttons': sorted(s.entity_id for s in hass.states.async_all('button') if s.state != 'unavailable')}
         if mode in ('readback_unavailable', 'prepare'):
@@ -296,7 +296,7 @@ class TestNativeEnrollmentRecovery(IsolatedAsyncioTestCase):
         entry = await self.setup_controller(level_sensor=source.entity_id, refill_switch=output.entity_id)
         tank = entry.data['zones'][0]['tanks'][0]
         await self.saved(await self.edit_tank(entry, tank['id']), tank_name='Storage', level_sensor=source.entity_id,
-                         refill_switch=output.entity_id, commission_refill=True, confirm_device_cutoff=True)
+                         refill_switch=output.entity_id, confirm_device_cutoff=True)
         request, _ = await settings_client(self.hass, entry)
         get = await request('get')
         assert (await request('save', **compare(get['result']), changes={'tanks': [{'id': tank['id'], 'scale_max_m': 6}]}))['success']
@@ -336,7 +336,7 @@ class TestNativeEnrollmentRecovery(IsolatedAsyncioTestCase):
         entry = await self.setup_controller(level_sensor=source.entity_id, refill_switch=output.entity_id)
         tank = entry.data['zones'][0]['tanks'][0]
         await self.saved(await self.edit_tank(entry, tank['id']), tank_name='Storage', level_sensor=source.entity_id,
-                         refill_switch=output.entity_id, commission_refill=True, confirm_device_cutoff=True)
+                         refill_switch=output.entity_id, confirm_device_cutoff=True)
         root = Path(self.hass.config.config_dir)
         image = root / '.storage' / f'{DOMAIN}.settings.{entry.entry_id}'
         core = image.with_name('core.config_entries')

@@ -653,7 +653,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_register("switch", "turn_off", confirmed_off)
         await self.save(await self.select("edit_tank", tank_id=self.tank),
                         tank_name="Storage", level_sensor=self.probe, refill_switch=output,
-                        commission_refill=True, confirm_device_cutoff=True)
+                        confirm_device_cutoff=True)
         await self.save(await self.scale(), scale_max_m=3)
         await self.save(await self.thresholds(), **REFILL, alarm_lower_m=1, alarm_delay_seconds=3)
         await self.save(await self.scale())
@@ -1059,7 +1059,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             self.hass.states.async_set(row.entity_id, "off")
         await self.save(
             await self.select("edit_tank", tank_id=self.tank), tank_name="Storage", level_sensor=self.probe,
-            commission_refill=True, commission_alarm=True, confirm_device_cutoff=True, **switches,
+            commission_alarm=True, confirm_alarm_cutoff=True, confirm_device_cutoff=True, **switches,
         )
         manual = self.entry.options["manual"]
         buttons = [self.entity("button", f"{role}_start") for role in ("refill", "alarm")]
