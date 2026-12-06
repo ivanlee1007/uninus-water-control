@@ -147,31 +147,85 @@ const STYLE = `
     min-height:44px; border:0; border-radius:5px; background:transparent; cursor:pointer;
   }
   .level:hover .value { text-decoration:underline; }
-  .vessel { position:relative; display:grid; align-items:end; overflow:hidden; width:70px; height:88px; flex:none;
-    border:2px solid #648e94; border-radius:9px; background:linear-gradient(90deg,#9ebfc3,#f0f8f8 19%,#deebeb 62%,#a9c6ca);
-    box-shadow:inset 0 2px 1px #dcecec,0 2px 2px #49777c30; }
-  .vessel::before { content:''; position:absolute; inset:0 4px auto; height:6px; z-index:3;
-    border-radius:50%; border-top:2px solid #a6c5c8; pointer-events:none; }
-  .vessel::after { content:''; position:absolute; inset:6% auto 6% 6%; width:2px; border-radius:2px;
-    background:#ffffff75; pointer-events:none; }
-  .water { position:relative; width:100%; background:linear-gradient(90deg,#0c768b,#4abec6 22%,#20a9b7 68%,#087486);
-    transition:height .7s cubic-bezier(.2,.7,.25,1); overflow:hidden; }
-  .water.full { background:linear-gradient(90deg,#087955,#2bc793 24%,#10ae7a 68%,#087955); }
-  .water.alert { background:linear-gradient(90deg,#b53642,#f8878a 24%,#ee6166 68%,#be4149); }
-  .ripple { position:absolute; left:-3%; top:-2px; width:106%; height:5px; border-radius:50%; background:#92e7e4;
-    animation:water-ripple 3s ease-in-out infinite alternate; }
-  .water.full .ripple { background:#abefcf; }
-  .water.alert .ripple { background:#ffc0c1; }
-  @keyframes water-ripple { to { transform:translateX(2px) scaleX(.94); } }
-  .water.running::before { content:''; position:absolute; top:0; bottom:0; width:46%; z-index:2;
-    background:linear-gradient(90deg,transparent,rgba(255,255,255,.42),transparent); animation:water-shimmer 1.6s linear infinite; }
-  .water.running::after { content:''; position:absolute; inset:0; z-index:1;
-    background-image:radial-gradient(circle 2.5px at 30% 70%,rgba(255,255,255,.75) 0 2.5px,transparent 3px),
-                     radial-gradient(circle 1.8px at 65% 55%,rgba(255,255,255,.65) 0 1.8px,transparent 2.2px),
-                     radial-gradient(circle 2.2px at 45% 35%,rgba(255,255,255,.6) 0 2.2px,transparent 2.6px);
-    background-size:36px 28px,30px 24px,42px 32px; animation:water-bubbles 2.4s linear infinite; }
-  @keyframes water-shimmer { from { transform:translateX(-110%); } to { transform:translateX(110%); } }
-  @keyframes water-bubbles { from { background-position:0 0,0 0,0 0; } to { background-position:0 -28px,0 -24px,0 -32px; } }
+  /* 方案 B glass cylinder: vessel keeps the shipped 70×88 (62×66) footprint.
+     Layering: vclip (cylinder clip) > water (caustics/stripes pseudo-elements,
+     bubbles, ripple = perspective surface with vortex/splash rings) < sheen
+     reflection < rim < pour stream < threshold markers. The .ripple class
+     keeps its name and animation contract (frontend tests key off it). */
+  .vessel { --level:0%;
+    position:relative; display:block; width:70px; height:88px; flex:none;
+    border:1.6px solid #86a9af; border-radius:50%/9px;
+    background:linear-gradient(180deg,#f8fcfc,#edf4f5);
+    box-shadow:0 4px 10px rgba(30,60,70,.14),inset 0 1px 3px rgba(255,255,255,.65); }
+  .vclip { position:absolute; inset:0; border-radius:inherit; overflow:hidden; z-index:1; }
+  .water { --vt:#4abec6; --vm:#20a9b7; --vd:#0c768b;
+    position:absolute; left:0; right:0; bottom:0;
+    background:linear-gradient(180deg,var(--vt),var(--vm) 42%,var(--vd));
+    transition:height .7s cubic-bezier(.2,.7,.25,1); }
+  .water.full { --vt:#2bc793; --vm:#10ae7a; --vd:#087955; }
+  .water.alert { --vt:#f8878a; --vm:#ee6166; --vd:#b53642; }
+  .water::before { content:''; position:absolute; inset:0; mix-blend-mode:screen; opacity:.45;
+    background:radial-gradient(circle 10px at 34% 42%,rgba(255,255,255,.34),transparent 66%),
+               radial-gradient(circle 8px at 68% 66%,rgba(255,255,255,.26),transparent 66%),
+               radial-gradient(circle 13px at 50% 88%,rgba(255,255,255,.2),transparent 66%);
+    animation:caustic-drift 7s ease-in-out infinite alternate; }
+  @keyframes caustic-drift { to { transform:translate(3px,-4px) scale(1.05); } }
+  .water::after { content:''; position:absolute; inset:0; opacity:0; transition:opacity .3s;
+    background:repeating-linear-gradient(180deg,transparent 0 9px,rgba(255,255,255,.15) 9px 12px); }
+  .water.running::after { opacity:1; animation:flow-rise .75s linear infinite; }
+  @keyframes flow-rise { to { background-position:0 -24px; } }
+  .bub { position:absolute; left:26%; bottom:2%; width:3.6px; height:3.6px; border-radius:50%; opacity:0;
+    background:radial-gradient(circle at 35% 35%,rgba(255,255,255,.95),rgba(255,255,255,.3) 65%,transparent 75%);
+    animation:bub-rise 2.6s linear infinite; animation-play-state:paused; }
+  .bub.b2 { left:60%; width:4.6px; height:4.6px; animation-duration:3.3s; animation-delay:-1.4s; }
+  .water.running .bub { animation-play-state:running; }
+  @keyframes bub-rise {
+    0% { bottom:2%; transform:translateX(0); opacity:0; }
+    12% { opacity:.9; }
+    50% { transform:translateX(3px); }
+    88% { opacity:.5; }
+    100% { bottom:94%; transform:translateX(-2px); opacity:0; } }
+  .ripple { position:absolute; left:0; right:0; top:-6px; height:12px; border-radius:50%; z-index:1;
+    background:radial-gradient(ellipse at 50% 38%,#c9f4f1,var(--vt) 74%);
+    box-shadow:inset 0 -2px 3px rgba(0,0,0,.22),0 1px 0 rgba(255,255,255,.45);
+    animation:surface-sheen 3s ease-in-out infinite alternate;
+    transition:opacity .3s; }
+  .water.full .ripple { background:radial-gradient(ellipse at 50% 38%,#d9f9e8,var(--vt) 74%); }
+  .water.alert .ripple { background:radial-gradient(ellipse at 50% 38%,#ffe3e2,var(--vt) 74%); }
+  @keyframes surface-sheen { to { transform:scaleX(1.02); filter:brightness(1.07); } }
+  .vortex { position:absolute; left:50%; top:50%; width:38px; height:10px; margin:-5px 0 0 -19px; border-radius:50%;
+    background:conic-gradient(from 0deg,rgba(255,255,255,0) 0 35deg,rgba(255,255,255,.6) 65deg,rgba(255,255,255,0) 110deg 175deg,rgba(255,255,255,.5) 205deg,rgba(255,255,255,0) 250deg 360deg);
+    -webkit-mask:radial-gradient(ellipse 62% 62% at 50% 50%,#000 32%,transparent 78%);
+    mask:radial-gradient(ellipse 62% 62% at 50% 50%,#000 32%,transparent 78%);
+    animation:vortex-spin 1.15s linear infinite; opacity:0; transition:opacity .3s; }
+  .water.running .vortex { opacity:1; }
+  @keyframes vortex-spin { to { transform:rotate(360deg); } }
+  .sr { position:absolute; left:50%; top:50%; width:9px; height:3.4px; margin:-1.7px 0 0 -4.5px; border-radius:50%;
+    border:1.3px solid rgba(255,255,255,.9); opacity:0; }
+  .water.running .sr { animation:sr-ping .9s ease-out infinite; }
+  .water.running .sr.s2 { animation-delay:.45s; }
+  @keyframes sr-ping { 0% { transform:scale(.4); opacity:.95; } 100% { transform:scale(2.6); opacity:0; } }
+  .sheen { position:absolute; inset:0; border-radius:inherit; z-index:3; pointer-events:none;
+    background:linear-gradient(90deg,rgba(255,255,255,.5) 2%,rgba(255,255,255,.06) 16%,transparent 40%,transparent 62%,rgba(255,255,255,.05) 84%,rgba(255,255,255,.42) 98%); }
+  .sheen::after { content:''; position:absolute; top:9%; bottom:12%; left:11%; width:1.8px; border-radius:2px; background:rgba(255,255,255,.65); }
+  /* Rim/surface stay inside the padding box: the native verifier asserts
+     .vessel scrollWidth <= clientWidth + 1 (no horizontal overflow). */
+  .rim { position:absolute; left:0; right:0; top:-6.5px; height:14px; border-radius:50%; z-index:4; pointer-events:none;
+    border:1.6px solid #86a9af;
+    background:linear-gradient(180deg,rgba(255,255,255,.62),rgba(255,255,255,.1) 55%,rgba(140,180,188,.22));
+    transition:box-shadow .3s,border-color .3s; }
+  .vessel.running .rim { border-color:#5fc8ec; box-shadow:0 0 9px rgba(0,174,239,.65); }
+  .stream { position:absolute; top:5px; left:50%; margin-left:-1.7px; width:3.4px; z-index:5; overflow:hidden;
+    border-radius:0 0 2px 2px; opacity:0; transition:opacity .25s;
+    background:linear-gradient(180deg,#bfeefc,#39b6e8);
+    height:calc(100% - var(--level) + 3px); max-height:calc(100% - 6px); }
+  .vessel.running .stream { opacity:.95; }
+  .stream::after { content:''; position:absolute; inset:0;
+    background:repeating-linear-gradient(180deg,transparent 0 3px,rgba(255,255,255,.75) 3px 5px,transparent 5px 8px);
+    animation:stream-flow .4s linear infinite; }
+  @keyframes stream-flow { to { background-position:0 8px; } }
+  /* An empty vessel must not show a floating surface ellipse. */
+  .vessel.dry .ripple { opacity:0; }
   .vessel {
     --tick-start:6px; --stem-x:13px;
     --low-tick:clamp(1px, var(--low-mark), 100% - 1px);
@@ -186,13 +240,13 @@ const STYLE = `
   .vessel .low { --ink:#a32938; --tick:var(--low-tick); --badge:var(--low-badge); }
   .vessel .high { --ink:#086352; --tick:var(--high-tick); --badge:clamp(var(--high-badge-min), var(--high-mark), 100% - 9px); }
   .vessel-marker { position:absolute; left:var(--tick-start); width:calc(var(--stem-x) - var(--tick-start) + 1px);
-    height:2px; z-index:4; color:var(--ink); border-top:2px solid; bottom:calc(var(--tick) - 1px); pointer-events:none; }
-  .marker-connector { position:absolute; inset:0; z-index:4; pointer-events:none; }
+    height:2px; z-index:6; color:var(--ink); border-top:2px solid; bottom:calc(var(--tick) - 1px); pointer-events:none; }
+  .marker-connector { position:absolute; inset:0; z-index:6; pointer-events:none; }
   .marker-connector::before,.marker-connector::after { content:''; position:absolute; left:var(--stem-x); background:var(--ink); }
   .marker-connector::before { width:1px; bottom:min(var(--tick), var(--badge));
     height:calc(max(var(--tick), var(--badge)) - min(var(--tick), var(--badge)) + 1px); }
   .marker-connector::after { right:50%; height:1px; bottom:var(--badge); }
-  .marker-label { position:absolute; left:50%; z-index:5; transform:translate(-50%,50%);
+  .marker-label { position:absolute; left:50%; z-index:7; transform:translate(-50%,50%);
     font:700 11px/16px system-ui,sans-serif; font-variant-numeric:tabular-nums; color:white; padding:0 4px;
     border-radius:4px; white-space:nowrap; max-width:100%; box-sizing:border-box;
     bottom:var(--badge); background:var(--ink); }
@@ -205,7 +259,7 @@ const STYLE = `
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
   @keyframes drop-pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.88); opacity:.8; } }
   @keyframes rise-flash { 0% { box-shadow:0 0 0 0 rgba(8,180,238,.55); } 100% { box-shadow:0 0 0 12px rgba(8,180,238,0); } }
-  @media (prefers-reduced-motion: reduce) { .water, .ripple, .water.running::before, .water.running::after, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
+  @media (prefers-reduced-motion: reduce) { .water, .ripple, .water::before, .water::after, .bub, .vortex, .sr, .stream, .stream::after, .rim, .sheen, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
   .reading { min-width:0; font-size:29px; font-weight:800; letter-spacing:-.045em; line-height:1.05; }
   .value { overflow-wrap:anywhere; }
   .reading small { font-size:12.5px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:3px; }
@@ -299,6 +353,10 @@ const STYLE = `
   @container water-console (max-width:480px) {
     button { font-size:13px; }
     .vessel { width:62px; height:66px; }
+    .rim { top:-6px; height:12px; }
+    .ripple { top:-5px; height:10px; }
+    .vortex { width:32px; height:9px; margin:-4.5px 0 0 -16px; }
+    .sr { width:8px; height:3px; margin:-1.5px 0 0 -4px; }
     .marker-label { padding-inline:2px; }
     .reading { font-size:22px; }
     .zone-thresholds-panel { padding:3px 10px 11px; }
@@ -417,13 +475,17 @@ function updateGauge(slot, depth, display, running, config) {
   slot.water.classList.toggle("alert", alert);
   slot.water.classList.toggle("running", running && !alert);
   slot.vessel.classList.toggle("alert", alert);
+  slot.vessel.classList.toggle("running", running && !alert);
   slot.host.classList.toggle("refilling", running);
   if (measurable) {
     const value = Math.min(max, Math.max(0, depth.value));
     slot.vessel.setAttribute("aria-valuemax", max);
     slot.vessel.setAttribute("aria-valuenow", value);
     slot.vessel.setAttribute("aria-label", scaleText(max));
+    slot.vessel.style.setProperty("--level", `${value / max * 100}%`);
     slot.water.style.height = `${value / max * 100}%`;
+    // A near-empty vessel hides the floating surface ellipse (.vessel.dry).
+    slot.vessel.classList.toggle("dry", value <= 0.01);
   }
 }
 
@@ -1691,9 +1753,17 @@ class UninusWaterDashboard extends HTMLElement {
     const vessel = element("span", "vessel");
     vessel.setAttribute("role", "meter");
     vessel.setAttribute("aria-valuemin", "0");
+    // Glass-cylinder gauge (proposal B). Layer order inside the vessel:
+    // vclip (cylinder clip) holds water and its surface; sheen, rim and the
+    // pour stream sit above the clip; threshold markers are appended after.
+    // `.ripple` stays the surface element so its animation contract holds.
+    const vclip = element("span", "vclip");
     const water = element("span", "water");
-    water.append(element("span", "ripple"));
-    vessel.append(water);
+    const ripple = element("span", "ripple");
+    ripple.append(element("span", "vortex"), element("span", "sr"), element("span", "sr s2"));
+    water.append(element("span", "bub b1"), element("span", "bub b2"), ripple);
+    vclip.append(water);
+    vessel.append(vclip, element("span", "sheen"), element("span", "stream"), element("span", "rim"));
     const markers = REFILL_MARKERS.map(({ kind, key, caption }) => {
       const line = element("span", `vessel-marker ${kind}`);
       line.setAttribute("aria-hidden", "true");
