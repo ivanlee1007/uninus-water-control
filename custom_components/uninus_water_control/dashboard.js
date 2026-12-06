@@ -259,7 +259,10 @@ const STYLE = `
   .tank.refilling .dropicon { animation:drop-pulse 1.6s ease-in-out infinite, rise-flash .9s ease-out 1; }
   @keyframes drop-pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.88); opacity:.8; } }
   @keyframes rise-flash { 0% { box-shadow:0 0 0 0 rgba(8,180,238,.55); } 100% { box-shadow:0 0 0 12px rgba(8,180,238,0); } }
-  @media (prefers-reduced-motion: reduce) { .water, .ripple, .water::before, .water::after, .bub, .vortex, .sr, .stream, .stream::after, .rim, .sheen, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
+  /* Running-state selectors are listed explicitly on purpose: .water.running::after
+     and .water.running .sr outrank the plain .water::after / .sr forms, so without
+     them the flow stripes and splash rings survive reduced-motion during refill. */
+  @media (prefers-reduced-motion: reduce) { .water, .ripple, .water::before, .water::after, .water.running::after, .water.running .sr, .bub, .vortex, .sr, .stream, .stream::after, .rim, .sheen, .vessel.alert, .tank.refilling .dropicon { animation:none; transition:none; } }
   .reading { min-width:0; font-size:29px; font-weight:800; letter-spacing:-.045em; line-height:1.05; }
   .value { overflow-wrap:anywhere; }
   .reading small { font-size:12.5px; letter-spacing:0; font-weight:700; color:var(--muted); margin-left:3px; }
