@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from homeassistant.const import EVENT_CALL_SERVICE
 
+import options_menu
 from water_settings_ws import compare, settings_client
 from test_native_threshold_preview import NativeThresholdPreviewTest as PreviewFixture
 
@@ -38,7 +39,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         peer_source = self.register_probe("peer", "peer_depth")
         self.set_depth("0.4", entity_id=peer_source)
         menu = await manager.async_init(self.entry.entry_id)
-        flow = menu["flow_id"]
+        category = await options_menu.category(manager, menu, "add_tank")
+        flow = category["flow_id"]
         await manager.async_configure(flow, {"next_step_id": "add_tank"})
         await manager.async_configure(flow, {"zone_id": self.zone["id"]})
         await manager.async_configure(flow, {"tank_name": "Peer", "level_sensor": peer_source})
@@ -85,7 +87,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         options = self.hass.config_entries.options
         menu = await options.async_init(self.entry.entry_id)
-        flow = menu["flow_id"]
+        category = await options_menu.category(options, menu, "zone_parameters")
+        flow = category["flow_id"]
         await options.async_configure(flow, {"next_step_id": "zone_parameters"})
         await options.async_configure(flow, {"zone_id": self.zone["id"]})
         form = await options.async_configure(flow, {
@@ -452,14 +455,17 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         self.assertNotIn("edit_display_scale", menu["menu_options"])
         # C navigation: native forms share the same Settings owner; the old
         # dashboard-editor redirect is no longer the operational entry point.
-        self.assertIn("tank_parameters", menu["menu_options"])
-        self.assertIn("zone_parameters", menu["menu_options"])
-        hint = await manager.async_configure(menu["flow_id"], {"next_step_id": "zone_parameters"})
+        self.assertIn("parameters", menu["menu_options"])
+        category = await manager.async_configure(menu["flow_id"], {"next_step_id": "parameters"})
+        self.assertIn("tank_parameters", category["menu_options"])
+        self.assertIn("zone_parameters", category["menu_options"])
+        hint = await manager.async_configure(category["flow_id"], {"next_step_id": "zone_parameters"})
         self.assertEqual(hint["type"].value, "form")
         self.assertEqual(hint["step_id"], "select_target")
         manager.async_abort(hint["flow_id"])
         menu = await manager.async_init(self.entry.entry_id)
-        target = await manager.async_configure(menu["flow_id"], {"next_step_id": "edit_zone"})
+        category = await options_menu.category(manager, menu, "edit_zone")
+        target = await manager.async_configure(category["flow_id"], {"next_step_id": "edit_zone"})
         rename = await manager.async_configure(target["flow_id"], {"zone_id": self.zone["id"]})
         entered, release = asyncio.Event(), asyncio.Event()
         save = settings.store.async_save
@@ -682,7 +688,8 @@ class TestNativeCardSettings(SettingsFixture, IsolatedAsyncioTestCase):
         peer_source = self.register_probe("peer", "peer_depth")
         self.set_depth("0.4", entity_id=peer_source)
         menu = await manager.async_init(self.entry.entry_id)
-        flow = menu["flow_id"]
+        category = await options_menu.category(manager, menu, "add_tank")
+        flow = category["flow_id"]
         await manager.async_configure(flow, {"next_step_id": "add_tank"})
         await manager.async_configure(flow, {"zone_id": self.zone["id"]})
         await manager.async_configure(flow, {"tank_name": "Peer", "level_sensor": peer_source})

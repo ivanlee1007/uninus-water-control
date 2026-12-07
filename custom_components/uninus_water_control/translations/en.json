@@ -33,7 +33,24 @@
   "options": {
     "step": {
       "init": {
-        "title": "Manage the water inventory",
+        "title": "Water control settings",
+        "description": "Choose a category, then the action you want.",
+        "menu_options": {
+          "manage_inventory": "Manage zones & tanks",
+          "parameters": "Parameters",
+          "automation": "Automatic refill & protection",
+          "migration": "Transfer & status"
+        },
+        "menu_option_descriptions": {
+          "manage_inventory": "Add, rename, or remove zones and tanks",
+          "parameters": "Shared zone thresholds and per-tank display scale",
+          "automation": "Automatic output policy and independent cutoff verification",
+          "migration": "Transfer status and handoff to the integration store"
+        }
+      },
+      "manage_inventory": {
+        "title": "Manage zones & tanks",
+        "description": "Each completed change writes the integration settings; removals need explicit confirmation.",
         "menu_options": {
           "add_zone": "Add zone",
           "edit_zone": "Rename zone",
@@ -41,12 +58,34 @@
           "add_tank": "Add tank",
           "edit_tank": "Edit tank",
           "remove_tank": "Remove tank",
+          "back_to_main": "Back to main menu"
+        }
+      },
+      "parameters": {
+        "title": "Parameters",
+        "description": "Shared zone refill/alarm thresholds and per-tank display scale.",
+        "menu_options": {
           "zone_parameters": "Zone shared parameters",
           "tank_parameters": "Tank parameters",
+          "back_to_main": "Back to main menu"
+        }
+      },
+      "automation": {
+        "title": "Automatic refill & protection",
+        "description": "Outputs each tank may operate in automatic mode, and the independent refill cutoff verification.",
+        "menu_options": {
           "tank_auto_policy": "Tank automatic outputs",
           "auto_refill_cutoff": "Verify the independent refill cutoff",
+          "back_to_main": "Back to main menu"
+        }
+      },
+      "migration": {
+        "title": "Transfer & status",
+        "description": "Check the transfer status, or transfer zones and tanks to the integration store.",
+        "menu_options": {
+          "topology_status": "Topology transfer status",
           "enroll_topology": "Transfer topology to the integration store",
-          "topology_status": "Topology transfer status"
+          "back_to_main": "Back to main menu"
         }
       },
       "save_auto_policy": {

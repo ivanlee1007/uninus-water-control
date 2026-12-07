@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, main
+import options_menu
+from options_menu import CATEGORY_OF
 import test_native_water_control as native
 from water_settings_ws import settings_client, compare
 
@@ -47,6 +49,7 @@ class RebindAuthority(IsolatedAsyncioTestCase):
         async def form():
             menu=await post(url,{'handler':entry.entry_id})
             route=url+'/'+menu['flow_id']
+            await post(route,{'next_step_id':CATEGORY_OF['edit_tank']})
             await post(route,{'next_step_id':'edit_tank'})
             selected=await post(route,{'tank_id':ident})
             self.assertEqual(selected['step_id'],'save_tank',selected)

@@ -18,6 +18,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
 
+import options_menu
 from water_settings_ws import compare, settings_client
 
 DOMAIN = "uninus_water_control"
@@ -128,6 +129,7 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(second_depth, "1.25", {"unit_of_measurement": "m"})
         second_output = self.make_output("refill_b")
         form = await manager.async_init(self.entry.entry_id)
+        form = await options_menu.category(manager, form, "add_zone")
         form = await manager.async_configure(form["flow_id"], {"next_step_id": "add_zone"})
         result = await manager.async_configure(form["flow_id"], {
             "zone_name": "Second zone", "tank_name": "Second tank",
@@ -181,7 +183,8 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
     async def cutoff_form(self):
         manager = self.hass.config_entries.options
         menu = await manager.async_init(self.entry.entry_id)
-        select = await manager.async_configure(menu["flow_id"], {"next_step_id": "auto_refill_cutoff"})
+        category = await options_menu.category(manager, menu, "auto_refill_cutoff")
+        select = await manager.async_configure(category["flow_id"], {"next_step_id": "auto_refill_cutoff"})
         return await manager.async_configure(select["flow_id"], {"tank_id": self.tank})
 
     async def confirm_cutoff(self):
@@ -224,7 +227,8 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         if sibling:
             manager = self.hass.config_entries.options
             menu = await manager.async_init(self.entry.entry_id)
-            select = await manager.async_configure(menu["flow_id"], {"next_step_id": "add_tank"})
+            category = await options_menu.category(manager, menu, "add_tank")
+            select = await manager.async_configure(category["flow_id"], {"next_step_id": "add_tank"})
             form = await manager.async_configure(select["flow_id"], {"zone_id": self.entry.data["zones"][0]["id"]})
             row = self.registry.async_get_or_create("sensor", "test_probe", "second_depth")
             self.second_depth = row.entity_id
@@ -249,7 +253,8 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         if owned:
             manager = self.hass.config_entries.options
             menu = await manager.async_init(entry_id)
-            form = await manager.async_configure(menu["flow_id"], {"next_step_id": "enroll_topology"})
+            category = await options_menu.category(manager, menu, "enroll_topology")
+            form = await manager.async_configure(category["flow_id"], {"next_step_id": "enroll_topology"})
             result = await manager.async_configure(form["flow_id"], {"confirm_device_cutoff": True})
             self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
             await self.hass.async_stop()
@@ -429,7 +434,8 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         manager = self.hass.config_entries.options
         menu = await manager.async_init(self.entry.entry_id)
-        select = await manager.async_configure(menu["flow_id"], {"next_step_id": "auto_refill_cutoff"})
+        category = await options_menu.category(manager, menu, "auto_refill_cutoff")
+        select = await manager.async_configure(category["flow_id"], {"next_step_id": "auto_refill_cutoff"})
         form = await manager.async_configure(select["flow_id"], {"tank_id": self.tank})
         result = await manager.async_configure(form["flow_id"], {"confirm_device_cutoff": True})
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
@@ -484,6 +490,7 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
     async def tank_form(self):
         manager = self.hass.config_entries.options
         form = await manager.async_init(self.entry.entry_id)
+        form = await options_menu.category(manager, form, "edit_tank")
         form = await manager.async_configure(form["flow_id"], {"next_step_id": "edit_tank"})
         return await manager.async_configure(form["flow_id"], {"tank_id": self.tank})
 
@@ -734,7 +741,8 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
         spare = self.registry.async_get_or_create("sensor", "test_probe", "spare", suggested_object_id="spare")
         self.hass.states.async_set(spare.entity_id, "1.25", {"unit_of_measurement": "m"})
         menu = await manager.async_init(self.entry.entry_id)
-        zone_form = await manager.async_configure(menu["flow_id"], {"next_step_id": "add_tank"})
+        category = await options_menu.category(manager, menu, "add_tank")
+        zone_form = await manager.async_configure(category["flow_id"], {"next_step_id": "add_tank"})
         zone_id = self.entry.data["zones"][0]["id"]
         add = await manager.async_configure(zone_form["flow_id"], {"zone_id": zone_id})
         saved = await manager.async_configure(add["flow_id"], {"tank_name": "Uncommissioned", "level_sensor": spare.entity_id})

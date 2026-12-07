@@ -16,6 +16,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 
 import test_native_water_control as legacy
+import options_menu
 from water_settings_ws import compare, settings_client
 
 DOMAIN = legacy.DOMAIN
@@ -63,7 +64,8 @@ async def options_attempt(hass, entry):
         result = await bank.options.async_init(entry.entry_id)
         if result['type'] is FlowResultType.MENU:
             zone, = (entry.options if 'zones' in entry.options else entry.data)['zones']
-            result = await bank.options.async_configure(result['flow_id'], {'next_step_id': 'add_tank'})
+            category = await options_menu.category(bank.options, result, 'add_tank')
+            result = await bank.options.async_configure(category['flow_id'], {'next_step_id': 'add_tank'})
             if result['type'] is FlowResultType.FORM:
                 result = await bank.options.async_configure(result['flow_id'], {'zone_id': zone['id']})
             if result['type'] is FlowResultType.FORM:
@@ -220,9 +222,10 @@ class TestNativeTopologyMigration(IsolatedAsyncioTestCase):
                 await asyncio.sleep(.05)
         legacy_root = self._copy(root, f'{root.name}-legacy', image=private.name)
         menu = await self.hass.config_entries.options.async_init(entry.entry_id)
-        enrolled = OPERATION in menu.get('menu_options', [])
+        category = await self.submit(menu, next_step_id='migration')
+        enrolled = OPERATION in category.get('menu_options', [])
         if enrolled:
-            denied = await self.submit(await self.submit(menu, next_step_id=OPERATION), confirm_device_cutoff=False)
+            denied = await self.submit(await self.submit(category, next_step_id=OPERATION), confirm_device_cutoff=False)
             assert denied['type'] is FlowResultType.FORM and denied['errors']
             submitted = await self.submit(denied, confirm_device_cutoff=True)
             assert submitted['type'] is FlowResultType.CREATE_ENTRY, submitted

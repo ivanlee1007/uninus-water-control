@@ -280,21 +280,59 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             self._zones = deepcopy(inventory(entry))
             self._original_zones = deepcopy(self._zones)
         self._require_fresh()
-        # The menu admits native operations for both inventory owners; the
-        # owned writer remains the only persistence boundary.
-        operations = ["add_zone", "edit_zone", "remove_zone", "add_tank", "edit_tank", "remove_tank"]
-        if not self._owned and self._entry.state is ConfigEntryState.LOADED:
-            operations.append("enroll_topology")
-        operations.append("topology_status")
-        operations.extend(["zone_parameters", "tank_parameters"])
+        # Categories keep the flat operation list scannable. The menu admits
+        # native operations for both inventory owners; the owned writer
+        # remains the only persistence boundary.
+        categories = ["manage_inventory", "parameters"]
+        if self._automation_operations():
+            categories.append("automation")
+        categories.append("migration")
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=categories,
+        )
+
+    def _automation_operations(self) -> list[str]:
+        operations = []
         if self._entry.state is ConfigEntryState.LOADED:
             operations.append("tank_auto_policy")
         if self._cutoff_outputs():
             operations.append(AUTO_REFILL_CUTOFF)
+        return operations
+
+    def _migration_operations(self) -> list[str]:
+        operations = ["topology_status"]
+        if not self._owned and self._entry.state is ConfigEntryState.LOADED:
+            operations.append("enroll_topology")
+        return operations
+
+    async def async_step_manage_inventory(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """List operations, each addition ahead of the removals below it."""
+        self._require_fresh()
+        return self.async_show_menu(step_id="manage_inventory", menu_options=[
+            "add_zone", "edit_zone", "remove_zone",
+            "add_tank", "edit_tank", "remove_tank", "back_to_main",
+        ])
+
+    async def async_step_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
+        self._require_fresh()
         return self.async_show_menu(
-            step_id="init",
-            menu_options=operations,
-        )
+            step_id="parameters", menu_options=["zone_parameters", "tank_parameters", "back_to_main"])
+
+    async def async_step_automation(self, user_input: dict | None = None) -> ConfigFlowResult:
+        self._require_fresh()
+        operations = self._automation_operations()
+        if not operations:
+            return self.async_abort(reason="invalid_target")
+        return self.async_show_menu(step_id="automation", menu_options=[*operations, "back_to_main"])
+
+    async def async_step_migration(self, user_input: dict | None = None) -> ConfigFlowResult:
+        self._require_fresh()
+        return self.async_show_menu(
+            step_id="migration", menu_options=[*self._migration_operations(), "back_to_main"])
+
+    async def async_step_back_to_main(self, user_input: dict | None = None) -> ConfigFlowResult:
+        return await self.async_step_init()
 
     def _enrollment_block(self, entry: ConfigEntry) -> str | None:
         mark = witness(entry)

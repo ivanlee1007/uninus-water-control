@@ -13,6 +13,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers.selector import SelectSelector
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
+import options_menu
+
 
 DOMAIN = "uninus_water_control"
 SETUP = {"zone_name": "North", "tank_name": "Storage", "level_sensor": "sensor.depth"}
@@ -96,7 +98,8 @@ class NativeWaterControlTest(unittest.IsolatedAsyncioTestCase):
         manager = self.hass.config_entries.options
         menu = await manager.async_init(entry.entry_id)
         self.assertEqual(menu["type"], FlowResultType.MENU, menu)
-        return await manager.async_configure(menu["flow_id"], {"next_step_id": operation})
+        category = await options_menu.category(manager, menu, operation)
+        return await manager.async_configure(category["flow_id"], {"next_step_id": operation})
 
     async def submit(self, step, **fields):
         return await self.hass.config_entries.options.async_configure(step["flow_id"], fields)

@@ -21,6 +21,8 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
+import options_menu
+
 
 from water_settings_ws import compare, settings_client
 
@@ -119,9 +121,10 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         return await self.hass.config_entries.options.async_configure(step["flow_id"], fields)
 
     async def select(self, operation, **target):
-        menu = await self.hass.config_entries.options.async_init(self.entry.entry_id)
-        self.assertIn(operation, menu["menu_options"])
-        return await self.submit(await self.submit(menu, next_step_id=operation), **target)
+        manager = self.hass.config_entries.options
+        menu = await manager.async_init(self.entry.entry_id)
+        category = await options_menu.category(manager, menu, operation)
+        return await self.submit(await self.submit(category, next_step_id=operation), **target)
 
     async def settings(self):
         request, _ = await settings_client(self.hass, self.entry)

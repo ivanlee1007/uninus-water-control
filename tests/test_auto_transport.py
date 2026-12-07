@@ -9,6 +9,7 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.uninus_water_control.settings import SettingsError
 
+import options_menu
 from test_native_card_settings import SettingsFixture
 
 
@@ -102,7 +103,9 @@ class TestAutoTransport(SettingsFixture, IsolatedAsyncioTestCase):
         })
         self.assertTrue(saved["success"], saved)
         options = self.hass.config_entries.options
-        flow = (await options.async_init(self.entry.entry_id))["flow_id"]
+        menu = await options.async_init(self.entry.entry_id)
+        category = await options_menu.category(options, menu, "tank_auto_policy")
+        flow = category["flow_id"]
         await options.async_configure(flow, {"next_step_id": "tank_auto_policy"})
         await options.async_configure(flow, {"tank_id": self.tank})
         policy = await options.async_configure(flow, {"auto_refill_enabled": False, "auto_alarm_enabled": True})

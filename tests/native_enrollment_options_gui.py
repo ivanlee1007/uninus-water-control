@@ -17,6 +17,7 @@ from homeassistant.core import CoreState
 from homeassistant.helpers import entity_registry as er
 from playwright.async_api import async_playwright, expect
 
+import options_menu
 import test_native_topology_migration as migration
 
 DOMAIN = gui.DOMAIN
@@ -42,7 +43,8 @@ async def seed(hass):
     await hass.async_block_till_done()
     mgr = hass.config_entries.options
     start = await mgr.async_init(entry.entry_id)
-    step = await mgr.async_configure(start['flow_id'], {'next_step_id': 'edit_tank'})
+    category = await options_menu.category(mgr, start, 'edit_tank')
+    step = await mgr.async_configure(category['flow_id'], {'next_step_id': 'edit_tank'})
     tank = entry.data['zones'][0]['tanks'][0]
     step = await mgr.async_configure(step['flow_id'], {'tank_id': tank['id']})
     actual = await mgr.async_configure(step['flow_id'], {'tank_name': 'Storage', 'level_sensor': 'sensor.migration_depth',
@@ -59,10 +61,16 @@ async def configure(page, label='Configure'):
     return page.locator('dialog-data-entry-flow')
 
 
+async def choose(dialog, category, operation):
+    """Open an operation through its category in the native Options dialog."""
+    await dialog.get_by_text(category, exact=True).click()
+    await dialog.get_by_text(operation, exact=True).click()
+
+
 async def verify_manual_refill_reopen(page, url):
     for resubmit in (True, False):
         dialog = await configure(page)
-        await dialog.get_by_text('Edit tank', exact=True).click()
+        await choose(dialog, 'Manage zones & tanks', 'Edit tank')
         picker = dialog.locator('ha-selector-select ha-select')
         await picker.click()
         await picker.get_by_role('option', name='1.1 · North / Storage', exact=False).click()
@@ -91,7 +99,7 @@ async def verify_manual_refill_reopen(page, url):
 
 async def rename_zone_form(page, name):
     dialog = await configure(page)
-    await dialog.get_by_text('Rename zone', exact=True).click()
+    await choose(dialog, 'Manage zones & tanks', 'Rename zone')
     await expect(dialog.locator('[slot="title"]').filter(has_text='Choose a zone or tank')).to_be_visible()
     picker = dialog.locator('ha-selector-select ha-select')
     await picker.click()
@@ -225,9 +233,8 @@ async def run(root, entry_id, mode):
             if mode in ('initial', 'prepared', 'active', 'recovery', 'restored'):
                 dialog = await configure(page)
                 if mode in ('initial', 'active', 'restored'):
-                    choice = dialog.get_by_text('Topology transfer status', exact=True)
                     try:
-                        await choice.click()
+                        await choose(dialog, 'Transfer & status', 'Topology transfer status')
                     except Exception:
                         print('OPTIONS_UI_DIAGNOSTIC', await page.evaluate("""() => {
                             const scan = root => [...root.querySelectorAll('*')].flatMap(e =>
@@ -243,7 +250,7 @@ async def run(root, entry_id, mode):
                     record['ui_status'] = title
                     if mode == 'initial':
                         await dialog.get_by_role('button', name='Next', exact=True).click()
-                        await dialog.get_by_text('Transfer topology to the integration store', exact=True).click()
+                        await choose(dialog, 'Transfer & status', 'Transfer topology to the integration store')
                         await dialog.locator('ha-switch').click()
                         await dialog.get_by_role('button', name='Submit', exact=True).click()
                         await migration.disk_row(core, entry_id, lambda row: row['data'].get(migration.MARK, {}).get('phase') == 'requested')

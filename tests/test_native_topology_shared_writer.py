@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 
+import options_menu
 import test_native_topology_migration as migration
 from water_settings_ws import compare, settings_client
 
@@ -51,7 +52,8 @@ async def protected(root, entry_id, output_id):
             menu = await bank.options.async_init(entry_id)
             if menu['type'] is not FlowResultType.MENU:
                 return menu
-            target = await bank.options.async_configure(menu['flow_id'], {'next_step_id': 'edit_tank'})
+            category = await options_menu.category(bank.options, menu, 'edit_tank')
+            target = await bank.options.async_configure(category['flow_id'], {'next_step_id': 'edit_tank'})
             return await bank.options.async_configure(target['flow_id'], {'tank_id': tank_id})
 
         def commissioning(confirm):

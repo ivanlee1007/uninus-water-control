@@ -33,8 +33,10 @@ async def status(hass, entry):
     if initial['type'] is FlowResultType.ABORT:
         return initial['reason']
     try:
-        assert initial['type'] is FlowResultType.MENU and STATUS in initial['menu_options'], initial
-        shown = await manager.async_configure(initial['flow_id'], {'next_step_id': STATUS})
+        assert initial['type'] is FlowResultType.MENU and 'migration' in initial['menu_options'], initial
+        category = await manager.async_configure(initial['flow_id'], {'next_step_id': 'migration'})
+        assert category['type'] is FlowResultType.MENU and STATUS in category['menu_options'], category
+        shown = await manager.async_configure(category['flow_id'], {'next_step_id': STATUS})
         if shown['type'] is FlowResultType.ABORT:
             return shown['reason']
         assert shown['type'] is FlowResultType.FORM and not shown['data_schema'].schema, shown

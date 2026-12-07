@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from homeassistant.data_entry_flow import FlowResultType
 
+import options_menu
+from options_menu import CATEGORY_OF
 import test_native_water_control as native
 import test_native_topology_migration as migration
 from water_settings_ws import settings_client, compare
@@ -57,8 +59,10 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         path = Path(entry.runtime_data.settings.store.path)
         self.assertFalse(path.exists())
         menu = await self.hass.config_entries.options.async_init(entry.entry_id)
-        self.assertIn('zone_parameters', menu['menu_options'])
-        form = await self.submit(menu, next_step_id='zone_parameters')
+        self.assertIn('parameters', menu['menu_options'])
+        category = await self.submit(menu, next_step_id='parameters')
+        self.assertIn('zone_parameters', category['menu_options'])
+        form = await self.submit(category, next_step_id='zone_parameters')
         cancelled = form['flow_id']
         self.hass.config_entries.options.async_abort(cancelled)
         self.assertFalse(path.exists())
@@ -167,6 +171,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
             menu = await post(url, {'handler': entry.entry_id})
             self.assertEqual(menu['type'], 'menu', menu)
             flow_url = url + '/' + menu['flow_id']
+            await post(flow_url, {'next_step_id': CATEGORY_OF['zone_parameters']})
             form = await post(flow_url, {'next_step_id': 'zone_parameters'})
             self.assertEqual(form['type'], 'form', form)
             flow = self.hass.config_entries.options._progress[menu['flow_id']]
@@ -176,6 +181,7 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         async def inventory_form(operation, **target):
             menu = await post(url, {'handler': entry.entry_id})
             route = url + '/' + menu['flow_id']
+            await post(route, {'next_step_id': CATEGORY_OF[operation]})
             form = await post(route, {'next_step_id': operation})
             if target and form['step_id'] == 'select_target':
                 form = await post(route, target)
@@ -370,7 +376,8 @@ async def owned_crud(root, entry_id):
         async def option(operation, **target):
             menu = await bank.options.async_init(entry_id)
             assert menu['type'] is FlowResultType.MENU, menu
-            form = await bank.options.async_configure(menu['flow_id'], {'next_step_id': operation})
+            category = await options_menu.category(bank.options, menu, operation)
+            form = await bank.options.async_configure(category['flow_id'], {'next_step_id': operation})
             return await bank.options.async_configure(form['flow_id'], target) if target else form
 
         async def submit(form, **fields):
@@ -503,8 +510,20 @@ class TestCNativeTranslations(TestCase):
         for locale in ('en', 'zh-Hant'):
             translations = json.loads((native.SOURCE / 'translations' / f'{locale}.json').read_text(encoding='utf-8'))
             options = translations['options']
-            self.assertTrue(options['step']['init']['menu_options'].get('zone_parameters'))
-            self.assertTrue(options['step']['init']['menu_options'].get('tank_parameters'))
+            init = options['step']['init']
+            self.assertTrue(init.get('title'))
+            self.assertTrue(init.get('description'))
+            for category, label in init['menu_options'].items():
+                self.assertTrue(label, category)
+                self.assertTrue(init['menu_option_descriptions'].get(category), category)
+                step = options['step'].get(category)
+                self.assertIsNotNone(step, category)
+                self.assertTrue(step.get('title'), category)
+                for operation, operation_label in step.get('menu_options', {}).items():
+                    self.assertTrue(operation_label, (category, operation))
+            params = options['step']['parameters']['menu_options']
+            self.assertTrue(params.get('zone_parameters'))
+            self.assertTrue(params.get('tank_parameters'))
             for step_id, fields in [('zone_parameters', zone), ('save_parameters', tank)]:
                 self.assertEqual(set(options['step'].get(step_id, {}).get('data', {})), fields)
             self.assertTrue(options['step']['zone_parameters']['data_description']['clear_alarm_thresholds'])

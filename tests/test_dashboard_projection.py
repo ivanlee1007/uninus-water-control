@@ -17,6 +17,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 from homeassistant.setup import async_setup_component
+import options_menu
+
 
 DOMAIN = "uninus_water_control"
 ATTR_DASHBOARD = "uninus_water_dashboard"
@@ -97,7 +99,8 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
     async def choose(self, manager, entry, operation, **selection):
         menu = await manager.async_init(entry.entry_id)
         self.assertEqual(menu["type"], FlowResultType.MENU, menu)
-        form = await manager.async_configure(menu["flow_id"], {"next_step_id": operation})
+        category = await options_menu.category(manager, menu, operation)
+        form = await manager.async_configure(category["flow_id"], {"next_step_id": operation})
         self.assertEqual(form["type"], FlowResultType.FORM, form)
         if selection:
             form = await manager.async_configure(form["flow_id"], selection)

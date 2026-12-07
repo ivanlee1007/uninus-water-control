@@ -33,7 +33,24 @@
   "options": {
     "step": {
       "init": {
-        "title": "管理水位監測清單",
+        "title": "水位控制設定",
+        "description": "請選擇要從事的項目，各分類內再選擇動作。",
+        "menu_options": {
+          "manage_inventory": "水位清單管理",
+          "parameters": "參數設定",
+          "automation": "自動補水與保護",
+          "migration": "移轉與狀態"
+        },
+        "menu_option_descriptions": {
+          "manage_inventory": "新增、重新命名或移除區域與水箱",
+          "parameters": "區域共用門檻與水箱個別量程",
+          "automation": "自動輸出策略與獨立關斷保護確認",
+          "migration": "查看移轉狀態，或移轉至整合儲存"
+        }
+      },
+      "manage_inventory": {
+        "title": "水位清單管理",
+        "description": "每項變更完成後即寫入整合設定；移除需明確確認。",
         "menu_options": {
           "add_zone": "新增區域",
           "edit_zone": "重新命名區域",
@@ -41,12 +58,34 @@
           "add_tank": "新增水箱",
           "edit_tank": "編輯水箱",
           "remove_tank": "移除水箱",
+          "back_to_main": "返回主選單"
+        }
+      },
+      "parameters": {
+        "title": "參數設定",
+        "description": "區域共用的補水／告警門檻，以及每桶液位圖量程。",
+        "menu_options": {
           "zone_parameters": "區域共用參數",
           "tank_parameters": "水箱個別參數",
+          "back_to_main": "返回主選單"
+        }
+      },
+      "automation": {
+        "title": "自動補水與保護",
+        "description": "自動模式下各桶可操作的輸出，以及補水獨立關斷保護的確認。",
+        "menu_options": {
           "tank_auto_policy": "水槽自動輸出",
           "auto_refill_cutoff": "確認補水的獨立關斷保護",
+          "back_to_main": "返回主選單"
+        }
+      },
+      "migration": {
+        "title": "移轉與狀態",
+        "description": "查看區域與水箱的移轉狀態，或將設定移轉至整合儲存。",
+        "menu_options": {
+          "topology_status": "區域與水箱移轉狀態",
           "enroll_topology": "將區域與水箱移轉至整合儲存",
-          "topology_status": "區域與水箱移轉狀態"
+          "back_to_main": "返回主選單"
         }
       },
       "save_auto_policy": {

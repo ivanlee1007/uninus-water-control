@@ -10,6 +10,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
+import options_menu
 import test_native_actuation as actuation
 import test_native_water_control as native
 import test_native_topology_migration as migration
@@ -244,7 +245,8 @@ async def owned_conflicts(root, entry_id):
                                     zones=proposed, remove={'zones': [], 'tanks': []}, changes={})
             assert refused['error']['code'] == 'binding_conflict', refused
             menu = await bank.options.async_init(entry_id)
-            form = await bank.options.async_configure(menu['flow_id'], {'next_step_id': 'edit_tank'})
+            category = await options_menu.category(bank.options, menu, 'edit_tank')
+            form = await bank.options.async_configure(category['flow_id'], {'next_step_id': 'edit_tank'})
             form = await bank.options.async_configure(form['flow_id'], {'tank_id': second['id']})
             fields = {'tank_name': 'Passive duplicate', 'level_sensor': 'sensor.backup'}
             fields[field] = first[field]['entity_id']

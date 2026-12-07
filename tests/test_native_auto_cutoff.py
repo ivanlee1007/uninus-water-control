@@ -230,8 +230,10 @@ class NativeAutoCutoffTest(IsolatedAsyncioTestCase):
         sensor = er.async_get(self.hass).async_get_entity_id('sensor', native.DOMAIN, tank['id'])
         for refill_enabled, alarm_enabled in [(True, True), (False, True), (True, False), (False, False)]:
             menu = await self.hass.config_entries.options.async_init(entry.entry_id)
-            self.assertIn('tank_auto_policy', menu['menu_options'])
-            select = await self.submit(menu, next_step_id='tank_auto_policy')
+            self.assertIn('automation', menu['menu_options'])
+            category = await self.submit(menu, next_step_id='automation')
+            self.assertIn('tank_auto_policy', category['menu_options'])
+            select = await self.submit(category, next_step_id='tank_auto_policy')
             form = await self.submit(select, tank_id=tank['id'])
             wanted = dict(auto_refill_enabled=refill_enabled, auto_alarm_enabled=alarm_enabled)
             await self.saved(form, **wanted)

@@ -37,6 +37,9 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from playwright.async_api import async_playwright, expect
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+import options_menu
+
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = "uninus_water_control"
 TITLE = "水量總覽驗證"
@@ -87,7 +90,8 @@ async def native_commission(hass, entry):
     """Drive real HA Options FlowManager and verify persisted native setup."""
     manager = hass.config_entries.options
     menu = await manager.async_init(entry.entry_id)
-    select = await manager.async_configure(menu["flow_id"], {"next_step_id": "edit_tank"})
+    category = await options_menu.category(manager, menu, "edit_tank")
+    select = await manager.async_configure(category["flow_id"], {"next_step_id": "edit_tank"})
     tank = entry.options.get("zones", entry.data["zones"])[0]["tanks"][0]
     form = await manager.async_configure(select["flow_id"], {"tank_id": tank["id"]})
     result = await manager.async_configure(form["flow_id"], {
@@ -158,7 +162,8 @@ async def native_entry(hass, *, bind_synthetic_outputs=False):
 
 async def native_add_tank(hass, entry, number: int, alarm=None) -> None:
     menu = await hass.config_entries.options.async_init(entry.entry_id)
-    select = await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "add_tank"})
+    category = await options_menu.category(hass.config_entries.options, menu, "add_tank")
+    select = await hass.config_entries.options.async_configure(category["flow_id"], {"next_step_id": "add_tank"})
     zone = next(iter(entry.options.get("zones", entry.data["zones"])))
     form = await hass.config_entries.options.async_configure(select["flow_id"], {"zone_id": zone["id"]})
     result = await hass.config_entries.options.async_configure(form["flow_id"], {
@@ -545,7 +550,8 @@ async def verify_inset(page, shell, hass, entry, outputs, calls, reference, scre
     async def configure_tank(step, values, target=ident):
         manager = hass.config_entries.options
         menu = await manager.async_init(entry.entry_id)
-        select = await manager.async_configure(menu["flow_id"], {"next_step_id": step})
+        category = await options_menu.category(manager, menu, step)
+        select = await manager.async_configure(category["flow_id"], {"next_step_id": step})
         form = await manager.async_configure(select["flow_id"], {"tank_id": target})
         done = await manager.async_configure(form["flow_id"], values)
         assert done["type"] == FlowResultType.CREATE_ENTRY, done
