@@ -1,4 +1,4 @@
-"""Offline browser coverage of per-tank automation policy and authority."""
+"""Offline browser coverage of per-tank automation policy, authority and running display."""
 
 import pytest
 
@@ -487,3 +487,48 @@ def test_alarm_reset_is_available_only_for_the_unowned_role(browser_page):
     expect(reset).to_be_enabled()
     reset.click()
     assert page.evaluate('manualCalls') == [['button', 'press', {}, {'entity_id': 'button.alarm_reset'}]]
+
+
+def test_running_water_decorations_stop_under_reduced_motion(browser_page):
+    """The reduce block must list .water.running::after and .water.running .sr
+    explicitly: the running selectors outrank the plain forms, so without them
+    flow stripes and splash rings survive prefers-reduced-motion during refill."""
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate("""() => {
+        const projectManual = (action, status) => {
+            const entity_id = (action === 'status' ? 'sensor' : 'button') + '.test_' + action;
+            hass.states[entity_id] = {entity_id, state:status?.phase ?? 'unknown', attributes:{
+                uninus_water_manual:{version:1, tank_id:id(2), role:'refill', action, ...status}}};
+        };
+        projectManual('start');
+        projectManual('stop');
+        window.manualStatus = (phase, output) => {
+            projectManual('status', {phase, requested:output, actual:output, pending_on:false,
+                pending_off:false, fault:null, can_start:phase==='idle', max_runtime_seconds:60});
+            publish();
+        };
+        // A measurable in-band reading so the gauge renders while refilling.
+        hass.states['sensor.p1'].state = '1.0';
+        hass.states['sensor.p1'].attributes.uninus_water_display.scale_max_m = 2.5;
+        manualStatus('running', 'on');
+    }""")
+    tank = page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
+    water = tank.locator('.water.running')
+    expect(water).to_have_count(1)
+    splash = water.locator('.sr')
+    expect(splash).to_have_count(2)
+
+    def animations():
+        return [water.evaluate("el => getComputedStyle(el, '::after').animationName"),
+                *splash.evaluate_all("els => els.map(el => getComputedStyle(el).animationName)")]
+
+    # Positive control: the running decorations really animate without emulation.
+    flow, *rings = animations()
+    assert flow != 'none' and all(ring != 'none' for ring in rings), animations()
+    page.emulate_media(reduced_motion='reduce')
+    assert animations() == ['none', 'none', 'none']
+    page.emulate_media(reduced_motion='no-preference')
+    flow, *rings = animations()
+    assert flow != 'none' and all(ring != 'none' for ring in rings), animations()
