@@ -11,6 +11,7 @@ from .inventory import AUTO_REFILL_CUTOFF, DISPLAY_SCALES, DOMAIN, legacy_invent
 MARK = 'topology_enrollment'
 VERSION = 2
 MAX_RUNTIME_SECONDS = {'refill': 1800, 'alarm': 300}
+ALARM_GROUPS = 'alarm_groups'
 _BOOT_FENCE: HassKey[dict[str, str]] = HassKey(f'{DOMAIN}.topology_boot_fence')
 
 
@@ -104,12 +105,46 @@ def _valid_output_identity(proof, ident):
             and all(proof[i] is None or type(proof[i]) is str for i in (3, 4)))
 
 
+def _validate_alarm_groups(groups, tanks):
+    from .settings import _fields, _invalid
+
+    if type(groups) is not list:
+        _invalid()
+    ids, members, outputs, names = set(), set(), set(), set()
+    tank_outputs = [(tank[field], tank.get(f'{field}_registry_id'))
+                    for tank in tanks.values() for field in ('refill_switch', 'alarm_switch') if tank[field]]
+    fields = ('id', 'name', 'members', 'output', 'output_registry_id', 'output_identity', 'max_runtime_seconds')
+    for group in groups:
+        _fields(group, fields, fields)
+        ident, name = group['id'], group['name']
+        output, row = group['output'], group['output_registry_id']
+        proof, seconds = group['output_identity'], group['max_runtime_seconds']
+        if (not _uuid(ident) or ident in ids or type(name) is not str or not name.strip()
+                or len(name) > 128 or type(output) is not str or not valid_entity_id(output)
+                or not output.startswith('switch.') or not _uuid(row) or row in outputs or output in names
+                or (proof is not None and not _valid_output_identity(proof, row))
+                or type(seconds) is not int or not 1 <= seconds <= MAX_RUNTIME_SECONDS['alarm']):
+            _invalid()
+        if any(other == row or (other is None and saved == output) for saved, other in tank_outputs):
+            _invalid()
+        ids.add(ident)
+        outputs.add(row)
+        names.add(output)
+        if type(group['members']) is not list or not group['members']:
+            _invalid()
+        for member in group['members']:
+            if (not _uuid(member) or member in members or member not in tanks
+                    or tanks[member]['alarm_switch'] is not None):
+                _invalid()
+            members.add(member)
+
+
 def validate_topology(topology, pair, number):
     """Validate every runtime-consumed field before projecting owned data."""
     from .settings import BINDINGS, LEGACY_PAIRS, _fields, _invalid
 
     fields = ('zones', 'manual', DISPLAY_SCALES)
-    _fields(topology, fields, fields)
+    _fields(topology, (*fields, ALARM_GROUPS), fields)
     zones = topology['zones']
     if type(zones) is not list or not zones:
         _invalid()
@@ -177,4 +212,6 @@ def validate_topology(topology, pair, number):
                     _invalid()
             elif source is not None:
                 _invalid()
+    if ALARM_GROUPS in topology:
+        _validate_alarm_groups(topology[ALARM_GROUPS], tanks)
     return topology
