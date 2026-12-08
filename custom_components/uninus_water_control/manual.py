@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, SERVICE_TURN_OFF, SERVICE_TURN_ON, STATE_OFF, STATE_ON
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, SERVICE_TURN_OFF, SERVICE_TURN_ON, STATE_OFF, STATE_ON
 from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -249,6 +249,7 @@ class ManualRole:
         self._idle_feedback_loss = None
         self._missing_at_activation = False
         self._isolated = False
+        self._shared_alarm_feedback = getattr(owner, 'shared_alarm_feedback', False)
 
     def output(self):
         if self._isolated:
@@ -417,10 +418,18 @@ class ManualRole:
             self._clear_timer("_unsub_state")
             self._clear_timer("_unsub_report")
             self._watched = watched
-            self._unsub_state = async_track_state_change_event(self.hass, watched, self._changed) if watched else None
+            if watched:
+                if self._shared_alarm_feedback:
+                    # Revoke queued ON on the exact feedback transition even
+                    # if the provider recovers within the same loop turn.
+                    self._unsub_state = self.hass.bus.async_listen(
+                        EVENT_STATE_CHANGED, self._changed, event_filter=self._feedback_filter
+                    )
+                else:
+                    self._unsub_state = async_track_state_change_event(self.hass, watched, self._changed)
             if output:
                 self._unsub_report = async_track_state_report_event(self.hass, output.entity_id, self._output_reported)
-        if (initial and output is not None and self.auto_owner is None and self.actual == "unknown"
+        if (initial and not self._shared_alarm_feedback and output is not None and self.auto_owner is None and self.actual == "unknown"
             and not (self.fault or self.requested or self.closing or self.on_task or self.off_task or self._off_again)
             and self.output_safe()):
             # MQTT readiness is event-driven. Missing initial feedback alone
@@ -434,6 +443,10 @@ class ManualRole:
             self._evaluate()
 
     @callback
+    def _feedback_filter(self, data):
+        return data['entity_id'] in self._watched
+
+    @callback
     def _changed(self, event):
         ident = event.data["entity_id"]
         state = event.data["new_state"]
@@ -443,7 +456,11 @@ class ManualRole:
                 self.stop("unexpected_on")
                 return
             previous = event.data["old_state"]
-            if (not self._idle_feedback_loss and self.auto_owner is None
+            if (self._shared_alarm_feedback and self.owner.armed and not self.requested
+                    and (state is None or state.state not in (STATE_ON, STATE_OFF))):
+                self.stop('output_unknown', require_report=True)
+                return
+            if (not self._shared_alarm_feedback and not self._idle_feedback_loss and self.auto_owner is None
                 and not (self.fault or self.owner.restart_required or self.owner.retiring
                          or self.requested or self.closing or self.on_task or self.off_task or self._off_again)
                 and previous is not None and previous.state == STATE_OFF
@@ -496,6 +513,11 @@ class ManualRole:
             if actual == STATE_ON and not self.off_task:
                 self._arm_off()
             self._settle_off()
+        elif (actual == 'unknown' and self._shared_alarm_feedback and not self.owner.armed
+              and not self.fault and self.output() is not None):
+            # A disarmed, never-requested relay isn't an active ownership
+            # hazard. Wait passively for feedback, including a same-row rename.
+            pass
         elif actual != STATE_OFF:
             self.stop("unexpected_on" if actual == STATE_ON else "output_unknown")
             return
@@ -537,12 +559,12 @@ class ManualRole:
         self.stop("on_unconfirmed")
 
     @callback
-    def stop(self, fault: str | None = None, *, context: Context | None = None):
+    def stop(self, fault: str | None = None, *, context: Context | None = None, require_report=False):
         if self._isolated or self._retired_identity:
             self.fault = self.fault or "output_binding_changed"
             self._publish()
             return
-        was_open = not self.closed
+        was_open = require_report or not self.closed
         self._idle_feedback_loss = None
         if context is not None:
             self._context_id = context.id
@@ -556,6 +578,8 @@ class ManualRole:
             if not self.closing:
                 self.closing = True
                 self.off_unconfirmed = False
+                if require_report:
+                    self._require_fresh_off()
                 self._arm_off()
             elif self.actual != STATE_OFF:
                 self._arm_off()
@@ -576,6 +600,14 @@ class ManualRole:
     def _capture_off_baseline(self, entity_id: str):
         state = self.hass.states.get(entity_id)
         self._off_baseline = (entity_id, state, state.last_reported if state else None)
+
+    @callback
+    def _require_fresh_off(self):
+        # Preserve a report boundary even when the dispatch deadline bars OFF.
+        self._off_baseline = None
+        if row := self.output():
+            self._capture_off_baseline(row.entity_id)
+        self.off_unconfirmed = True
 
     @callback
     def _settle_off(self):
@@ -686,6 +718,7 @@ class ManualRole:
             self.on_task = None
             if not self.requested and self.closing and sent:
                 # A provider may apply ON after our first OFF.
+                self._require_fresh_off()
                 if self.off_task:
                     self._off_again = True
                 else:
@@ -699,12 +732,18 @@ class ManualRole:
                 self._evaluate()
         else:
             self.off_task = None
+            if not sent and self._off_baseline is None:
+                # An expired or cancelled dispatch did not capture a baseline.
+                # Continue listening for new evidence without treating cached OFF as proof.
+                self._require_fresh_off()
             if failure:
                 self.off_unconfirmed = True
             self.fault = self.fault or failure
             if self._off_again or (
                 failure == "command_interrupted" and self._shutdown_deadline is not None
             ):
+                if self._off_again:
+                    self._require_fresh_off()
                 self._off_again = False
                 self._arm_off()
             self._settle_off()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from decimal import Decimal
 import inspect
 import json
@@ -10,18 +11,20 @@ import logging
 from pathlib import Path
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, STATE_OFF, STATE_ON
-from homeassistant.core import Context, callback
+from homeassistant.core import Context, CoreState, callback, valid_entity_id
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
+from .alarm_group import SharedAlarmDemand, SharedAlarmOutput, alarm_active, alarm_thresholds
 from .manual import (
     CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_bindings, output_conflicts, output_row,
     source_conflicts,
 )
 from .settings import BINDINGS, SettingsError
 from .sensor import _threshold_level_metres
-from .topology_lifecycle import manual_rows, witness
+from .topology_lifecycle import MAX_RUNTIME_SECONDS, manual_rows, witness
 from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,6 +82,9 @@ class AutoController:
         self._disk_image = self._write_candidate = _UNREAD
         self._leases = {}
         self._closing = {}
+        self._alarm_groups = {}
+        self._alarm_intents = {}
+        self._alarm_member_bindings = {}
         self._listeners = {}
         self._unsubs = []
         self._lock = asyncio.Lock()
@@ -97,7 +103,9 @@ class AutoController:
             if data is None:
                 self._disk_image = None
                 return
-            if type(data) is not dict or set(data) - {'policies', 'closures'} != {'entry_id', 'enrollment', 'tanks'}:
+            if type(data) is not dict or set(data) - {'policies', 'closures', 'alarm_outputs'} != {
+                'entry_id', 'enrollment', 'tanks'
+            }:
                 raise ValueError('invalid automatic Store data')
             if data['entry_id'] != self.entry.entry_id or type(data['tanks']) is not dict:
                 raise ValueError('invalid automatic Store owner')
@@ -109,14 +117,15 @@ class AutoController:
             output_ids = set()
             for ident, record in data['tanks'].items():
                 if (type(ident) is not str or type(record) is not dict
-                        or set(record) not in ({'rows', 'dirty'}, {'rows', 'dirty', 'cutoff_confirmed'})
+                        or set(record) - {'cutoff_confirmed', 'shared_alarm_member'} != {'rows', 'dirty'}
+                        or ('shared_alarm_member' in record and record['shared_alarm_member'] is not True)
                         or type(record.get('cutoff_confirmed', False)) is not bool
                         or type(record['dirty']) is not bool or type(record['rows']) is not list
                         or len(record['rows']) != len(BINDINGS)
                         or (record['rows'][0] is None and (any(record['rows'][1:]) or ident not in policies
                                                            or any(policies[ident].values())))
                         or (all(row is None for row in record['rows'][1:])
-                            and ident not in policies)):
+                            and ident not in policies and not record.get('shared_alarm_member'))):
                     raise ValueError('invalid automatic binding record')
                 for index, row in enumerate(record['rows']):
                     if row is None:
@@ -136,6 +145,20 @@ class AutoController:
                     or record['role'] not in ROLES or not _valid_row(record['row'], 'switch')
                     or ident != record['row'][0] or ident in output_ids for ident, record in closures.items()):
                 raise ValueError('invalid automatic closure intent')
+            intents = data.get('alarm_outputs', {})
+            if type(intents) is not dict:
+                raise ValueError('invalid shared alarm closure intent')
+            output_ids.update(closures)
+            for ident, record in intents.items():
+                if (type(ident) is not str or not ident or type(record) is not dict
+                        or set(record) != {'row', 'seconds', 'entity_id'} or not _valid_row(record['row'], 'switch')
+                        or type(record['entity_id']) is not str or not record['entity_id'].startswith('switch.')
+                        or not valid_entity_id(record['entity_id'])
+                        or record['row'][0] in output_ids or type(record['seconds']) is not int
+                        or not 1 <= record['seconds'] <= MAX_RUNTIME_SECONDS['alarm']):
+                    raise ValueError('invalid shared alarm closure intent')
+                output_ids.add(record['row'][0])
+            self._alarm_intents = intents
             self._policies, self._closures = policies, closures
             self._image = data['tanks']
             self._disk_image = data
@@ -176,18 +199,26 @@ class AutoController:
                     pass  # GET and the level entity expose unknown until explicit recovery.
             return self._available
 
-    async def _persist(self, image, enrollment, *, policies=None, closures=None, policy_cutover=False):
+    async def _persist(self, image, enrollment, *, policies=None, closures=None, alarm_intents=None,
+                       policy_cutover=False, defer_on_stop=False):
         data = {'entry_id': self.entry.entry_id, 'enrollment': enrollment, 'tanks': image}
         policies = self._policies if policies is None else policies
         closures = self._closures if closures is None else closures
+        alarm_intents = self._alarm_intents if alarm_intents is None else alarm_intents
         if policies:
             data['policies'] = policies
         if closures:
             data['closures'] = closures
+        if alarm_intents:
+            data['alarm_outputs'] = alarm_intents
         self._write_candidate = data
         try:
             try:
                 await self.store.async_save(data)
+                if defer_on_stop and self.hass.state is CoreState.stopping:
+                    # Core writes Stores in FINAL_WRITE, after STOP listeners.
+                    # Keep the last independently verified image in memory.
+                    return
             except Exception:
                 if not policy_cutover:
                     raise
@@ -207,6 +238,7 @@ class AutoController:
             raise SettingsError('readback_required')
         self._disk_image = data
         self._write_candidate = _UNREAD
+        self._alarm_intents = alarm_intents
         if not policy_cutover:
             self._image = image
             self._policies = policies
@@ -255,8 +287,12 @@ class AutoController:
 
     @callback
     def reconcile(self):
+        self._sync_alarm_groups()
         for lease in (*self._closing.values(), *self._leases.values()):
             lease.observe()
+        for group, demand, owner in self._alarm_groups.values():
+            demand.reconcile()
+            owner.reconcile()
         for ident in tuple(self._listeners):
             self._publish(ident)
 
@@ -295,21 +331,303 @@ class AutoController:
                     and role.output_safe() and role.source() is not None)
 
     def manual_start_allowed(self, role):
-        return self._available and not any(
+        return self._available and not self._group_claims(role.binding.output) and not any(
             owned.binding.output == role.binding.output for lease in (*self._leases.values(), *self._closing.values())
             for owned in lease.roles.values()
         )
 
     def manual_reload_safe(self):
         # A native reload may otherwise resume a previously selected automatic ON.
-        return self._available and not any(
+        return self._available and not self._alarm_intents and all(
+            not owner.armed and owner.can_release for _, _, owner in self._alarm_groups.values()
+        ) and not any(
             any(lease.rows[1:]) for lease in (*self._leases.values(), *self._closing.values())
         )
 
+    def _topology(self):
+        return getattr(self.settings, 'topology', None) or {}
+
+    def _configured_groups(self):
+        return {group['id']: group for group in self._topology().get('alarm_groups', ())}
+
+    def _member_group(self, ident):
+        return next((g for g in self._configured_groups().values() if ident in g['members']), None)
+
+    def _local_group_claims(self, output, entity_id):
+        def matches(ident, saved_name):
+            return output == ident or (saved_name == entity_id and self.registry.async_get(ident) is None)
+
+        return any(matches(group['output_registry_id'], group['output'])
+                   for group in (*self._configured_groups().values(), *(g for g, _, _ in self._alarm_groups.values()))) or any(
+            matches(record['row'][0], record['entity_id']) for record in self._alarm_intents.values())
+
+    def _other_entries(self):
+        manager = self.hass.config_entries
+        return () if manager is None else tuple(entry for entry in manager.async_entries(DOMAIN)
+                                                 if entry is not self.entry)
+
+    def _group_claims(self, output):
+        row = self.registry.async_get(output)
+        entity_id = row.entity_id if row else None
+        if self._local_group_claims(output, entity_id):
+            return True
+        return any((peer := getattr(getattr(entry, 'runtime_data', None), 'auto', None)) is not None
+                   and peer._local_group_claims(output, entity_id) for entry in self._other_entries())
+
+    def _alarm_member_eligible(self, ident):
+        lease = self._leases.get(ident)
+        tank = _tanks(self.settings.zones).get(ident)
+        return bool(self._available and not self.retiring and not self.manual.restart_required
+                    and not self.settings.topology_busy and witness(self.entry) == self.settings.enrollment
+                    and self.options is self.entry.options and ident in self._image
+                    and tank and lease and lease.armed and not lease.tripped and not lease.suspended
+                    and (source := lease.source()) is not None and source.id == tank.get('level_sensor_registry_id')
+                    and self.policy(ident)['alarm'])
+
+    @callback
+    def _alarm_member_changed(self, ident):
+        for group, demand, _ in self._alarm_groups.values():
+            if ident in group['members']:
+                demand.reconcile()
+
+    @staticmethod
+    def _alarm_signature(group):
+        return (group['output_registry_id'], group['output_identity'], group['max_runtime_seconds'],
+                frozenset(group['members']))
+
+    @staticmethod
+    def _member_bindings(group, zones):
+        return {tank['id']: tank.get('level_sensor_registry_id') or tank.get('level_sensor')
+                for tank in _tanks(zones).values() if tank['id'] in group['members']}
+
+    def _alarm_intent(self, group):
+        return {'row': group['output_identity'], 'seconds': group['max_runtime_seconds'],
+                'entity_id': self.registry.async_get(group['output_registry_id']).entity_id}
+
+    def _alarm_binding_safe(self, group, zones):
+        output = group['output_registry_id']
+        row = output_row(self.registry, output)
+        return (row is not None and registry_identity(row) == group['output_identity']
+                and not output_conflicts(self.registry, zones, None, 'alarm', row)
+                and not self._retained_alarm_conflict(group['id'], row)
+                and not self._tank_claims(output, row))
+
+    def _retained_alarm_conflict(self, group_id, row):
+        return any(ident != group_id and (record['row'][0] == row.id
+                   or (record['entity_id'] == row.entity_id and self.registry.async_get(record['row'][0]) is None))
+                   for ident, record in self._alarm_intents.items())
+
+    def _tank_claims(self, output, row):
+        return (output in self._closing or any(lease.rows[i] and lease.rows[i][0] == output
+                    for lease in self._leases.values() for i in range(1, len(BINDINGS)))
+                or any(role.binding.output == output for role in self.manual.roles.values())
+                or ((previous := self._closures.get(output)) is not None
+                    and (row is None or previous['row'] != registry_identity(row))))
+
+    def _alarm_authorized(self, group):
+        current = self._configured_groups().get(group['id'])
+        if (self.retiring or not self._available or not current or self.manual.restart_required
+                or not self.hass.is_running or self.settings.topology_busy or self._other_entries()
+                or witness(self.entry) != self.settings.enrollment
+                or self.options is not self.entry.options or self._alarm_signature(current) != self._alarm_signature(group)
+                or self._alarm_member_bindings[group['id']] != self._member_bindings(current, self.settings.zones)
+                or not self._alarm_binding_safe(group, self.settings.zones)
+                or any(other['id'] != group['id'] and other['output_registry_id'] == group['output_registry_id']
+                       for other in self._configured_groups().values())):
+            return False
+        try:
+            self.settings.require_live()
+        except SettingsError:
+            return False
+        return True
+
+    @callback
+    def _sync_alarm_groups(self):
+        if self.retiring:
+            return
+        current = self._configured_groups()
+        for ident, (previous, demand, owner) in tuple(self._alarm_groups.items()):
+            updated = current.get(ident)
+            if (updated and self._alarm_signature(updated) == self._alarm_signature(previous)
+                    and self._alarm_member_bindings[ident] == self._member_bindings(updated, self.settings.zones)):
+                continue
+            if ident not in self._alarm_intents and not owner.armed and owner.can_release:
+                demand.detach()
+                owner.detach()
+                del self._alarm_groups[ident]
+                del self._alarm_member_bindings[ident]
+        for ident, record in self._alarm_intents.items():
+            if ident in self._alarm_groups:
+                continue
+            group = current.get(ident)
+            if group is None or (group['output_identity'], group['max_runtime_seconds']) != (record['row'], record['seconds']):
+                # Recover exactly the endpoint whose ON was authorized, never
+                # whatever a newer or restored topology happens to configure.
+                group = {'id': ident, 'name': group['name'] if group else ident, 'members': [],
+                         'output': record['entity_id'],
+                         'output_identity': record['row'], 'output_registry_id': record['row'][0],
+                         'max_runtime_seconds': record['seconds']}
+            self._attach_alarm_group(group, recovering=True)
+        for ident, group in current.items():
+            if ident in self._alarm_groups or self._other_entries():
+                continue
+            # A verified group never delegates its switch to a tank role.
+            # Do not create a second physical owner for an inconsistent image.
+            registered = group['output_registry_id']
+            row = output_row(self.registry, registered)
+            if (self._tank_claims(registered, row) or (row and self._retained_alarm_conflict(ident, row))
+                    or any(old['output_registry_id'] == registered for old, _, _ in self._alarm_groups.values())):
+                continue
+            self._attach_alarm_group(group)
+
+    def _attach_alarm_group(self, group, *, recovering=False):
+        group = deepcopy(group)  # Captured authority must not mutate with live Settings.
+        demand = SharedAlarmDemand(
+            self.hass, group['members'], zones=lambda: self.settings.zones,
+            eligible=self._alarm_member_eligible, policy=lambda ident: self.settings.tank_view(
+                _tanks(self.settings.zones)[ident]), changed=lambda: owner.schedule(),
+        )
+        owner = SharedAlarmOutput(self.hass, self.entry, group, zones=lambda: self.settings.zones,
+                                  demands=demand.demanding, authorized=lambda: self._alarm_authorized(group))
+        self._alarm_groups[group['id']] = group, demand, owner
+        self._alarm_member_bindings[group['id']] = self._member_bindings(group, self.settings.zones)
+
+        @callback
+        def notify():
+            for member in group['members']:
+                self._publish(member)
+
+        owner.subscribe(notify)
+        owner.activate()
+        if recovering:
+            owner.recover()
+
+    def alarm_groups_view(self):
+        groups = {ident: runtime[0] for ident, runtime in self._alarm_groups.items()
+                  if ident in self._alarm_intents} | self._configured_groups()
+        snapshots = []
+        for ident, group in groups.items():
+            if (runtime := self._alarm_groups.get(ident)) is not None:
+                bound, demand, owner = runtime
+                current = self._alarm_signature(bound) == self._alarm_signature(group)
+                snapshot = owner.snapshot()
+                if not current:
+                    snapshot['demanding'] = []
+                snapshots.append({**snapshot, 'name': group['name'], 'binding_version': owner.binding_version,
+                                  'commissioned': current and owner.commissioned,
+                                  'members': (demand.member_status() if current
+                                              else dict.fromkeys(group['members'], 'inactive'))})
+            else:
+                snapshots.append({'id': ident, 'name': group['name'], 'binding_version': None,
+                                  'armed': False, 'actual': 'unknown',
+                                  'requested': 'off', 'fault': None, 'phase': 'uncommissioned',
+                                  'off_unconfirmed': group['output_identity'] is not None, 'commissioned': False,
+                                  'members': dict.fromkeys(group['members'], 'inactive'), 'demanding': []})
+        return snapshots
+
+    @callback
+    def prepare_alarm_group(self, group_id, binding_version, *, stopping):
+        """Admit only the published binding; protective OFF never waits on I/O."""
+        runtime = self._alarm_groups.get(group_id)
+        if runtime is None or runtime[2].binding_version != binding_version:
+            raise SettingsError('stale_source')
+        owner = runtime[2]
+        if stopping:
+            owner.request_disarm()
+        return binding_version, owner.stop_epoch
+
+    async def async_alarm_group(self, group_id, action, *, tank_id=None, authorize=None, expected=None):
+        """Operate an exact group after the caller admits the principal under the Settings lock."""
+        if (type(group_id) is not str or action not in ('arm', 'disarm', 'reset', 'rearm_member')
+                or (type(tank_id) is not str if action == 'rearm_member' else tank_id is not None)):
+            raise SettingsError('invalid_format')
+        async with self._lock:
+            if authorize is not None:
+                await self._authorize(authorize, enabling=action != 'disarm')
+            if (runtime := self._alarm_groups.get(group_id)) is None:
+                raise SettingsError('auto_binding_invalid' if group_id in self._configured_groups() else 'invalid_format')
+            group, demand, owner = runtime
+
+            def require_current_command():
+                if (self._alarm_groups.get(group_id) is not runtime or (expected is not None and (
+                        owner.binding_version != expected[0]
+                        or (action != 'disarm' and owner.stop_epoch != expected[1])))):
+                    raise SettingsError('stale_source')
+
+            require_current_command()
+            if action == 'disarm':
+                if expected is None:
+                    owner.request_disarm()
+                if not await owner.async_confirm_off():
+                    raise SettingsError('auto_off_unconfirmed')
+                await self._forget_alarm_intent(group_id, owner)
+                return self.view()
+            self.settings.require_live()
+            observed = await self._read_known()
+            self.settings.require_live()
+            if not self._available or self.retiring or self.manual.restart_required:
+                raise SettingsError('entry_not_loaded')
+            if (observed and (observed['tanks'] or self._alarm_intents)
+                    and observed['enrollment'] != self.settings.enrollment):
+                raise SettingsError('readback_required')
+            if group['output_identity'] is None:
+                raise SettingsError('auto_cutoff_required')
+            if not self._alarm_authorized(group):
+                raise SettingsError('auto_binding_invalid')
+            if tank_id is not None and tank_id not in group['members']:
+                raise SettingsError('invalid_format')
+            if action == 'rearm_member' and not owner.member_rearmable:
+                raise SettingsError('auto_off_unconfirmed')
+            if authorize is not None:
+                await self._authorize(authorize)
+            require_current_command()
+            try:
+                if action == 'arm':
+                    owner.require_armable()
+                    if group_id not in self._alarm_intents:
+                        await self._persist(self._image, self.settings.enrollment,
+                                            alarm_intents=self._alarm_intents | {group_id: self._alarm_intent(group)},
+                                            closures={key: value for key, value in self._closures.items()
+                                                      if key != group['output_registry_id']})
+                    # Persistence is an await: authorization must still be
+                    # current at the earliest possible physical ON cutover.
+                    if authorize is not None:
+                        await self._authorize(authorize)
+                    require_current_command()
+                    owner.arm()
+                elif action == 'reset':
+                    owner.reset()
+                    await self._forget_alarm_intent(group_id, owner)
+                else:
+                    demand.rearm(tank_id)
+            except (SettingsError, Unauthorized):
+                raise
+            except HomeAssistantError as err:
+                raise SettingsError('auto_binding_invalid' if tank_id is not None else 'auto_off_unconfirmed') from err
+            return self.view()
+
+    async def _forget_alarm_intent(self, ident, owner):
+        if ident in self._alarm_intents:
+            await self._read_known()
+            if not owner.can_release:
+                raise SettingsError('auto_off_unconfirmed')
+            intents = self._alarm_intents
+            enrollment = self._disk_image['enrollment']
+            await self._persist(self._image, enrollment, alarm_intents={
+                key: value for key, value in intents.items() if key != ident
+            })
+            if not owner.can_release:
+                await self._persist(self._image, enrollment, alarm_intents=intents)
+                raise SettingsError('auto_off_unconfirmed')
+            self.reconcile()
+
     def policy(self, tank_id):
         tank = _tanks(self.settings.zones).get(tank_id) or {}
-        return self._policies.get(tank_id, {name: bool(tank.get(f'{name}_switch_registry_id')
-                                                       or tank.get(f'{name}_switch')) for name in ROLES}).copy()
+        if tank_id in self._policies:
+            return self._policies[tank_id].copy()
+        flags = {name: bool(tank.get(f'{name}_switch_registry_id') or tank.get(f'{name}_switch')) for name in ROLES}
+        flags['alarm'] |= self._member_group(tank_id) is not None
+        return flags
 
     async def async_policy(self, ident, expected, flags, authorize):
         async with self._lock:
@@ -369,9 +687,9 @@ class AutoController:
             await self._persist(image, enrollment, policies=policies, closures=closures, policy_cutover=True)
             if self._accept_closure_cutover(image, policies, closures):
                 raise SettingsError('auto_off_unconfirmed')
-            self._publish(ident)
+            self.reconcile()
 
-    def snapshot(self, tank_id):
+    def snapshot(self, tank_id, *, _groups=None):
         lease = self._leases.get(tank_id)
         closing = self._pending_closures(tank_id)
         enabled = tank_id in self._image
@@ -380,17 +698,75 @@ class AutoController:
             for name, role in owner.roles.items():
                 if not role.closed:
                     statuses[name] = 'off_unconfirmed'
+        groups = self.alarm_groups_view() if _groups is None else _groups
+        group = next((group for group in groups if tank_id in group['members']), None)
         return {'enabled': enabled,
                 'mode_confirmed': self._available and (enabled or (lease is None and not closing)),
                 'requires_cutoff': self._requires_cutoff(_tanks(self.settings.zones).get(tank_id)),
-                **{f'{name}_status': status for name, status in statuses.items()}}
+                **{f'{name}_status': status for name, status in statuses.items()},
+                **({'alarm_group': group} if group is not None else {})}
 
     def view(self):
-        return {'tanks': [{'id': ident, **self.snapshot(ident)} for ident in _tanks(self.settings.zones)]}
+        groups = self.alarm_groups_view()
+        return {'tanks': [{'id': ident, **self.snapshot(ident, _groups=groups)} for ident in _tanks(self.settings.zones)],
+                **({'alarm_groups': groups}
+                   if 'alarm_groups' in self._topology() or self._alarm_intents else {})}
+
+    def protect_alarm_groups(self, proposed_topology):
+        """Guard membership and exact relay handoffs under the Settings writer lock."""
+        current = self._configured_groups()
+        proposed = {group['id']: group for group in proposed_topology.get('alarm_groups', ())}
+        if not (current or proposed or self._alarm_intents):
+            return
+        zones = proposed_topology['zones']
+        previous, tanks = _tanks(self.settings.zones), _tanks(zones)
+        affected = set()
+        seen_outputs = set()
+        for ident in current.keys() | proposed.keys() | self._alarm_intents.keys() | self._alarm_groups.keys():
+            old, new = current.get(ident), proposed.get(ident)
+            unchanged = (old is not None and new is not None and self._alarm_signature(old) == self._alarm_signature(new)
+                         and self._member_bindings(old, self.settings.zones) == self._member_bindings(new, zones))
+            runtime = self._alarm_groups.get(ident)
+            if not unchanged and (ident in self._alarm_intents or runtime and (runtime[2].armed or not runtime[2].can_release)):
+                raise SettingsError('auto_enabled')
+            if not unchanged:
+                affected.update(old['members'] if old else ())
+                affected.update(new['members'] if new else ())
+            if new is None:
+                continue
+            output = new['output_registry_id']
+            row = output_row(self.registry, output)
+            if (output in seen_outputs or any(
+                tank.get(f'{role}_switch_registry_id') == output for tank in tanks.values() for role in ROLES
+            ) or (row is not None and output_conflicts(self.registry, zones, None, 'alarm', row))):
+                raise SettingsError('binding_conflict')
+            seen_outputs.add(output)
+            if self._tank_claims(output, row) or (row and self._retained_alarm_conflict(ident, row)):
+                raise SettingsError('auto_enabled')
+            if not unchanged and (not self._available or row is None or (
+                new['output_identity'] is not None and registry_identity(row) != new['output_identity']
+            )):
+                raise SettingsError('auto_binding_invalid')
+            if not unchanged and new['output_identity'] is not None and (
+                (state := self.hass.states.get(row.entity_id)) is None or state.state != STATE_OFF
+            ):
+                raise SettingsError('auto_off_unconfirmed')
+        for lease in (*self._leases.values(), *self._closing.values()):
+            if lease.tank_id in affected and lease.rows[2] is not None:
+                raise SettingsError('auto_enabled')
+        for (ident, name), role in self.manual.roles.items():
+            if (name == 'alarm' and ident in affected and not role.can_release
+                    and (ident not in tanks or previous.get(ident, {}).get('alarm_switch_registry_id')
+                         != tanks[ident].get('alarm_switch_registry_id'))):
+                raise SettingsError('auto_enabled')
 
     def protect_topology(self, zones, manual):
         """Reject changes to retained leases. Caller holds the Settings gate."""
         old, new = _tanks(self.settings.zones), _tanks(zones)
+        if any(self._group_claims(output) for tank in new.values() for name in ROLES
+               if (output := tank.get(f'{name}_switch_registry_id')
+                   or (row.id if (row := self.registry.async_get(tank.get(f'{name}_switch') or '')) else None))):
+            raise SettingsError('binding_conflict')
         previous_manual = manual_bindings(self.settings.zones, self.settings.manual)
         next_manual = manual_bindings(zones, manual)
         for lease in (*self._leases.values(), *self._closing.values()):
@@ -432,7 +808,8 @@ class AutoController:
                         or source_conflicts(self.settings.zones, ident, row)):
                     raise SettingsError('auto_binding_invalid')
             elif (output_row(self.registry, row_id) is None
-                  or output_conflicts(self.registry, self.settings.zones, ident, ROLES[index - 1], row)):
+                  or output_conflicts(self.registry, self.settings.zones, ident, ROLES[index - 1], row)
+                  or self._group_claims(row.id)):
                 raise SettingsError('auto_binding_invalid')
             elif any(saved and row.id == saved[0]
                      for lease in self._leases.values() for saved in lease.rows[1:]):
@@ -442,7 +819,8 @@ class AutoController:
                 raise SettingsError('auto_off_unconfirmed')
             rows.append(registry_identity(row))
         policy = self.settings.tank_view(tank)
-        if not any(row is not None and (pair := _Lease.policy_for(policy, role)) is not None
+        if not (flags['alarm'] and self._member_group(ident) and any(v is not None for v in alarm_thresholds(policy))) and not any(
+                   row is not None and (pair := _Lease.policy_for(policy, role)) is not None
                    and any(value is not None for value in pair)
                    for role, row in zip(ROLES, rows[1:], strict=True)):
             raise SettingsError('auto_not_configured')
@@ -544,14 +922,16 @@ class AutoController:
                 # A historical witness can only be consumed atomically by an
                 # authorized active record holding that same exact identity.
                 await self._persist(self._image | {tank_id: {
-                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None}}, self.settings.enrollment,
+                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None,
+                    **({'shared_alarm_member': True} if self._member_group(tank_id) and rows[0] else {})}}, self.settings.enrollment,
                     closures={ident: record for ident, record in self._closures.items() if ident not in output_ids})
                 await self._authorize(authorize)
                 lease.armed = True
-                lease.observe()
+                self.reconcile()
             elif lease or closing:
                 if lease:
                     lease.suspended = True
+                    self._alarm_member_changed(tank_id)
                 targets = closing + ((lease,) if lease else ())
                 if not await self._close_leases(targets):
                     raise SettingsError('auto_off_unconfirmed')
@@ -637,26 +1017,35 @@ class AutoController:
 
     async def async_close(self) -> bool:
         self.retiring = True
+        groups = tuple(owner for _, _, owner in self._alarm_groups.values())
+        if groups:
+            deadline = self.shutdown_deadline or (self.hass.loop.time() + CLOSE_SECONDS)
+            groups_done = asyncio.gather(*(owner.async_close(deadline, detach=False) for owner in groups))
+        else:
+            groups_done = None
         # Do not defer initial OFF behind an in-progress storage operation.
         for lease in (*self._leases.values(), *self._closing.values()):
             lease.stop()
         async with self._lock:
             leases = (*self._leases.values(), *self._closing.values())
-            if not await self._close_leases(leases):
+            leases_closed = await self._close_leases(leases)
+            groups_closed = groups_done is None or all(await groups_done)
+            if not leases_closed or not groups_closed:
                 return False
             # Do not discard the dirty marker after a trip or unresolved disable.
             image = {ident: (rec | {'dirty': False} if (lease := self._leases.get(ident))
                             and lease.armed and not lease.tripped and not lease.suspended and not lease.blocked
                             and lease.binding_valid() else rec)
                      for ident, rec in self._image.items()}
-            if self._available and image != self._image:
+            if self._available and (image != self._image or self._alarm_intents):
                 try:
                     await self._read_known()
-                    await self._persist(image, self._disk_image['enrollment'])
+                    await self._persist(image, self._disk_image['enrollment'], alarm_intents={}, defer_on_stop=True)
                 except SettingsError:
                     # OFF is proven independently of persistence; a dirty restart is safe.
                     _LOGGER.warning('Automatic water control requires explicit re-arm after restart')
-            return all(role.closed for lease in leases for role in lease.roles.values())
+            return all(owner.can_release for owner in groups) and all(
+                role.closed for lease in leases for role in lease.roles.values())
 
     async def _on_stop(self, _event):
         self.shutdown_deadline = self.hass.loop.time() + CLOSE_SECONDS
@@ -673,6 +1062,9 @@ class AutoController:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        for _, demand, owner in self._alarm_groups.values():
+            demand.detach()
+            owner.detach()
         for lease in (*self._leases.values(), *self._closing.values()):
             lease.detach()
 
@@ -778,6 +1170,7 @@ class _Lease:
         return (source is not None and source.id == saved[0] and not source_conflicts(self.zones, self.tank_id, source)
                 and all((row := self.output(name)) is not None and row.id == saved[index]
                         and not output_conflicts(self.registry, self.zones, self.tank_id, name, row)
+                        and not self.controller._group_claims(row.id)
                         and self.roles[name].name == name and self.roles[name].auto_owner is self
                         and self.roles[name].tank_id == self.tank_id
                         and (name != 'refill' or self.roles[name].binding.source == source.id)
@@ -787,8 +1180,7 @@ class _Lease:
     def policy_for(policy, name):
         if name == 'refill':
             return policy.get('refill')
-        return tuple(policy[k][0] if policy.get(k) is not None and policy.get(f'{side}_alarm_enabled', True)
-                     else None for k, side in (('alarm', 'low'), ('high_alarm', 'high')))
+        return alarm_thresholds(policy)
 
     def _desired(self, name, requested):
         tank = _tanks(self.zones).get(self.tank_id)
@@ -798,8 +1190,7 @@ class _Lease:
             return False
         pair = self.policy_for(self.controller.settings.tank_view(tank), name)
         if name == 'alarm':
-            low, high = pair
-            return (low is not None and level < Decimal(str(low))) or (high is not None and level > Decimal(str(high)))
+            return alarm_active(level, pair)
         if pair is None or level > Decimal(str(pair[1])):
             return False
         return level < Decimal(str(pair[0])) or requested
@@ -831,6 +1222,7 @@ class _Lease:
         # The live roles still share the source and trip on its loss.
         if any(role.fault for name, role in self.roles.items() if name not in self.blocked):
             self.tripped = True
+        self.controller._alarm_member_changed(self.tank_id)
         if not self._queued:
             self._queued = self.hass.loop.call_soon(self._evaluate)
         self.controller._publish(self.tank_id)

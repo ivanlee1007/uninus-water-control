@@ -18,7 +18,7 @@ from homeassistant.helpers.storage import Store
 
 from .inventory import DISPLAY_SCALES, DOMAIN, inventory, registry_identity
 from .topology_lifecycle import (
-    MARK, enrollment_fence, fence_enrollment, fenced, labels_only, legacy_topology, mark_owned,
+    ALARM_GROUPS, MARK, enrollment_fence, fence_enrollment, fenced, labels_only, legacy_topology, mark_owned,
     validate_topology, valid_witness, witness,
 )
 
@@ -317,6 +317,46 @@ class Settings:
     @property
     def manual(self):
         return self.topology["manual"] if self.topology is not None else self.entry.options.get("manual") or {}
+
+    @property
+    def alarm_groups(self):
+        return (self.topology or {}).get(ALARM_GROUPS, [])
+
+    def _check_alarm_reservations(self, topology):
+        """Reserve registry rows and unresolved saved names across all output roles."""
+        groups = topology.get(ALARM_GROUPS)
+        if not groups:
+            return
+        registry = er.async_get(self.hass)
+
+        def keys(name, ident):
+            row = registry.async_get(ident or name)
+            return row.id if row else ident, row.entity_id if row else name
+
+        def conflicts(left, right):
+            return (left[0] is not None and left[0] == right[0]) or left[1] == right[1]
+
+        # Only group-related comparisons here. The ordinary writer still
+        # handles pre-existing tank-to-tank conflicts and their legacy rules.
+        taken = [keys(tank[field], tank.get(f"{field}_registry_id"))
+                 for zone in topology["zones"] for tank in zone["tanks"]
+                 for field in BINDINGS[1:] if tank[field]]
+        for group in groups:
+            proposed = keys(group["output"], group["output_registry_id"])
+            if any(conflicts(proposed, saved) for saved in taken):
+                raise SettingsError("binding_conflict")
+            taken.append(proposed)
+
+    def _validate_owned_edit(self, topology):
+        # Existing tank writers must explicitly remove a membership before
+        # deleting the tank or equipping it with a dedicated alarm instead.
+        tanks = {tank["id"]: tank for zone in topology["zones"] for tank in zone["tanks"]}
+        for group in self.alarm_groups:
+            for ident in group["members"]:
+                if ident not in tanks or tanks[ident]["alarm_switch"] is not None:
+                    raise SettingsError("protected_topology")
+        self._check_alarm_reservations(topology)
+        return validate_topology(topology, _pair, _number)
 
     async def _async_read_file(self):
         try:
@@ -653,6 +693,7 @@ class Settings:
         owner = getattr(self.entry, "runtime_data", None)
         if (automatic := getattr(owner, "auto", None)) is not None:
             automatic.protect_topology(topology["zones"], topology["manual"])
+            automatic.protect_alarm_groups(topology)
 
     async def async_guard_native_reload(self):
         """Native inventory saves reload the entry; do not resume selected outputs."""
@@ -717,6 +758,71 @@ class Settings:
 
             await async_reconcile_settings(self.hass, self.entry, self)
 
+    async def async_edit_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, generation, authorize):
+        """Save one group under the owned topology gate; never accept proof from a form."""
+        from .manual import output_row
+
+        async with self.lock:
+            self.require_live()
+            if self.topology is None:
+                raise SettingsError("topology_not_enrolled")
+            data = await self.async_read()
+            await authorize()
+            self.require_live()
+            if data != self.data or generation != self.generation:
+                raise SettingsError("configuration_changed")
+            if len(self.hass.config_entries.async_entries(DOMAIN)) != 1:
+                # Normal setup allows one entry. Refuse authoring in an
+                # imported multi-entry installation with ambiguous ownership.
+                raise SettingsError("protected_topology")
+            groups = {row["id"]: row for row in self.alarm_groups}
+            if group_id is not None and group_id not in groups:
+                raise SettingsError("configuration_changed")
+            if draft is None:
+                if group_id is None:
+                    _invalid()
+                del groups[group_id]
+            else:
+                fields = ("name", "members", "output_registry_id", "max_runtime_seconds")
+                _fields(draft, fields, fields)
+                if not matches(IDENT, draft["output_registry_id"]):
+                    _invalid()
+                registry = er.async_get(self.hass)
+                row = output_row(registry, draft["output_registry_id"])
+                if row is None or registry_identity(row) != expected_identity:
+                    raise SettingsError("configuration_changed")
+                previous = groups.get(group_id, {})
+                proof = previous.get("output_identity")
+                if proof != expected_identity:
+                    proof = None
+                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
+                    if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
+                        raise SettingsError("manual_output_not_off")
+                if confirm_cutoff is True:
+                    proof = registry_identity(row)
+                ident = group_id or uuid4().hex
+                groups[ident] = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
+            topology = deepcopy(self.topology)
+            if groups:
+                topology[ALARM_GROUPS] = list(groups.values())
+            else:
+                topology.pop(ALARM_GROUPS, None)
+            self._check_alarm_reservations(topology)
+            validate_topology(topology, _pair, _number)
+            self._protect_automatic_topology(topology)
+            if topology == self.topology:
+                return
+            candidate = {key: value for key, value in data.items() if key != "integrity"}
+            candidate.update(topology=topology, generation=uuid4().hex)
+            candidate["integrity"] = _digest(candidate)
+            await self._async_commit_hot_topology(data, candidate)
+            await authorize()
+            self.require_live()
+            if draft is not None:
+                observed = output_row(registry, draft["output_registry_id"])
+                if observed is None or registry_identity(observed) != expected_identity:
+                    raise SettingsError("readback_required")
+
     async def async_edit_topology(self, zones, manual, generation, authorize, admitted, isolate):
         """Serialize a protected native edit with Card writes, then load the verified image."""
         if self.topology is None:
@@ -740,9 +846,8 @@ class Settings:
             if binding_errors(er.async_get(self.hass), self.zones, zones):
                 raise SettingsError("binding_conflict")
             live = {tank["id"] for zone in zones for tank in zone["tanks"]}
-            topology = validate_topology(deepcopy(self.topology | {"zones": zones, "manual": manual,
-                DISPLAY_SCALES: {key: value for key, value in self.topology[DISPLAY_SCALES].items() if key in live}}),
-                _pair, _number)
+            topology = self._validate_owned_edit(deepcopy(self.topology | {"zones": zones, "manual": manual,
+                DISPLAY_SCALES: {key: value for key, value in self.topology[DISPLAY_SCALES].items() if key in live}}))
             self._protect_automatic_topology(topology)
             self.require_new_manual_outputs_off(zones, manual)
             by_id = {row["id"]: row for row in data["tanks"]}
@@ -874,7 +979,7 @@ class Settings:
             if source != msg["if_source_snapshot"]:
                 raise SettingsError("stale_source")
             if topology:
-                zones = validate_topology(card_topology.build(self, msg), _pair, _number)
+                zones = self._validate_owned_edit(card_topology.build(self, msg))
                 self._protect_automatic_topology(zones)
                 next_source = self.source_snapshot(zones["zones"])
                 candidate = self.candidate(msg["changes"], zones)

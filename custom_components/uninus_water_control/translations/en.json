@@ -58,8 +58,46 @@
           "add_tank": "Add tank",
           "edit_tank": "Edit tank",
           "remove_tank": "Remove tank",
+          "manage_alarm_groups": "Shared alarm groups",
           "back_to_main": "Back to main menu"
         }
+      },
+      "manage_alarm_groups": {
+        "title": "Shared alarm groups",
+        "description": "One physical alarm switch can serve several tanks. Configure groups here; arm, disarm and reset them in the dashboard.",
+        "menu_options": {
+          "add_alarm_group": "Add alarm group",
+          "edit_alarm_group": "Edit or commission alarm group",
+          "remove_alarm_group": "Remove alarm group",
+          "manage_inventory": "Back to inventory"
+        }
+      },
+      "edit_alarm_group": {
+        "title": "Choose an alarm group to edit",
+        "data": {"group_id": "Alarm group"}
+      },
+      "remove_alarm_group": {
+        "title": "Choose an alarm group to remove",
+        "data": {"group_id": "Alarm group"}
+      },
+      "save_alarm_group": {
+        "title": "Shared alarm group",
+        "description": "Disarm the affected group and verify OFF before changing its configuration. To move a tank from dedicated to shared alarm, stop its dedicated control, verify OFF and remove the dedicated alarm binding first. Saving does not arm the group.",
+        "data": {
+          "group_name": "Group name",
+          "members": "Member tanks",
+          "output": "Physical alarm switch",
+          "max_runtime_seconds": "Maximum continuous runtime (seconds)",
+          "confirm_alarm_cutoff": "I verified this exact alarm switch and its independent hardware cutoff"
+        },
+        "data_description": {
+          "confirm_alarm_cutoff": "Leave unchecked to save without new cutoff approval. Approval requires OFF feedback from this switch. The software runtime limit is not an independent hardware cutoff."
+        }
+      },
+      "confirm_remove_alarm_group": {
+        "title": "Remove shared alarm group",
+        "description": "Remove {target} and its cutoff approval? Disarm the group and verify OFF first. The tanks and their alarm thresholds remain.",
+        "data": {"confirm_remove": "Confirm removal"}
       },
       "parameters": {
         "title": "Parameters",
@@ -204,6 +242,11 @@
       "invalid_switch": "Select a switch entity or leave this field empty.",
       "own_level_sensor": "Choose a source sensor, not a level sensor created by this integration.",
       "confirm_required": "Turn on the confirmation to remove this selection.",
+      "invalid_alarm_group_members": "Select at least one tank that has no dedicated alarm output and is not in another group.",
+      "invalid_format": "Enter a group name of up to 128 characters and a whole-number runtime within the allowed range.",
+      "invalid_target": "Select a physical switch listed in this form.",
+      "binding_conflict": "This physical switch is already assigned to a refill output, a dedicated alarm or another group.",
+      "manual_output_not_off": "Home Assistant must report OFF for this exact switch before you can save this binding or approve its cutoff.",
       "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m. Graph scale must be positive.",
       "low_alarm_enabled_requires_threshold": "Set a low-level threshold before enabling this alarm.",
       "high_alarm_enabled_requires_threshold": "Set a high-level threshold before enabling this alarm.",
@@ -224,9 +267,11 @@
       "topology_restart_required": "Topology transfer is not complete. Keep the independent device cutoff engaged. Restart Home Assistant Core completely (do not reload the integration), then reopen Configure to check the status again. If recovery is required, follow the backup instructions instead.",
       "topology_recovery_required": "Topology recovery required. Use the independent device cutoff and verify the physical state; do not use Home Assistant to guess which output to switch. An administrator must restore the matching Home Assistant settings backup as a whole from Settings → System → Backups. Restore can replace other Home Assistant settings. Do not mix backups or copy individual storage files.",
       "readback_required": "The write could not be confirmed and the old settings will not be reapplied. Keep the device-side cutoff engaged and check the controller status before trying again.",
+      "alarm_group_edit_blocked": "Disarm the affected shared alarm group and verify that its output is OFF and no commands are pending before editing it.",
+      "protected_topology": "This change would conflict with a protected output or existing alarm group membership. Check shared alarm groups and remove the affected membership first if needed.",
       "configuration_changed": "The configuration changed while this form was open. Open Configure again and retry.",
       "manual_outputs_unsettled": "Stop manual controls and wait for OFF feedback and any outstanding commands before editing.",
-      "auto_enabled": "Physical automatic outputs are still selected. Switch those tanks to Manual and verify OFF before changing tank or zone settings so reloading cannot resume them.",
+      "auto_enabled": "An automatic output is still selected or not confirmed OFF. Switch the affected tanks to Manual or disarm the shared alarm group, then verify OFF before changing tank or zone settings.",
       "manual_output_not_off": "A newly verified output has not reported OFF. Verify that it is safely off at the device and wait for Home Assistant to report OFF before submitting again.",
       "auto_off_unconfirmed": "OFF feedback from the original output could not be confirmed. The policy may already be saved, but the output cannot start automatically. Check the equipment and its independent cutoff, then reopen this form to check the saved policy.",
       "auto_policy_manual_required": "Switch this tank to manual and confirm its outputs are off before enabling another automatic output. Automatic refill still requires independent cutoff protection.",

@@ -279,6 +279,14 @@ const STYLE = `
   .global-pill { font-size:.82rem; font-weight:750; padding:5px 12px; border-radius:999px; white-space:nowrap;
     background:var(--good-bg); color:var(--good); margin-left:auto; }
   .global-pill[data-state="alarm"] { background:var(--high-bg); color:var(--high); }
+  .alarm-groups, .alarm-group, .tank-alarm-group { display:grid; gap:6px; min-width:0; overflow-wrap:anywhere; }
+  .alarm-groups { margin-bottom:12px; }
+  .alarm-group { border:1px solid var(--line); border-radius:12px; padding:10px; }
+  .alarm-group h2, .alarm-group p, .tank-alarm-group p { margin:0; }
+  .tank-alarm-group { font-size:.8rem; }
+  .alarm-group-actions, .alarm-group-member { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+  .alarm-group button { min-height:44px; white-space:normal; max-width:100%; }
+  .global-pill[data-shared] { white-space:normal; overflow-wrap:anywhere; }
   .global-pill[data-state="running"] { background:var(--cyan-bg); color:#0097d8; }
   .zone-thresholds { margin:0 2px 10px; border:1px solid var(--line); border-radius:12px; background:#FAFCFE; overflow:hidden; }
   .zone-thresholds > summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; list-style:none; cursor:pointer; padding:9px 12px; user-select:none; }
@@ -775,6 +783,52 @@ const AUTO_ERRORS = new Map([
   ["auto_off_unconfirmed", "輸出尚未確認關閉。"],
 ]);
 
+const MEMBER_LABEL = { source_unavailable: "水位來源不可用", inactive: "未參與自動告警",
+  rearm_required: "需要重新啟用", demanding: "要求告警", normal: "正常" };
+const memberLabel = (value) => Object.hasOwn(MEMBER_LABEL, value) ? MEMBER_LABEL[value] : "狀態未確認";
+const tankLabel = (id, labels) => labels.get(id) ?? `未命名水桶（${id}）`;
+const groupOutput = (group) => `共用輸出回報：${group.off_unconfirmed ?
+  group.actual === "on" ? "開（未確認關閉）" : "未確認關閉" :
+  group.actual === "on" ? "開" : group.actual === "off" ? "關" : "未確認"}`;
+const groupSources = (group, labels) => `觸發桶：${group.demanding.map((id) => tankLabel(id, labels)).join("、") || "無"}`;
+const groupUncertain = (group) => group.off_unconfirmed !== false || !["on", "off"].includes(group.actual) ||
+  group.actual !== group.requested || !["idle", "running", "fault"].includes(group.phase) ||
+  (group.phase === "fault" && !group.fault) ||
+  group.commissioned !== true || typeof group.armed !== "boolean" ||
+  (group.armed && !!group.demanding.length && group.actual !== "on") ||
+  Object.values(group.members).some((value) => ["source_unavailable", "rearm_required"].includes(value) ||
+    !Object.hasOwn(MEMBER_LABEL, value));
+
+function readAlarmGroup(value) {
+  if (!matchesId(value?.id, SETTINGS_ID) || typeof value.name !== "string" ||
+      (value.binding_version !== null && !matchesId(value.binding_version, SETTINGS_ID)) ||
+      !value.members || typeof value.members !== "object" || Array.isArray(value.members) ||
+      !Object.keys(value.members).every((id) => matchesId(id, SETTINGS_ID)) ||
+      !Array.isArray(value.demanding) || !value.demanding.every((id) => Object.hasOwn(value.members, id))) return;
+  return value;
+}
+
+function projectedAlarmGroups(tanks, states) {
+  const groups = new Map();
+  for (const { id, entity } of tanks) {
+    const state = states[entity];
+    const group = readAlarmGroup(state?.attributes?.[AUTO]?.alarm_group);
+    if (!group || !Object.hasOwn(group.members, id)) continue;
+    // Prefer the most recently updated member during a sensor event batch.
+    const updated = state.last_updated ?? "";
+    if (!groups.has(group.id) || updated >= groups.get(group.id).updated) groups.set(group.id, { group, updated });
+  }
+  return new Map([...groups].map(([id, { group }]) => [id, group]));
+}
+
+const groupBinding = (group) => JSON.stringify([group.id, group.binding_version, Object.keys(group.members).sort()]);
+const groupSettledOff = (group) => group.actual === "off" && group.requested === "off" &&
+  group.off_unconfirmed === false && !group.pending_on && !group.pending_off;
+const groupWriteConfirmed = (group, expected, action, tankId) => group && groupBinding(group) === groupBinding(expected) &&
+  (action === "arm" ? group.armed === true : action === "disarm" ? group.armed === false :
+    action === "reset" ? group.armed === false && !group.fault && groupSettledOff(group) :
+      ["normal", "demanding"].includes(group.members[tankId]));
+
 function readAutoDto(value) {
   if (!Array.isArray(value?.tanks)) throw settingsError("invalid_readback");
   const tanks = new Map();
@@ -786,7 +840,19 @@ function readAutoDto(value) {
     }
     tanks.set(row.id, row);
   }
-  return tanks;
+  const groups = new Map();
+  const addGroup = (value) => {
+    const group = readAlarmGroup(value);
+    if (!group) throw settingsError("invalid_readback");
+    if (!groups.has(group.id)) groups.set(group.id, group);
+  };
+  if (Object.hasOwn(value, "alarm_groups")) {
+    if (!Array.isArray(value.alarm_groups)) throw settingsError("invalid_readback");
+    for (const group of value.alarm_groups) addGroup(group);
+  } else {
+    for (const row of tanks.values()) if (row.alarm_group) addGroup(row.alarm_group);
+  }
+  return { tanks, groups };
 }
 
 class UninusWaterDashboard extends HTMLElement {
@@ -801,6 +867,9 @@ class UninusWaterDashboard extends HTMLElement {
   #scaleHint;
 
   #global;
+  #groupList;
+  #groupPanels = new Map();
+  #groupProjections = new Map();
   #globalAlarmCount = 0;
   #globalRunningCount = 0;
   #shell;
@@ -844,7 +913,9 @@ class UninusWaterDashboard extends HTMLElement {
     this.#scaleHint = element("div", "notice scale-hint");
     this.#scaleHint.setAttribute("role", "status");
     this.#scaleHint.hidden = true;
-    this.#shell.append(this.#notice, this.#scaleHint, this.#layout);
+    this.#groupList = element("div", "alarm-groups");
+    this.#groupList.hidden = true;
+    this.#shell.append(this.#notice, this.#scaleHint, this.#groupList, this.#layout);
 
     this.#global = globalPill;
     root.append(style, this.#shell);
@@ -965,6 +1036,7 @@ class UninusWaterDashboard extends HTMLElement {
       if (!tank) return;
       actions = manualFrom(states).get(tank.id)?.get(panel.role);
     }
+    if (panel.role === "alarm" && this.#hass.states[tank.entity]?.attributes?.[AUTO]?.alarm_group) return;
     const identity = actions?.get("status");
     if (!identity) return;
     const buttons = Object.fromEntries(ACTIONS.map((action) => [action, actions.get(action) ?? null]));
@@ -1027,9 +1099,10 @@ class UninusWaterDashboard extends HTMLElement {
       this.#autoOwner = undefined;
       return;
     }
-    const key = [hass.user.id, ...this.#zoneTransport(), JSON.stringify(tanks.map(({ id, entity }) => [id, entity]).sort())];
+    const key = [hass.user.id, ...this.#zoneTransport(), JSON.stringify(tanks.map(({ id, entity }) => [id, entity]).sort()),
+      JSON.stringify([...this.#groupProjections.values()].map(groupBinding).sort())];
     if (!this.#autoOwner || key.some((value, index) => value !== this.#autoOwner.key[index])) {
-      this.#autoOwner = { key, errors: new Map() };
+      this.#autoOwner = { key, errors: new Map(), groupErrors: new Map(), groupOverrides: new Map() };
     }
     const owner = this.#autoOwner;
     const projected = tanks.map(({ entity }) => {
@@ -1044,33 +1117,48 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
-  async #requestAuto(owner, id, enabled) {
+  async #requestAuto(owner, id, enabled, groupWrite) {
     const current = () => this.isConnected && this.#autoOwner === owner && this.#operationView() && this.#zoneAuthorized();
     if (!owner || !current() || this.#autoFlight) return;
-    this.#autoFlight = { owner, id };
+    this.#autoFlight = { owner, id, groupWrite };
+    const { group, action, tankId } = groupWrite ?? {};
     // Keep an uncertain write interlocked until the explicit read succeeds.
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
       const entry = await discoverSettingsEntry(callWS);
       if (!current()) return;
+      if ((id || group) && entry !== owner.entry) throw settingsError("scope_changed");
+      const projected = this.#groupProjections;
       if (id) {
-        if (entry !== owner.entry) throw settingsError("scope_changed");
-        const result = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled }));
+        const { tanks: result } = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled }));
         if (!current()) return;
         if (result.get(id)?.enabled !== enabled || result.get(id)?.mode_confirmed === false) throw settingsError("readback_required");
       }
-      const rows = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: entry }));
+      if (group) {
+        const result = readAutoDto(await callWS({ type: `${DOMAIN}/alarm_group/set`, entry_id: entry, group_id: group.id,
+          binding_version: group.binding_version, action, ...(action === "rearm_member" ? { tank_id: tankId } : {}) }));
+        if (!current()) return;
+        if (!groupWriteConfirmed(result.groups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
+      }
+      const { tanks: rows, groups } = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: entry }));
       if (!current()) return;
       if (id && (rows.get(id)?.enabled !== enabled || rows.get(id)?.mode_confirmed === false)) throw settingsError("readback_required");
+      if (group && !groupWriteConfirmed(groups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
       owner.rows = rows;
+      owner.groups = groups;
+      owner.groupOverrides = new Map([...groups].map(([id, value]) => [id, { value, baseline: projected.get(id) }]));
       owner.entry = entry;
       owner.error = undefined;
-      if (!id) owner.errors.clear();
+      if (!id && !group) {
+        owner.errors.clear();
+        owner.groupErrors.clear();
+      }
     } catch (error) {
       if (current()) {
         const message = id ? `無法確認自動模式；請重新讀取。${AUTO_ERRORS.get(error?.code) ?? ""}` :
           settingsMessage(error, "無法讀取自動模式；請重試。");
-        if (id) owner.errors.set(id, message);
+        if (group) owner.groupErrors.set(group.id, `無法確認告警群組；請重新讀取。${AUTO_ERRORS.get(error?.code) ?? ""}`);
+        else if (id) owner.errors.set(id, message);
         else owner.error = message;
       }
     } finally {
@@ -1079,7 +1167,7 @@ class UninusWaterDashboard extends HTMLElement {
     }
   }
 
-  #autoView(slot, tank, refillBinding, alarmBinding) {
+  #autoView(slot, tank, refillBinding, alarmBinding, shared) {
     const owner = this.#autoOwner;
     const saved = owner?.rows?.get(tank.id);
     const projection = this.#autoProjection(tank.entity);
@@ -1116,9 +1204,10 @@ class UninusWaterDashboard extends HTMLElement {
     text(slot.policy, slot.policy.hidden ? "" : !projection?.enabled || !policy ? "輸出策略未知" :
       policy.refill ? (policy.alarm ? "補水＋告警" : "僅補水") : (policy.alarm ? "僅告警" : "僅監測"));
     const status = projection?.enabled === mode?.enabled ? projection ?? saved : saved;
+    const alarmStatus = shared ? `共用告警成員：${memberLabel(shared.members[tank.id])}` : `自動告警：${autoReport(status?.alarm_status)}`;
     text(autoStatus, unconfirmed ? "自動模式未確認" : !mode ? "自動模式未知" : mode.enabled
-      ? `自動補水：${autoReport(status?.refill_status)} · 自動告警：${autoReport(status?.alarm_status)}` : "純手動");
-    text(autoFeedback, pending && (pending.owner === owner && (!pending.id || pending.id === tank.id))
+      ? `自動補水：${autoReport(status?.refill_status)} · ${alarmStatus}` : "純手動");
+    text(autoFeedback, pending && !pending.groupWrite && (pending.owner === owner && (!pending.id || pending.id === tank.id))
       ? pending.id ? "正在儲存自動模式…" : "正在讀取自動模式…"
       : error ?? (owner?.rows && !saved ? "無法取得此桶的自動設定。" : saved && !saved.enabled && manualBusy
         ? "請先結束手動操作，再啟用自動模式。" : uncommissioned
@@ -1786,6 +1875,12 @@ class UninusWaterDashboard extends HTMLElement {
     readout.append(reading);
     measurement.append(vessel, readout);
     const rangeMessage = element("p", "dim range-warning");
+    const shared = element("div", "tank-alarm-group");
+    const sharedTitle = element("p");
+    const sharedMember = element("p");
+    const sharedOutput = element("p");
+    const sharedSources = element("p");
+    shared.append(sharedTitle, sharedMember, sharedOutput, sharedSources);
     const commands = element("div", "commands");
     const autoMode = element("div", "auto-mode");
     const dip = button("mode-switch");
@@ -1817,11 +1912,12 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, shared, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, policy, pill, readout, vessel, water, markers, value, unit, relation,
-      range, rangeMessage, previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
+      range, rangeMessage, shared, sharedTitle, sharedMember, sharedOutput, sharedSources,
+      previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
     dip.addEventListener("click", () => slot.toggleAuto());
     autoReload.addEventListener("click", () => slot.reloadAuto());
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
@@ -1840,13 +1936,130 @@ class UninusWaterDashboard extends HTMLElement {
     })).filter(zone => zone.tanks.length);
   }
 
+  async #loadGroupLabels(owner) {
+    // An absent HA level entity does not remove the tank from tenant settings.
+    // Only the existing admin settings channel may fill in such labels.
+    owner.groupLabels = new Map();
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const { zones } = await getSettings(callWS, owner.entry);
+      if (this.#autoOwner !== owner) return;
+      owner.groupLabels = new Map(zones.flatMap(({ tanks }) => tanks.map(({ id, name }) => [id, name])));
+      this.#render();
+    } catch { /* Keep the stable ID fallback; label lookup must not gate equipment. */ }
+  }
+
+  #updateGroupPanels(groups, labels) {
+    const next = new Map();
+    for (const [id, group] of groups) {
+      let panel = this.#groupPanels.get(id);
+      if (!panel) {
+        const host = element("section", "alarm-group");
+        const title = element("h2");
+        const status = element("p");
+        const output = element("p");
+        const fault = element("p");
+        const sources = element("p");
+        const members = element("div");
+        const actions = element("div", "alarm-group-actions");
+        const feedback = element("p");
+        feedback.setAttribute("role", "status");
+        const controls = new Map(Object.entries({ arm: "啟用", disarm: "停用", reset: "復歸", reload: "重新讀取告警群組" })
+          .map(([action, label]) => {
+            const node = button();
+            text(node, label);
+            node.addEventListener("click", () => panel.submit(action));
+            actions.append(node);
+            return [action, node];
+          }));
+        host.append(title, status, output, fault, sources, members, actions, feedback);
+        panel = { host, title, status, output, fault, sources, members, actions, feedback, controls, rows: new Map() };
+      }
+      next.set(id, panel);
+      const title = `共用告警：${group.name}`;
+      panel.host.setAttribute("aria-label", title);
+      text(panel.title, title);
+      const phase = Object.hasOwn(PHASE_LABEL, group.phase) ? PHASE_LABEL[group.phase] : "狀態未確認";
+      const armed = group.armed === true ? "已啟用" : group.armed === false ? "已停用" : "啟用狀態未確認";
+      const request = ["on", "off"].includes(group.requested) ? REPORT[group.requested] : "未確認";
+      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "未確認獨立關斷保護 · "}${phase} · 輸出請求：${request}`);
+      text(panel.output, groupOutput(group));
+      panel.fault.hidden = !group.fault;
+      text(panel.fault, group.fault ? `故障：${Object.hasOwn(FAULT_TEXT, group.fault) ? FAULT_TEXT[group.fault] : "未知"}` : "");
+      text(panel.sources, groupSources(group, labels));
+
+      const owner = this.#autoOwner;
+      const pending = this.#autoFlight;
+      const confirmed = owner?.groups?.get(id);
+      const error = owner?.groupErrors.get(id) ?? owner?.error;
+      const canChange = !!confirmed && !!group.binding_version && groupBinding(confirmed) === groupBinding(group) && !pending && !error;
+      const available = group.commissioned === true;
+      const allowed = (action, tankId) => {
+        if (action === "reload") return !!owner && !pending;
+        if (!canChange) return false;
+        if (action === "disarm") return group.armed === true;
+        if (!available) return false;
+        if (action === "reset") return !!group.fault && groupSettledOff(group) && group.phase === "fault";
+        if (action === "arm") return group.armed === false && !group.fault && groupSettledOff(group) && group.phase === "idle";
+        return !group.fault && group.off_unconfirmed === false && ["on", "off"].includes(group.actual) &&
+          group.members[tankId] === "rearm_required";
+      };
+      panel.submit = (action, tankId) => {
+        if (!allowed(action, tankId)) return;
+        void this.#requestAuto(owner, undefined, undefined, action === "reload" ? undefined : { group, action, tankId });
+        this.#render();
+      };
+      panel.actions.hidden = !owner;
+      for (const [action, control] of panel.controls) {
+        control.hidden = action === "arm" ? group.armed !== false : action === "disarm" ? group.armed !== true :
+          action === "reset" ? !group.fault : !error && !!confirmed;
+        control.disabled = !allowed(action);
+      }
+      const feedback = pending?.owner === owner && pending?.groupWrite?.group.id === id ? "正在更新告警群組…" : error ?? "";
+      text(panel.feedback, feedback);
+      panel.feedback.hidden = !feedback;
+
+      const rows = new Map();
+      for (const [tankId, value] of Object.entries(group.members)) {
+        let row = panel.rows.get(tankId);
+        if (!row) {
+          const host = element("div", "alarm-group-member");
+          const status = element("p");
+          const rearm = button();
+          rearm.addEventListener("click", () => panel.submit("rearm_member", tankId));
+          host.append(status, rearm);
+          row = { host, status, rearm };
+        }
+        const name = tankLabel(tankId, labels);
+        text(row.status, `${name}：${memberLabel(value)}`);
+        text(row.rearm, `重新啟用成員：${name}`);
+        row.rearm.hidden = !owner || value !== "rearm_required";
+        row.rearm.disabled = !allowed("rearm_member", tankId);
+        rows.set(tankId, row);
+      }
+      for (const [tankId, row] of panel.rows) if (!rows.has(tankId)) row.host.remove();
+      arrange(panel.members, [...rows.values()].map(({ host }) => host), this.shadowRoot.activeElement);
+      panel.rows = rows;
+    }
+    for (const [id, panel] of this.#groupPanels) if (!next.has(id)) panel.host.remove();
+    arrange(this.#groupList, [...next.values()].map(({ host }) => host), this.shadowRoot.activeElement);
+    this.#groupList.hidden = !next.size;
+    this.#groupPanels = next;
+  }
+
   #render() {
     if (!this.isConnected || !this.#configured) return;
     const states = this.#hass?.states;
     this.#shell.toggleAttribute("data-dark", this.#hass?.themes?.darkMode === true);
     const allZones = zonesFrom(states ?? {});
     const zones = this.#displayZones(states ?? {});
-    this.#syncAutoOwner(zones.flatMap((zone) => zone.tanks));
+    const allTanks = allZones.flatMap((zone) => zone.tanks);
+    const visibleTanks = zones.flatMap((zone) => zone.tanks);
+    const visible = new Set(visibleTanks.map(({ id }) => id));
+    const inScope = (group) => Object.keys(group.members).some((tankId) => visible.has(tankId));
+    this.#groupProjections = projectedAlarmGroups(allTanks, states ?? {});
+    for (const [id, group] of this.#groupProjections) if (!inScope(group)) this.#groupProjections.delete(id);
+    this.#syncAutoOwner(visibleTanks);
     this.#globalAlarmCount = 0;
     this.#globalRunningCount = 0;
     const scopeHidden = allZones.some((zone) => zone.tanks.length) && zones.length === 0;
@@ -1861,10 +2074,39 @@ class UninusWaterDashboard extends HTMLElement {
     text(this.#scaleHint, unscaled
       ? `${unscaled} 桶尚未設定水位量程；請在卡片編輯器的「每桶量程」設定並套用後，水位與共用門檻才會顯示及生效。`
       : "");
-    this.#updateCards(zones, states ?? {});
+    const labels = new Map(allTanks.map(({ id, name }) => [id, name]));
+    const groups = new Map(this.#groupProjections);
+    const overrides = this.#autoOwner?.groupOverrides;
+    const projectedMembers = new Set([...groups.values()].flatMap(({ members }) => Object.keys(members)));
+    for (const [id, { baseline, value }] of overrides ?? []) {
+      const projection = groups.get(id);
+      // Verified RPC feedback bridges the projection lag, but never replaces a
+      // newer sensor change or a different member binding.
+      if (!sameJson(projection, baseline)) overrides.delete(id);
+      else if (inScope(value) && (projection ? groupBinding(projection) === groupBinding(value) :
+        !Object.keys(value.members).some((tankId) => projectedMembers.has(tankId)))) groups.set(id, value);
+    }
+    const disconnected = this.#hass?.connected === false || this.#hass?.connection?.connected === false;
+    const unreadable = new Set(allTanks.filter(({ entity }) => {
+      const depth = depthFrom(states[entity]);
+      return !depth || depth.value < 0;
+    }).map(({ id }) => id));
+    for (const [id, group] of groups) {
+      const missing = Object.keys(group.members).filter((tankId) => unreadable.has(tankId));
+      // A level update can arrive before the controller republishes its member
+      // snapshot. Do not show it as healthy in the meantime or infer output OFF.
+      if (disconnected || missing.length) groups.set(id, { ...group, actual: disconnected ? "unknown" : group.actual,
+        members: { ...group.members, ...Object.fromEntries(missing.map((tankId) => [tankId, "source_unavailable"])) } });
+    }
+    const owner = this.#autoOwner;
+    if (owner?.entry && !owner.groupLabels && [...groups.values()].some(({ members }) =>
+      Object.keys(members).some((id) => !labels.has(id)))) void this.#loadGroupLabels(owner);
+    for (const [id, name] of owner?.groupLabels ?? []) if (!labels.has(id)) labels.set(id, name);
+    this.#updateGroupPanels(groups, labels);
+    this.#updateCards(zones, states ?? {}, groups, labels);
   }
 
-  #updateCards(zones, states) {
+  #updateCards(zones, states, groups, labels) {
     let faultCount = 0;
     let unknownCount = 0;
     const focused = this.shadowRoot.activeElement;
@@ -1873,6 +2115,7 @@ class UninusWaterDashboard extends HTMLElement {
     const displays = new Map(zones.flatMap((zone) => zone.tanks.map(({ id, entity }) => [id, displayFrom(entity, states[entity])])));
     const nextPanels = new Map();
     const nextZones = new Map();
+    const byMember = new Map([...groups.values()].flatMap((group) => Object.keys(group.members).map((id) => [id, group])));
     for (const zone of zones) {
       let current = this.#zones.get(zone.id);
       if (!current) {
@@ -1904,6 +2147,7 @@ class UninusWaterDashboard extends HTMLElement {
       text(current.count, `${zone.tanks.length} 桶 · 水位單位 m`);
       const nextTiles = new Map();
       const reports = [];
+      const zoneGroups = new Set();
       for (const tank of zone.tanks) {
         const slot = current.tiles.get(tank.id) ?? this.#newTank(tank);
         slot.entity = tank.entity;
@@ -1917,10 +2161,19 @@ class UninusWaterDashboard extends HTMLElement {
         const low = display.low_alarm_enabled === false ? undefined : states[available?.get("low_level_alarm")]?.state;
         const high = display.high_alarm_enabled === false ? undefined : states[available?.get("high_level_alarm")]?.state;
         const byRole = manual.get(tank.id);
+        const shared = byMember.get(tank.id);
+        slot.shared.hidden = !shared;
+        if (shared) {
+          zoneGroups.add(shared);
+          text(slot.sharedTitle, `共用告警：${shared.name}`);
+          text(slot.sharedMember, `本桶${memberLabel(shared.members[tank.id])}`);
+          text(slot.sharedOutput, groupOutput(shared));
+          text(slot.sharedSources, groupSources(shared, labels));
+        }
         const refillBinding = this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill"));
-        const alarmBinding = this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
+        const alarmBinding = shared ? undefined : this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
         const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);
-        const auto = this.#autoView(slot, tank, refillBinding, alarmBinding);
+        const auto = this.#autoView(slot, tank, refillBinding, alarmBinding, shared);
         const refillPanel = slot.roles.get("refill");
         const commissioned = refillPanel.key !== undefined;
         const autoRefill = auto?.refill_status;
@@ -1978,12 +2231,13 @@ class UninusWaterDashboard extends HTMLElement {
         else if (alarm?.phase === "unknown" && (pill === "待命" || pill === "未提供")) pill = "回報中斷";
         if (auto) {
           for (const [role, panel] of [["refill", refillPanel], ["alarm", alarmPanel]]) {
+            if (shared && role === "alarm") continue;
             const reported = auto[`${role}_status`];
             text(panel.output, `${OUTPUT[role]}：${autoReport(reported)}`);
           }
         }
         const autoAlarm = auto?.alarm_status;
-        reports.push(autoAlarm === "on" || autoAlarm === "off" ? autoAlarm :
+        if (!shared) reports.push(autoAlarm === "on" || autoAlarm === "off" ? autoAlarm :
           autoAlarm && autoAlarm !== "not_configured" ? "unknown" : alarmBinding ? alarm?.actual ?? "unknown" : undefined);
         text(slot.pill, pill);
         if (pill === "補水中") this.#globalRunningCount += 1;
@@ -1992,8 +2246,10 @@ class UninusWaterDashboard extends HTMLElement {
         slot.pill.classList.toggle("high", hasFault);
         slot.pill.classList.toggle("wait", !!(refillPanel.startWait || refill?.pending_on || refill?.pending_off));
       }
-      text(current.pill, zoneReport(reports));
-      current.pill.classList.toggle("high", reports.includes("on"));
+      text(current.pill, [reports.length && zoneReport(reports), zoneGroups.size &&
+        `共用告警 ${zoneGroups.size} 組`].filter(Boolean).join(" · "));
+      current.pill.classList.toggle("high", reports.includes("on") ||
+        [...zoneGroups].some((group) => group.actual === "on" || group.fault || groupUncertain(group)));
       for (const [id, slot] of current.tiles) if (!nextTiles.has(id)) slot.host.remove();
       arrange(current.grid, [...nextTiles.values()].map((slot) => slot.host), this.shadowRoot.activeElement ?? focused);
       current.tiles = nextTiles;
@@ -2013,15 +2269,25 @@ class UninusWaterDashboard extends HTMLElement {
 
     const global = this.#global;
     if (global) {
+      global.toggleAttribute("data-shared", !!groups.size);
       const alarmCount = this.#globalAlarmCount ?? 0;
       const runningCount = this.#globalRunningCount ?? 0;
-      if (alarmCount > 0 || faultCount > 0 || unknownCount > 0) {
+      const sharedFaults = [...groups.values()].filter((group) => group.fault).length;
+      const sharedUnknown = [...groups.values()].filter((group) => groupUncertain(group) || this.#autoOwner?.groupErrors.has(group.id)).length;
+      const sharedRunning = [...groups.values()].filter((group) => group.actual === "on").length;
+      const sharedDisarmed = [...groups.values()].filter((group) => group.armed === false).length;
+      const sharedRunningText = sharedRunning && `共用告警運轉中 ${sharedRunning} 組`;
+      if (alarmCount > 0 || faultCount > 0 || unknownCount > 0 || sharedFaults || sharedUnknown) {
         text(global, [alarmCount && `告警中 ${alarmCount} 桶`, faultCount && `故障鎖定 ${faultCount} 桶`,
-          unknownCount && `回報中斷 ${unknownCount} 桶`].filter(Boolean).join(" · "));
+          unknownCount && `回報中斷 ${unknownCount} 桶`, sharedFaults && `共用告警故障 ${sharedFaults} 組`,
+          sharedUnknown && `共用告警需確認 ${sharedUnknown} 組`, sharedRunningText].filter(Boolean).join(" · "));
         global.dataset.state = "alarm";
-      } else if (runningCount > 0) {
-        text(global, `運轉中 ${runningCount} 桶`);
+      } else if (runningCount > 0 || sharedRunning) {
+        text(global, [runningCount && `運轉中 ${runningCount} 桶`, sharedRunningText].filter(Boolean).join(" · "));
         global.dataset.state = "running";
+      } else if (sharedDisarmed) {
+        text(global, `共用告警已停用 ${sharedDisarmed} 組`);
+        global.dataset.state = "normal";
       } else {
         text(global, "全部正常");
         global.dataset.state = "normal";
