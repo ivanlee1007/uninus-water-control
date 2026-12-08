@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
+from uuid import uuid4
 
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Context, callback
@@ -160,6 +161,8 @@ class SharedAlarmOutput:
     Only the controller can intentionally arm this instance; arm is not restored.
     """
 
+    shared_alarm_feedback = True
+
     def __init__(self, hass, entry, group, *, zones, demands, authorized):
         self.hass = hass
         self.entry = entry
@@ -171,6 +174,8 @@ class SharedAlarmOutput:
         self._authorized = authorized
         self._members = frozenset(group['members'])
         self._id = group['id']
+        self.binding_version = uuid4().hex
+        self.stop_epoch = 0
         self._armed = False
         self.retiring = True
         self.restart_required = False
@@ -234,20 +239,44 @@ class SharedAlarmOutput:
             self._off_until = None
         if role.fault:
             self._armed = False
-        if self._queued is None and not self.retiring:
-            self._queued = self.hass.loop.call_soon(self.reconcile)
+        self.schedule()
         self._publish()
 
     @callback
-    def arm(self):
+    def schedule(self):
+        if self._queued is None and not self.retiring:
+            self._queued = self.hass.loop.call_soon(self.reconcile)
+
+    @property
+    def armed(self):
+        return self._armed
+
+    @property
+    def can_release(self):
+        return self._role is None or self._role.can_release
+
+    @property
+    def commissioned(self):
+        return self._role is not None and self._role.output() is not None
+
+    @property
+    def member_rearmable(self):
+        role = self._role
+        return bool(role and not role.fault and (self._armed or role.closed))
+
+    @callback
+    def require_armable(self):
         role = self._role
         if self._armed and not self.retiring and not self.restart_required and self._authorized():
-            self.reconcile()
             return
         if (role is None or self.retiring or self.restart_required or not self.hass.is_running
                 or self.options is not self.entry.options or not self._authorized()
                 or role.fault or not role.closed or not role.output_safe()):
             raise HomeAssistantError('Shared alarm needs commissioning and confirmed OFF before arming')
+
+    @callback
+    def arm(self):
+        self.require_armable()
         self._armed = True
         self.reconcile()
 
@@ -255,6 +284,32 @@ class SharedAlarmOutput:
     def disarm(self):
         self._armed = False
         self.reconcile()
+
+    @callback
+    def request_disarm(self):
+        """Fence queued arm commands and start OFF without a storage lock."""
+        self.stop_epoch += 1
+        self.disarm()
+        if self._role is not None and not self.can_release and not self._role.closing:
+            self._role.stop()
+
+    @callback
+    def recover(self):
+        """An unclean process exit invalidates all pre-activation OFF reports."""
+        if self._role is not None:
+            self._role.stop('restart_recovery', require_report=True)
+
+    async def async_confirm_off(self):
+        if self.can_release:
+            return True
+        if not self._role.closing:
+            self._role.stop()
+        try:
+            async with asyncio.timeout(CLOSE_SECONDS):
+                await self._role.settled.wait()
+        except TimeoutError:
+            return False
+        return self.can_release
 
     @callback
     def reset(self):
@@ -269,6 +324,11 @@ class SharedAlarmOutput:
             self._queued.cancel()
             self._queued = None
         if role := self._role:
+            if self._armed and (not self._authorized() or not role.output_safe()
+                                or self.entry.options is not self.options):
+                self._armed = False
+                role.stop('output_binding_changed' if not role.output_safe() else 'start_guard_changed',
+                          require_report=True)
             if role.requested:
                 if not role.output_safe():
                     role.stop('output_binding_changed')
@@ -286,11 +346,12 @@ class SharedAlarmOutput:
                                                          'requested': 'off', 'fault': None}
         # No caller can reach the enclosed ManualRole via a tank button.
         state.pop('can_start', None)
-        if role is not None:
-            state['off_unconfirmed'] = role.off_unconfirmed
+        state['off_unconfirmed'] = role is not None and (
+            role.off_unconfirmed or not role.requested and not role.can_release
+        )
         return {'id': self._id, 'armed': self._armed, 'demanding': sorted(self._demanding()), **state}
 
-    async def async_close(self, deadline=None):
+    async def async_close(self, deadline=None, *, detach=True):
         """Fence ON and retain this exact owner on an unconfirmed close."""
         self.retiring = True
         deadline = self.hass.loop.time() + CLOSE_SECONDS if deadline is None else deadline
@@ -308,8 +369,18 @@ class SharedAlarmOutput:
                 self.restart_required = True
                 self._publish()
                 return False
-            role.detach()
+        if detach:
+            self.detach()
+        return True
+
+    @callback
+    def detach(self):
+        self.retiring = True
+        if self._queued is not None:
+            self._queued.cancel()
+            self._queued = None
+        if self._role is not None:
+            self._role.detach()
         for unsubscribe in self._unsubs:
             unsubscribe()
         self._unsubs.clear()
-        return True

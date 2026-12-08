@@ -58,8 +58,46 @@
           "add_tank": "新增水箱",
           "edit_tank": "編輯水箱",
           "remove_tank": "移除水箱",
+          "manage_alarm_groups": "共用告警群組",
           "back_to_main": "返回主選單"
         }
+      },
+      "manage_alarm_groups": {
+        "title": "共用告警群組",
+        "description": "多個水箱可共用同一個實體告警開關。在此設定群組，在儀表板啟用、停用或復歸。",
+        "menu_options": {
+          "add_alarm_group": "新增告警群組",
+          "edit_alarm_group": "編輯告警群組或確認硬體截止",
+          "remove_alarm_group": "移除告警群組",
+          "manage_inventory": "返回水位清單管理"
+        }
+      },
+      "edit_alarm_group": {
+        "title": "選擇要編輯的告警群組",
+        "data": {"group_id": "告警群組"}
+      },
+      "remove_alarm_group": {
+        "title": "選擇要移除的告警群組",
+        "data": {"group_id": "告警群組"}
+      },
+      "save_alarm_group": {
+        "title": "共用告警群組",
+        "description": "變更前請停用受影響的群組並確認輸出已關閉。若水箱原先使用專用告警，請先停止專用控制、確認輸出已關閉，再移除專用告警綁定。儲存不會啟用群組。",
+        "data": {
+          "group_name": "群組名稱",
+          "members": "成員水箱",
+          "output": "實體告警開關",
+          "max_runtime_seconds": "最長連續運轉時間（秒）",
+          "confirm_alarm_cutoff": "我已確認這個實體告警開關及其獨立硬體截止"
+        },
+        "data_description": {
+          "confirm_alarm_cutoff": "不勾選即可儲存，但不會新增截止確認。確認時，此開關必須回報 OFF。軟體運轉限時不能取代獨立硬體截止。"
+        }
+      },
+      "confirm_remove_alarm_group": {
+        "title": "移除共用告警群組",
+        "description": "要移除 {target} 及其硬體截止確認嗎？請先停用群組並確認輸出已關閉。水箱及其告警門檻會保留。",
+        "data": {"confirm_remove": "確認移除"}
       },
       "parameters": {
         "title": "參數設定",
@@ -204,6 +242,11 @@
       "invalid_switch": "請選擇開關實體，或將此欄位留空。",
       "own_level_sensor": "請選擇來源感測器，勿選擇由此整合建立的水位感測器。",
       "confirm_required": "請開啟確認選項，才能移除所選項目。",
+      "invalid_alarm_group_members": "請至少選擇一個未設定專用告警輸出且未加入其他群組的水箱。",
+      "invalid_format": "請輸入不超過 128 個字元的群組名稱，並填入允許範圍內的整數秒數。",
+      "invalid_target": "請選擇表單所列的實體開關。",
+      "binding_conflict": "此實體開關已綁定補水、專用告警或另一個告警群組。",
+      "manual_output_not_off": "Home Assistant 必須收到此開關的 OFF 回報，才能儲存此綁定或確認硬體截止。",
       "invalid_parameters": "請輸入有效參數。補水下限須小於上限。新的告警門檻須介於 0 至 5 公尺。液位圖量程須大於零。",
       "low_alarm_enabled_requires_threshold": "請先設定低液位門檻，再啟用告警。",
       "high_alarm_enabled_requires_threshold": "請先設定高液位門檻，再啟用告警。",
@@ -224,9 +267,11 @@
       "topology_restart_required": "移轉尚未完成。請保持裝置側獨立關斷、完整重啟 Home Assistant Core（不是重新載入整合），再開啟「設定」查看狀態。若顯示需要復原，請改依備份復原說明處理。",
       "topology_recovery_required": "需要復原區域與水箱設定。請使用裝置側獨立關斷並確認實際狀態，不要在 Home Assistant 猜測應操作哪一個輸出。請由管理員在「設定 → 系統 → 備份」完整還原相符的 Home Assistant 設定備份；還原可能覆蓋其他設定。請勿混用備份或自行複製個別儲存檔。",
       "readback_required": "無法確認寫入結果，不會套用舊設定。請保持裝置側關斷，先確認控制器狀態，再決定是否重試。",
+      "alarm_group_edit_blocked": "請停用受影響的共用告警群組，確認輸出已關閉且沒有未完成指令，再編輯群組。",
+      "protected_topology": "這項變更與受保護的輸出或現有告警群組成員關係衝突。請檢查共用告警群組，必要時先移除受影響的成員。",
       "configuration_changed": "此表單開啟後，設定已變更。請重新開啟「設定」並再試一次。",
       "manual_outputs_unsettled": "請先停止手動控制，並等待關閉回報及未完成指令，再編輯設定。",
-      "auto_enabled": "此整合仍有實體自動輸出被選用。請先將這些水箱切回手動並確認輸出已關閉，再變更區域與水箱設定，避免重新載入後復動。",
+      "auto_enabled": "仍有自動輸出被選用或尚未確認關閉。請先將受影響的水箱切回手動，或停用共用告警群組，確認輸出已關閉後再變更區域與水箱設定。",
       "manual_output_not_off": "新確認的輸出尚未回報關閉。請在裝置端確認輸出已安全關閉，等候 Home Assistant 回報 OFF，再重新提交。",
       "auto_off_unconfirmed": "無法確認原輸出的關閉回報。策略可能已儲存，但該輸出不得自動啟動。請檢查設備與獨立關斷保護，再重新開啟此表單確認已儲存的策略。",
       "auto_policy_manual_required": "請先將此水桶切回手動並確認輸出已關閉，再啟用另一項自動輸出。自動補水仍需要獨立關斷保護。",

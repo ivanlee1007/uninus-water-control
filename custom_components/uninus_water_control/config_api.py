@@ -183,6 +183,61 @@ async def set_auto(hass, connection, msg):
     await _dispatch_auto(hass, connection, msg)
 
 
+@ws.websocket_command({vol.Required('type'): f'{DOMAIN}/alarm_group/set', **_AUTO_BASE,
+                       vol.Required('group_id'): _pattern(IDENT),
+                       vol.Required('binding_version'): _pattern(IDENT),
+                       vol.Required('action'): vol.In(('arm', 'disarm', 'reset', 'rearm_member')),
+                       vol.Optional('tank_id'): _pattern(IDENT)})
+@ws.require_admin
+@ws.async_response
+async def set_alarm_group(hass, connection, msg):
+    action, tank_id = msg['action'], msg.get('tank_id')
+    stopping = action == 'disarm'
+
+    async def require_current_owner():
+        await _authorize(hass, connection)
+        if (hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                or getattr(entry, 'runtime_data', None) is not runtime):
+            raise SettingsError('entry_not_loaded')
+        if not stopping:
+            runtime.settings.require_live()
+
+    async def owned():
+        async with runtime.settings.lock:
+            await require_current_owner()
+            if not stopping:
+                data = await runtime.settings.async_read()
+                if not await runtime.auto.async_verify_mode():
+                    raise SettingsError('readback_required')
+                await require_current_owner()
+                await runtime.settings.async_use(data)
+                await require_current_owner()
+            # OFF must remain available from the retained owner when storage
+            # or the topology writer is unavailable. No raw target is accepted.
+            await runtime.auto.async_alarm_group(msg['group_id'], action, tank_id=tank_id,
+                                                authorize=require_current_owner, expected=expected)
+            await require_current_owner()
+            connection.send_result(msg['id'], runtime.auto.view())
+
+    try:
+        await _authorize(hass, connection)
+        if (action == 'rearm_member') != (tank_id is not None):
+            raise SettingsError('invalid_format')
+        entry = hass.config_entries.async_get_entry(msg['entry_id'])
+        runtime = getattr(entry, 'runtime_data', None) if entry and entry.domain == DOMAIN else None
+        if runtime is None:
+            raise SettingsError('entry_not_loaded')
+        await require_current_owner()
+        expected = runtime.auto.prepare_alarm_group(msg['group_id'], msg['binding_version'], stopping=stopping)
+        await asyncio.shield(hass.async_create_task(owned(), 'water shared alarm command'))
+    except Unauthorized:
+        connection.send_error(msg['id'], 'unauthorized', 'Unauthorized')
+    except SettingsError as err:
+        connection.send_error(msg['id'], str(err), str(err))
+    except HomeAssistantError:
+        connection.send_error(msg['id'], 'alarm_group_failed', 'Could not change shared alarm state')
+
+
 @callback
 def register(hass):
     if KEY not in hass.data:
@@ -192,4 +247,5 @@ def register(hass):
         ws.async_register_command(hass, save_topology)
         ws.async_register_command(hass, get_auto)
         ws.async_register_command(hass, set_auto)
+        ws.async_register_command(hass, set_alarm_group)
         hass.data[KEY] = True

@@ -50,6 +50,43 @@ class TestAutoTransport(SettingsFixture, IsolatedAsyncioTestCase):
             self.assertEqual(reply["error"]["code"], "unauthorized")
         self.assertEqual(self.calls, [])
 
+    async def test_group_websocket_rejects_non_admin_and_ambiguous_target(self):
+        group_id = 'a' * 32
+        request, _ = await self.client('system-users')
+        binding = 'b' * 32
+        denied = await request('alarm_group/set', group_id=group_id, action='arm', binding_version=binding)
+        self.assertEqual(denied['error']['code'], 'unauthorized')
+        request, _ = await self.client()
+        for fields in ({'action': 'arm', 'tank_id': self.tank}, {'action': 'rearm_member'},
+                       {'action': 'arm', 'entity_id': 'switch.synthetic_refill'}):
+            reply = await request('alarm_group/set', group_id=group_id, binding_version=binding, **fields)
+            self.assertEqual(reply['error']['code'], 'invalid_format', reply)
+        self.assertEqual(self.calls, [])
+
+    async def test_group_arm_checks_stores_but_disarm_reaches_retained_owner(self):
+        request, _ = await self.client()
+        runtime = self.entry.runtime_data
+        group_id = 'a' * 32
+        binding = 'b' * 32
+        operations = []
+
+        async def group_operation(ident, action, *, tank_id=None, authorize, expected):
+            await authorize()
+            self.assertTrue(runtime.settings.lock.locked())
+            self.assertEqual(expected, (binding, 0))
+            operations.append((ident, action, tank_id))
+
+        with (patch.object(runtime.auto, 'async_alarm_group', new=group_operation, create=True),
+              patch.object(runtime.auto, 'prepare_alarm_group', return_value=(binding, 0)),
+              patch.object(runtime.settings, 'async_read', side_effect=SettingsError('settings_unavailable'))):
+            arm = await request('alarm_group/set', group_id=group_id, action='arm', binding_version=binding)
+            self.assertEqual(arm['error']['code'], 'settings_unavailable', arm)
+            self.assertEqual(operations, [])
+            off = await request('alarm_group/set', group_id=group_id, action='disarm', binding_version=binding)
+            self.assertTrue(off['success'], off)
+            self.assertEqual(off['result'], runtime.auto.view())
+            self.assertEqual(operations, [(group_id, 'disarm', None)])
+
     async def configure_refill(self):
         @callback
         def confirm(call):

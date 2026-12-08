@@ -250,12 +250,14 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._isolations = ()
         self._parameter_zone_id: str | None = None
         self._parameter_tank_id: str | None = None
+        self._alarm_group_id: str | None = None
 
     @callback
     def async_remove(self) -> None:
         """Retire cached parameters on native cancellation, denial or completion."""
         self.__dict__.pop("_parameter_snapshot", None)
         self.__dict__.pop("_auto_original", None)
+        self.__dict__.pop("_alarm_output_choices", None)
         self._binding_suggestions._shown.clear()
         self._binding_suggestions._cutoff_candidates.clear()
         self._binding_suggestions._cutoff_identities.clear()
@@ -311,8 +313,136 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         self._require_fresh()
         return self.async_show_menu(step_id="manage_inventory", menu_options=[
             "add_zone", "edit_zone", "remove_zone",
-            "add_tank", "edit_tank", "remove_tank", "back_to_main",
+            "add_tank", "edit_tank", "remove_tank",
+            *(["manage_alarm_groups"] if self._owned else []), "back_to_main",
         ])
+
+    def _alarm_settings(self):
+        entry = self._require_fresh()
+        if not self._owned:
+            raise AbortFlow("topology_writer_unavailable")
+        return entry.runtime_data.settings
+
+    async def async_step_manage_alarm_groups(self, user_input=None):
+        settings = self._alarm_settings()
+        return self.async_show_menu(step_id="manage_alarm_groups", menu_options=[
+            "add_alarm_group", *(["edit_alarm_group", "remove_alarm_group"] if settings.alarm_groups else []),
+            "manage_inventory",
+        ])
+
+    async def async_step_add_alarm_group(self, user_input=None):
+        self._alarm_group_id = None
+        return await self.async_step_save_alarm_group()
+
+    async def async_step_edit_alarm_group(self, user_input=None):
+        return await self._select_alarm_group("edit_alarm_group", user_input)
+
+    async def async_step_remove_alarm_group(self, user_input=None):
+        return await self._select_alarm_group("remove_alarm_group", user_input)
+
+    async def _select_alarm_group(self, step, values):
+        groups = {group["id"]: group for group in self._alarm_settings().alarm_groups}
+        if not groups:
+            return self.async_abort(reason="invalid_target")
+        if values is None:
+            options = [{"value": ident, "label": f"{group['name']} · {group['output']}"}
+                       for ident, group in groups.items()]
+            return self.async_show_form(step_id=step, data_schema=vol.Schema({
+                vol.Required("group_id"): SelectSelector({"options": options, "mode": "dropdown"}),
+            }))
+        self._alarm_group_id = values["group_id"]
+        if self._alarm_group_id not in groups:
+            return self.async_abort(reason="invalid_target")
+        if step == "edit_alarm_group":
+            return await self.async_step_save_alarm_group()
+        return await self.async_step_confirm_remove_alarm_group()
+
+    async def async_step_confirm_remove_alarm_group(self, user_input=None):
+        settings = self._alarm_settings()
+        group = next((row for row in settings.alarm_groups if row["id"] == self._alarm_group_id), None)
+        if group is None:
+            return self.async_abort(reason="invalid_target")
+        if user_input is not None and user_input.get("confirm_remove") is True:
+            await self._save_alarm_group(settings, None)
+            return self.async_create_entry(data=None)
+        return self.async_show_form(step_id="confirm_remove_alarm_group",
+            description_placeholders={"target": group["name"]},
+            data_schema=vol.Schema({vol.Required("confirm_remove", default=False): BooleanSelector()}),
+            errors={"confirm_remove": "confirm_required"} if user_input is not None else {})
+
+    async def async_step_save_alarm_group(self, user_input=None):
+        settings = self._alarm_settings()
+        group = next((row for row in settings.alarm_groups if row["id"] == self._alarm_group_id), {})
+        occupied = {tank for row in settings.alarm_groups if row is not group for tank in row["members"]}
+        members = {tank["id"]: f"{zone['name']} / {tank['name']}"
+                   for zone in self._zones for tank in zone["tanks"]
+                   if tank["id"] not in occupied and tank["alarm_switch"] is None}
+        registry = er.async_get(self.hass)
+        if user_input is None:
+            # Present a bounded draft of exact candidate identities. A new or
+            # changed row cannot be quietly substituted on submission.
+            self._alarm_output_choices = {
+                row.id: (row.entity_id, registry_identity(row))
+                for row in registry.entities.values() if output_row(registry, row.id) is not None
+            }
+        errors = {}
+        if user_input is not None:
+            name = user_input["group_name"].strip()
+            selected = user_input["members"]
+            output = user_input["output"]
+            seconds = user_input["max_runtime_seconds"]
+            if not 1 <= len(name) <= 128 or any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in name):
+                errors["group_name"] = "invalid_format"
+            if not selected or any(ident not in members for ident in selected) or len(set(selected)) != len(selected):
+                errors["members"] = "invalid_alarm_group_members"
+            if output not in self._alarm_output_choices:
+                errors["output"] = "invalid_target"
+            if not 1 <= seconds <= MAX_RUNTIME_SECONDS["alarm"] or int(seconds) != seconds:
+                errors["max_runtime_seconds"] = "invalid_format"
+            if not errors:
+                draft = {"name": name, "members": selected, "output_registry_id": output,
+                         "max_runtime_seconds": int(seconds)}
+                try:
+                    await self._save_alarm_group(settings, draft, self._alarm_output_choices[output][1],
+                                                 user_input.get("confirm_alarm_cutoff") is True)
+                except SettingsError as err:
+                    errors["output"] = str(err)
+                else:
+                    return self.async_create_entry(data=None)
+        values = user_input or {"group_name": group.get("name"), "members": group.get("members", []),
+                                "output": group.get("output_registry_id"),
+                                "max_runtime_seconds": group.get("max_runtime_seconds", DEFAULT_SECONDS)}
+
+        def required(key):
+            return vol.Required(key, description={"suggested_value": values[key]}) if values.get(key) is not None else vol.Required(key)
+
+        def select(choices, *, multiple=False):
+            return SelectSelector({"mode": "dropdown", "multiple": multiple, "options": [
+                {"value": ident, "label": label} for ident, label in choices.items()]})
+
+        return self.async_show_form(step_id="save_alarm_group", data_schema=vol.Schema({
+            required("group_name"): TextSelector(),
+            required("members"): select(members, multiple=True),
+            required("output"): select({ident: label for ident, (label, _) in self._alarm_output_choices.items()}),
+            required("max_runtime_seconds"): NumberSelector({"min": 1, "max": MAX_RUNTIME_SECONDS["alarm"],
+                                                               "step": 1, "mode": "box", "unit_of_measurement": "s"}),
+            vol.Optional("confirm_alarm_cutoff", default=False): BooleanSelector(),
+        }), errors=errors)
+
+    async def _save_alarm_group(self, settings, draft, expected_identity=None, confirm=False):
+        try:
+            await asyncio.shield(self.hass.async_create_task(settings.async_edit_alarm_group(
+                self._alarm_group_id, draft, expected_identity, confirm, self._base_settings_generation,
+                self._authorize_parameters), "water shared alarm group edit"))
+        except SettingsError as err:
+            reason = str(err)
+            if draft is not None and reason in ("binding_conflict", "manual_output_not_off"):
+                raise
+            if reason in ("auto_enabled", "auto_off_unconfirmed"):
+                reason = "alarm_group_edit_blocked"
+            elif reason not in ("configuration_changed", "entry_not_loaded", "readback_required", "protected_topology"):
+                reason = "topology_writer_unavailable"
+            raise AbortFlow(reason) from err
 
     async def async_step_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         self._require_fresh()
@@ -829,7 +959,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 self._zones, manual, self._base_settings_generation, authorize, admitted, isolate), "water protected tank edit"))
         except SettingsError as err:
             reason = str(err)
-            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required", "auto_enabled", "manual_output_not_off")
+            if reason == "binding_conflict" and settings.alarm_groups:
+                reason = "protected_topology"
+            raise AbortFlow(reason if reason in ("configuration_changed", "entry_not_loaded", "readback_required",
+                            "auto_enabled", "manual_output_not_off", "protected_topology", "alarm_group_edit_blocked")
                             else "topology_writer_unavailable") from err
         return self.async_create_entry(data=None)
 
