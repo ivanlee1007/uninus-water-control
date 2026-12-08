@@ -578,6 +578,14 @@ class ManualRole:
         self._off_baseline = (entity_id, state, state.last_reported if state else None)
 
     @callback
+    def _require_fresh_off(self):
+        # Preserve a report boundary even when the dispatch deadline bars OFF.
+        self._off_baseline = None
+        if row := self.output():
+            self._capture_off_baseline(row.entity_id)
+        self.off_unconfirmed = True
+
+    @callback
     def _settle_off(self):
         if not (self.on_task or self.off_task or self._off_again) and self.actual == STATE_OFF:
             self.closing = False
@@ -686,6 +694,7 @@ class ManualRole:
             self.on_task = None
             if not self.requested and self.closing and sent:
                 # A provider may apply ON after our first OFF.
+                self._require_fresh_off()
                 if self.off_task:
                     self._off_again = True
                 else:
@@ -699,12 +708,18 @@ class ManualRole:
                 self._evaluate()
         else:
             self.off_task = None
+            if not sent and self._off_baseline is None:
+                # An expired or cancelled dispatch did not capture a baseline.
+                # Continue listening for new evidence without treating cached OFF as proof.
+                self._require_fresh_off()
             if failure:
                 self.off_unconfirmed = True
             self.fault = self.fault or failure
             if self._off_again or (
                 failure == "command_interrupted" and self._shutdown_deadline is not None
             ):
+                if self._off_again:
+                    self._require_fresh_off()
                 self._off_again = False
                 self._arm_off()
             self._settle_off()
