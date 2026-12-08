@@ -254,3 +254,140 @@ async def test_off_queued_before_deadline_can_recover_after_dispatch_expires(ala
         hass.states.async_set(row.entity_id, 'off')
         await hass.async_block_till_done()
         assert await owner.async_close(hass.loop.time() + 0.1)
+
+
+@pytest.mark.asyncio
+async def test_real_member_levels_respect_eligibility_and_strict_thresholds(alarm):
+    owner, hass, row, calls, *_ = alarm
+    registry = er.async_get(hass)
+    probe = registry.async_get_or_create('sensor', 'test_probe', 'probe_a')
+    zones = [{'tanks': [{'id': 'a', 'level_sensor': probe.entity_id, 'level_sensor_registry_id': probe.id}]}]
+    enabled = set()
+    policy = {'alarm': (1,), 'high_alarm': (2,), 'low_alarm_enabled': True, 'high_alarm_enabled': True}
+    tracker = alarm_group.SharedAlarmDemand(hass, ('a', 'b'), zones=lambda: zones,
+                                            eligible=enabled.__contains__, policy=lambda _: policy,
+                                            changed=owner.reconcile)
+    try:
+        with patch.object(owner, '_demands', tracker.demanding):
+            tracker.reconcile()
+            owner.arm()
+            hass.states.async_set(probe.entity_id, '99', {'unit_of_measurement': 'cm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls == []
+            enabled.add('a')
+            tracker.reconcile()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls == [(row.entity_id, 'on')]
+            hass.states.async_set(probe.entity_id, '100', {'unit_of_measurement': 'cm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls[-1] == (row.entity_id, 'off')
+            hass.states.async_set(probe.entity_id, '200', {'unit_of_measurement': 'cm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert len(calls) == 2
+            hass.states.async_set(probe.entity_id, '201', {'unit_of_measurement': 'cm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls[-1] == (row.entity_id, 'on')
+            policy['high_alarm_enabled'] = False
+            policy['low_alarm_enabled'] = False
+            tracker.reconcile()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert tracker.member_status()['a'] == 'inactive'
+            assert calls == [(row.entity_id, state) for state in ('on', 'off', 'on', 'off')]
+    finally:
+        tracker.detach()
+
+
+@pytest.mark.asyncio
+async def test_member_source_loss_requires_rearm_without_silencing_healthy_peer(alarm):
+    owner, hass, row, calls, *_ = alarm
+    registry = er.async_get(hass)
+    probes = {ident: registry.async_get_or_create('sensor', 'test_probe', f'probe_{ident}') for ident in ('a', 'b')}
+    zones = [{'tanks': [{'id': ident, 'level_sensor': probe.entity_id, 'level_sensor_registry_id': probe.id}
+                        for ident, probe in probes.items()]}]
+    tracker = alarm_group.SharedAlarmDemand(hass, probes, zones=lambda: zones, eligible=lambda _: True,
+                                            policy=lambda _: {'alarm': (1,)}, changed=owner.reconcile)
+
+    def level(ident, value):
+        hass.states.async_set(probes[ident].entity_id, value, {'unit_of_measurement': 'm'})
+
+    try:
+        with patch.object(owner, '_demands', tracker.demanding):
+            tracker.reconcile()
+            level('a', '0.8')
+            level('b', '0.9')
+            owner.arm()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert owner.snapshot()['demanding'] == ['a', 'b']
+            level('a', 'unavailable')
+            level('a', '0.8')  # Recovery before callbacks finish must not erase the loss.
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert owner.snapshot()['demanding'] == ['b']
+            assert tracker.member_status() == {'a': 'rearm_required', 'b': 'demanding'}
+            assert calls == [(row.entity_id, 'on')]
+            level('b', '1')
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls[-1] == (row.entity_id, 'off')
+            tracker.rearm('a')
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls == [(row.entity_id, state) for state in ('on', 'off', 'on')]
+    finally:
+        tracker.detach()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['queued_on', 'idle_loss', 'immediate_rearm', 'changed_identity', 'restored_identity'])
+async def test_source_event_order_and_exact_identity(alarm, scenario):
+    owner, hass, row, calls, *_ = alarm
+    registry = er.async_get(hass)
+    probe = registry.async_get_or_create('sensor', 'test_probe', 'probe_a')
+    zones = [{'tanks': [{'id': 'a', 'level_sensor': probe.entity_id, 'level_sensor_registry_id': probe.id}]}]
+    tracker = alarm_group.SharedAlarmDemand(hass, ('a',), zones=lambda: zones,
+                                            eligible=lambda _: True, policy=lambda _: {'alarm': (1,)},
+                                            changed=owner.reconcile)
+
+    def level(value):
+        hass.states.async_set(probe.entity_id, value, {'unit_of_measurement': 'm'})
+
+    try:
+        with patch.object(owner, '_demands', tracker.demanding):
+            tracker.reconcile()
+            if scenario == 'changed_identity':
+                level('0.8')
+                registry.async_update_entity(probe.entity_id, new_unique_id='different_probe')
+                owner.arm()
+                with pytest.raises(HomeAssistantError):
+                    tracker.rearm('a')
+                expected, status = [], 'source_unavailable'
+            elif scenario == 'restored_identity':
+                level('1.2')
+                owner.arm()
+                registry.async_update_entity(probe.entity_id, new_unique_id='different_probe')
+                level('0.8')
+                registry.async_update_entity(probe.entity_id, new_unique_id=probe.unique_id)
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert (row.entity_id, 'on') not in calls
+                with pytest.raises(HomeAssistantError):
+                    tracker.rearm('a')
+                expected, status = [], 'source_unavailable'
+            else:
+                if scenario != 'idle_loss':
+                    level('0.8')
+                owner.arm()
+                if scenario == 'idle_loss':
+                    level('1.2')
+                level('unavailable')
+                level('0.8')
+                if scenario == 'immediate_rearm':
+                    tracker.rearm('a')
+                # Fencing an already queued ON may issue protective OFF, but
+                # no physical ON is allowed without a fresh deliberate rearm.
+                expected, status = {
+                    'queued_on': ([(row.entity_id, 'off')], 'rearm_required'),
+                    'idle_loss': ([(row.entity_id, 'on')], 'demanding'),
+                    'immediate_rearm': ([(row.entity_id, 'off'), (row.entity_id, 'on')], 'demanding'),
+                }[scenario]
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls == expected
+            assert tracker.member_status()['a'] == status
+    finally:
+        tracker.detach()

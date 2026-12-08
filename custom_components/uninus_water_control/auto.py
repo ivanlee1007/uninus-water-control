@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
+from .alarm_group import alarm_active, alarm_thresholds
 from .manual import (
     CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_bindings, output_conflicts, output_row,
     source_conflicts,
@@ -787,8 +788,7 @@ class _Lease:
     def policy_for(policy, name):
         if name == 'refill':
             return policy.get('refill')
-        return tuple(policy[k][0] if policy.get(k) is not None and policy.get(f'{side}_alarm_enabled', True)
-                     else None for k, side in (('alarm', 'low'), ('high_alarm', 'high')))
+        return alarm_thresholds(policy)
 
     def _desired(self, name, requested):
         tank = _tanks(self.zones).get(self.tank_id)
@@ -798,8 +798,7 @@ class _Lease:
             return False
         pair = self.policy_for(self.controller.settings.tank_view(tank), name)
         if name == 'alarm':
-            low, high = pair
-            return (low is not None and level < Decimal(str(low))) or (high is not None and level > Decimal(str(high)))
+            return alarm_active(level, pair)
         if pair is None or level > Decimal(str(pair[1])):
             return False
         return level < Decimal(str(pair[0])) or requested

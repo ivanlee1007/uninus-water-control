@@ -2,16 +2,154 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 
+from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from .manual import CLOSE_SECONDS, RETRY_SECONDS, Binding, ManualRole
+from .inventory import DOMAIN, registry_identity
+from .manual import CLOSE_SECONDS, RETRY_SECONDS, Binding, ManualRole, source_conflicts
+from .sensor import _threshold_level_metres
 
 # Normal closing has a finite dispatch budget. A lifecycle shutdown imposes
 # its own earlier deadline; neither path abandons unconfirmed ownership.
 OFF_RETRY_WINDOW = 3 * RETRY_SECONDS
+
+
+def alarm_thresholds(policy):
+    return tuple(policy[key][0] if policy.get(key) is not None and policy.get(f'{side}_alarm_enabled', True)
+                 else None for key, side in (('alarm', 'low'), ('high_alarm', 'high')))
+
+
+def alarm_active(level, limits):
+    if level is None or level < 0:
+        return False
+    low, high = limits
+    return (low is not None and level < Decimal(str(low))) or (high is not None and level > Decimal(str(high)))
+
+
+class SharedAlarmDemand:
+    """Observe member sources without giving any member physical ownership."""
+
+    def __init__(self, hass, members, *, zones, eligible, policy, changed):
+        self._hass = hass
+        self._registry = er.async_get(hass)
+        self._members = frozenset(members)
+        self._zones = zones
+        self._eligible = eligible
+        self._policy = policy
+        self._changed = changed
+        self._blocked = set()
+        self._last_demands = set()
+        self._source_proofs = {ident: tuple(registry_identity(row)) for ident, row in self._rows().items()}
+        self._revoked_sources = set()
+        self._watched = set()
+        self._unsubscribe = self._unsubscribe_registry = None
+        self._detached = False
+
+    def _rows(self):
+        zones = self._zones()
+        return {ident: row for zone in zones for tank in zone['tanks']
+                if (ident := tank['id']) in self._members and (key := tank.get('level_sensor_registry_id'))
+                and (row := self._registry.async_get(key)) is not None and row.domain == 'sensor'
+                and row.platform != DOMAIN and not row.disabled_by and not source_conflicts(zones, ident, row)}
+
+    def _sources(self):
+        # A registry identity that changed is not restored by rolling its
+        # metadata back: the entity's cached sample could belong to the other
+        # provider. Only a new verified topology can establish a new witness.
+        for ident, proof in self._source_proofs.items():
+            if (row := self._registry.async_get(proof[0])) is None or tuple(registry_identity(row)) != proof:
+                self._revoked_sources.add(ident)
+        return {ident: row.entity_id for ident, row in self._rows().items() if ident not in self._revoked_sources
+                and self._source_proofs.get(ident) == tuple(registry_identity(row))}
+
+    def _samples(self, sources):
+        return {ident: _threshold_level_metres(self._hass.states.get(entity_id))
+                for ident, entity_id in sources.items()}
+
+    def _evaluate(self, samples):
+        return {ident for ident, level in samples.items() if ident not in self._blocked and self._eligible(ident)
+                and alarm_active(level, alarm_thresholds(self._policy(ident)))}
+
+    def demanding(self):
+        """Read current state and authority at the ON boundary, not cached demand."""
+        return set() if self._detached else self._evaluate(self._samples(self._sources()))
+
+    def member_status(self):
+        samples = {} if self._detached else self._samples(self._sources())
+        demanding = self._evaluate(samples)
+        statuses = {}
+        for ident in sorted(self._members):
+            level = samples.get(ident)
+            if level is None or level < 0:
+                statuses[ident] = 'source_unavailable'
+            elif not self._eligible(ident) or alarm_thresholds(self._policy(ident)) == (None, None):
+                statuses[ident] = 'inactive'
+            elif ident in self._blocked:
+                statuses[ident] = 'rearm_required'
+            else:
+                statuses[ident] = 'demanding' if ident in demanding else 'normal'
+        return statuses
+
+    @callback
+    def _source_changed(self, event):
+        entity = event.data['entity_id']
+        new = _threshold_level_metres(event.data['new_state'])
+        if new is None or new < 0:
+            # Read the event itself: a recovered current state can mask the loss.
+            old = _threshold_level_metres(event.data['old_state'])
+            for ident, entity_id in self._sources().items():
+                if entity == entity_id and self._eligible(ident) and (
+                    ident in self._last_demands or alarm_active(old, alarm_thresholds(self._policy(ident)))
+                ):
+                    self._blocked.add(ident)
+        self.reconcile()
+
+    @callback
+    def _registry_changed(self, _event):
+        self.reconcile()
+
+    @callback
+    def _source_filter(self, event_data):
+        return event_data['entity_id'] in self._watched
+
+    @callback
+    def reconcile(self):
+        if self._detached:
+            return
+        if self._unsubscribe_registry is None:
+            self._unsubscribe_registry = self._hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED,
+                                                                     self._registry_changed)
+            # The keyed helper defers callbacks to the next loop iteration. A
+            # filtered bus callback records loss before a queued ON can run.
+            self._unsubscribe = self._hass.bus.async_listen(EVENT_STATE_CHANGED, self._source_changed,
+                                                             event_filter=self._source_filter)
+        sources = self._sources()
+        self._watched = set(sources.values())
+        samples = self._samples(sources)
+        self._blocked.update(ident for ident in self._last_demands if self._eligible(ident)
+                             and ((value := samples.get(ident)) is None or value < 0))
+        self._last_demands = self._evaluate(samples)
+        self._changed()
+
+    @callback
+    def rearm(self, ident):
+        value = self._samples(self._sources()).get(ident)
+        if self._detached or not self._eligible(ident) or value is None or value < 0:
+            raise HomeAssistantError('A healthy, authorized alarm source is required to rearm')
+        self._blocked.discard(ident)
+        self.reconcile()
+
+    @callback
+    def detach(self):
+        self._detached = True
+        for unsubscribe in (self._unsubscribe, self._unsubscribe_registry):
+            if unsubscribe is not None:
+                unsubscribe()
+        self._unsubscribe = self._unsubscribe_registry = None
 
 
 class SharedAlarmOutput:
