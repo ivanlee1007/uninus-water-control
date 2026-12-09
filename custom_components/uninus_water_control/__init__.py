@@ -12,7 +12,7 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .config_api import register
-from .inventory import DOMAIN, controller_device_info, inventory, zone_device_info
+from .inventory import DOMAIN, inventory, zone_device_info
 from .manual import ACTIONS, ManualController, manual_bindings
 from .services import register as register_services
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
@@ -220,6 +220,22 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return False
 
 
+def _async_remove_legacy_controller_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the empty legacy controller device; zone devices own all entities.
+
+    v0.16.0 created one controller device (identifier (DOMAIN, entry_id)) then
+    re-parented every entity onto per-zone devices, leaving it empty. Remove it
+    only while no entity — disabled ones included — still references it.
+    """
+    dev_reg = dr.async_get(hass)
+    legacy = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    if legacy is None:
+        return
+    if er.async_entries_for_device(er.async_get(hass), legacy.id, include_disabled_entities=True):
+        return
+    dev_reg.async_remove_device(legacy.id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Reconcile the registry and load the current sensors."""
     from .auto import AutoController
@@ -234,11 +250,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                    "Use the independent device cutoff; restore the matching backup before restarting.")
         raise ConfigEntryError(message, translation_domain=DOMAIN, translation_key=str(err)) from None
     _async_prune_levels(hass, entry, settings)
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        **controller_device_info(entry),
-        sw_version=_integration_version(),
-    )
     runtime = ManualController(hass, entry, settings)
     runtime.auto = AutoController(hass, entry, settings, runtime)
     await runtime.auto.async_initialize()
@@ -258,6 +269,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
     runtime.activate()
     runtime.auto.activate()
+    _async_remove_legacy_controller_device(hass, entry)
     # Config-entry setup runs again on a warm reinstall; component setup does
     # not. Repair the collection before reporting the new entry as loaded.
     from homeassistant.components.lovelace.const import LOVELACE_DATA

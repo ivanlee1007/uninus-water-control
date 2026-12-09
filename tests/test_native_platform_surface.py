@@ -23,14 +23,11 @@ class TestNativePlatformSurface(IsolatedAsyncioTestCase):
     async def test_zone_devices_group_their_projected_entities(self):
         entry = await self.setup_controller(refill_switch="switch.refill", alarm_switch="switch.alarm")
         device_registry = dr.async_get(self.hass)
-        # The controller (Hub) device remains as the config entry's anchor.
-        hub = next((d for d in device_registry.devices.values()
-                    if (DOMAIN, entry.entry_id) in d.identifiers), None)
-        self.assertIsNotNone(hub, "controller device was not created")
-        self.assertEqual(hub.name, entry.title)
-        self.assertEqual(hub.manufacturer, "UNiNUS")
-        self.assertEqual(hub.model, "Water control")
-        self.assertEqual(hub.sw_version, integration_version())
+        # The legacy controller (Hub) device is no longer created; the per-zone
+        # devices own every entity, so the entry keeps no anchor device.
+        self.assertIsNone(next((d for d in device_registry.devices.values()
+                                if (DOMAIN, entry.entry_id) in d.identifiers), None),
+                          "legacy controller device should not exist")
         # One device per water zone; every projected entity hangs off its own zone.
         registry = er.async_get(self.hass)
         zone_device_ids = set()
@@ -49,12 +46,29 @@ class TestNativePlatformSurface(IsolatedAsyncioTestCase):
     async def test_device_is_removed_with_the_config_entry(self):
         entry = await self.setup_controller(refill_switch="switch.refill", alarm_switch="switch.alarm")
         device_registry = dr.async_get(self.hass)
+        zone_id = entry.runtime_data.settings.zones[0]["id"]
         device = next(d for d in device_registry.devices.values()
-                      if (DOMAIN, entry.entry_id) in d.identifiers)
+                      if (DOMAIN, f"{entry.entry_id}:{zone_id}") in d.identifiers)
         device_id = device.id
         await self.hass.config_entries.async_remove(entry.entry_id)
         await self.hass.async_block_till_done()
         self.assertIsNone(device_registry.async_get(device_id), "device outlived its config entry")
+
+    async def test_empty_legacy_controller_device_is_pruned_on_reload(self):
+        from custom_components.uninus_water_control.inventory import controller_device_info
+        entry = await self.setup_controller(refill_switch="switch.refill", alarm_switch="switch.alarm")
+        device_registry = dr.async_get(self.hass)
+        # Current code creates no controller device; simulate the v0.16.0 anchor.
+        self.assertIsNone(next((d for d in device_registry.devices.values()
+                                if (DOMAIN, entry.entry_id) in d.identifiers), None))
+        legacy = device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id, **controller_device_info(entry),
+            sw_version=integration_version())
+        # A reload re-runs setup, which prunes the now-empty legacy controller device.
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertIsNone(device_registry.async_get(legacy.id),
+                          "empty legacy controller device was not pruned")
 
     async def test_projected_entities_carry_icons(self):
         from custom_components.uninus_water_control.binary_sensor import HighLevelAlarm, LowLevelAlarm
