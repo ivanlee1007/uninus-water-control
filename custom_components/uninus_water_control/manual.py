@@ -149,6 +149,10 @@ class ManualController:
         return next(({"zone": z["name"], "tank": t["name"]} for z in self.zones
                      for t in z["tanks"] if t["id"] == ident), {})
 
+    def zone_for(self, ident):
+        """Return the zone that contains tank ident, or None."""
+        return next((z for z in self.zones for t in z["tanks"] if t["id"] == ident), None)
+
     @callback
     def activate(self):
         """Acquire observation/closure ownership only after platform setup."""

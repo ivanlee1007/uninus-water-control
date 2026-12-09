@@ -20,22 +20,31 @@ class TestNativePlatformSurface(IsolatedAsyncioTestCase):
     setup_controller = legacy.NativeWaterControlTest.setup_controller
     set_depth = legacy.NativeWaterControlTest.set_depth
 
-    async def test_controller_device_groups_every_projected_entity(self):
+    async def test_zone_devices_group_their_projected_entities(self):
         entry = await self.setup_controller(refill_switch="switch.refill", alarm_switch="switch.alarm")
         device_registry = dr.async_get(self.hass)
-        device = next((d for d in device_registry.devices.values()
-                       if (DOMAIN, entry.entry_id) in d.identifiers), None)
-        self.assertIsNotNone(device, "controller device was not created")
-        self.assertEqual(device.name, entry.title)
-        self.assertEqual(device.manufacturer, "UNiNUS")
-        self.assertEqual(device.model, "Water control")
-        self.assertEqual(device.sw_version, integration_version())
+        # The controller (Hub) device remains as the config entry's anchor.
+        hub = next((d for d in device_registry.devices.values()
+                    if (DOMAIN, entry.entry_id) in d.identifiers), None)
+        self.assertIsNotNone(hub, "controller device was not created")
+        self.assertEqual(hub.name, entry.title)
+        self.assertEqual(hub.manufacturer, "UNiNUS")
+        self.assertEqual(hub.model, "Water control")
+        self.assertEqual(hub.sw_version, integration_version())
+        # One device per water zone; every projected entity hangs off its own zone.
         registry = er.async_get(self.hass)
+        zone_device_ids = set()
+        for zone in entry.runtime_data.settings.zones:
+            dev = next((d for d in device_registry.devices.values()
+                        if (DOMAIN, f"{entry.entry_id}:{zone['id']}") in d.identifiers), None)
+            self.assertIsNotNone(dev, f"zone device missing for {zone['name']}")
+            self.assertEqual(dev.name, zone["name"])
+            zone_device_ids.add(dev.id)
         ours = [row for row in er.async_entries_for_config_entry(registry, entry.entry_id)
                 if row.platform == DOMAIN]
         self.assertGreater(len(ours), 0, "no projected entities were registered")
         for row in ours:
-            self.assertEqual(row.device_id, device.id, row.entity_id)
+            self.assertIn(row.device_id, zone_device_ids, row.entity_id)
 
     async def test_device_is_removed_with_the_config_entry(self):
         entry = await self.setup_controller(refill_switch="switch.refill", alarm_switch="switch.alarm")
@@ -69,7 +78,8 @@ class TestNativePlatformSurface(IsolatedAsyncioTestCase):
                                                           "high_alarm_delay_seconds": 0}})
         self.assertEqual(high.icon, "mdi:arrow-up-bold")
         # Role and action icons are assigned in __init__; mock the commissioned owner.
-        owner = SimpleNamespace(entry=entry, labels_for=lambda tank_id: {"zone": "Z", "tank": "T"})
+        owner = SimpleNamespace(entry=entry, labels_for=lambda tank_id: {"zone": "Z", "tank": "T"},
+                                zone_for=lambda tank_id: None)
 
         def role(name):
             return SimpleNamespace(owner=owner, name=name, tank_id="tid", identity=lambda action: {})

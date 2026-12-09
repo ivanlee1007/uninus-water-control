@@ -6,7 +6,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from homeassistant.helpers.entity_platform import async_get_current_platform
 
-from .inventory import controller_device_info
+from .inventory import controller_device_info, zone_device_info
 from .manual import ACTIONS
 from .settings import SettingsError
 
@@ -26,7 +26,9 @@ class ManualButton(ButtonEntity):
     def __init__(self, role, action):
         self._role = role
         self._action = action
-        self._attr_device_info = controller_device_info(role.owner.entry)
+        _zone = role.owner.zone_for(role.tank_id)
+        self._attr_device_info = (zone_device_info(role.owner.entry, _zone) if _zone is not None
+                                  else controller_device_info(role.owner.entry))
         self._attr_icon = _BUTTON_ICONS[action]
         self._attr_unique_id = f"{role.tank_id}_{role.name}_{action}"
         self._attr_translation_key = f"{role.name}_{action}"

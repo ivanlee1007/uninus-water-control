@@ -12,7 +12,7 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .config_api import register
-from .inventory import DOMAIN, controller_device_info, inventory
+from .inventory import DOMAIN, controller_device_info, inventory, zone_device_info
 from .manual import ACTIONS, ManualController, manual_bindings
 from .services import register as register_services
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
@@ -20,7 +20,7 @@ from .topology_lifecycle import MARK, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER]
 URL_BASE = f"/{DOMAIN}"
 DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
 _RESOURCE_LOCK = f"{DOMAIN}.dashboard_resource_lock"
@@ -243,6 +243,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.auto = AutoController(hass, entry, settings, runtime)
     await runtime.auto.async_initialize()
     entry.runtime_data = runtime
+    _zone_version = _integration_version()
+    for _zone in runtime.zones:
+        dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            **zone_device_info(entry, _zone),
+            sw_version=_zone_version,
+        )
     platforms = [*PLATFORMS, Platform.BUTTON] if runtime.roles else PLATFORMS
     try:
         await hass.config_entries.async_forward_entry_setups(entry, platforms)

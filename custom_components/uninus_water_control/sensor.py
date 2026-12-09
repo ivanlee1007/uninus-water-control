@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.unit_conversion import DistanceConverter
 
-from .inventory import DOMAIN, Tank, Zone, controller_device_info, inventory, level_source
+from .inventory import DOMAIN, Tank, Zone, controller_device_info, inventory, level_source, zone_device_info
 from .settings import IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
 
 LEVEL_UNITS = (UnitOfLength.METERS, UnitOfLength.CENTIMETERS, UnitOfLength.MILLIMETERS)
@@ -53,7 +53,9 @@ class ManualStatus(SensorEntity):
 
     def __init__(self, role):
         self._role = role
-        self._attr_device_info = controller_device_info(role.owner.entry)
+        _zone = role.owner.zone_for(role.tank_id)
+        self._attr_device_info = (zone_device_info(role.owner.entry, _zone) if _zone is not None
+                                  else controller_device_info(role.owner.entry))
         self._attr_icon = "mdi:water-pump" if role.name == "refill" else "mdi:alarm-light"
         self._attr_unique_id = f"{role.tank_id}_{role.name}_status"
         self._attr_translation_key = f"{role.name}_status"
@@ -101,7 +103,7 @@ class TankLevel(SensorEntity):
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, zone_index: int, tank_index: int) -> None:
         """Bind one stable tank identity to its configured source."""
         self._entry = entry
-        self._attr_device_info = controller_device_info(entry)
+        self._attr_device_info = zone_device_info(entry, zone)
         self._attr_unique_id = tank["id"]
         self._attr_translation_placeholders = {"zone": zone["name"], "tank": tank["name"]}
         self._attr_extra_state_attributes = {
@@ -292,7 +294,7 @@ class ThresholdEntity(Entity):
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, kind: str) -> None:
         self._entry = entry
-        self._attr_device_info = controller_device_info(entry)
+        self._attr_device_info = zone_device_info(entry, zone)
         self._tank = tank
         self._source: str | None = None
         self._attached = False
@@ -459,7 +461,7 @@ async def async_reconcile_settings(hass, entry, settings):
         for entity in platform.entities.values():
             if isinstance(entity, (ManualStatus, ManualButton)) and async_update_labels(entity, entity._role.owner.labels_for(entity._role.tank_id)):
                 entity.async_write_ha_state()
-        if platform.domain == "button":
+        if platform.domain not in projections:
             continue
         upcoming = wanted[platform.domain]
         suffixes = tuple(f"_{cls.kind}" for cls in projections[platform.domain])
@@ -489,4 +491,6 @@ async def async_reconcile_settings(hass, entry, settings):
                 additions.append(cls(entry, zone, tank))
         if additions:
             await platform.async_add_entities(additions)
+    from .number import reconcile_number_entities
+    await reconcile_number_entities(hass, entry, settings)
     entry.runtime_data.auto.reconcile()

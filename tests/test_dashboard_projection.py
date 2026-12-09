@@ -149,7 +149,7 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
                         "tank": {"id": tank["id"], "name": tank["name"], "index": tank_index},
                     },
                     "device_class": "distance",
-                    "friendly_name": f"{entry.title} {zone['name']} · {tank['name']} water level",
+                    "friendly_name": f"{zone['name']} {tank['name']} water level",
                     "icon": "mdi:waves",
                     "state_class": "measurement",
                     ATTR_UNIT_OF_MEASUREMENT: "m",

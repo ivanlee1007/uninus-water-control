@@ -33,6 +33,16 @@ def controller_device_info(entry: ConfigEntry) -> dict:
     }
 
 
+def zone_device_info(entry: ConfigEntry, zone: dict) -> dict:
+    """One device per water zone; entities re-parent here when device_info changes."""
+    return {
+        "identifiers": {(DOMAIN, f"{entry.entry_id}:{zone['id']}")},
+        "name": zone["name"],
+        "manufacturer": DEVICE_MANUFACTURER,
+        "model": DEVICE_MODEL,
+    }
+
+
 class Tank(TypedDict):
     id: str
     name: str

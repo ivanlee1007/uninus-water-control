@@ -301,16 +301,16 @@
   "entity": {
     "sensor": {
       "tank_level": {
-        "name": "{zone} · {tank} 水位"
+        "name": "{tank} 水位"
       },
       "refill_status": {
-        "name": "{zone} · {tank} 補水狀態"
+        "name": "{tank} 補水狀態"
       },
       "alarm_status": {
-        "name": "{zone} · {tank} 警報狀態"
+        "name": "{tank} 警報狀態"
       },
       "refill_preview": {
-        "name": "{zone} · {tank} 補水門檻預覽",
+        "name": "{tank} 補水門檻預覽",
         "state": {
           "refill_threshold": "達補水門檻",
           "between_thresholds": "門檻之間",
@@ -320,30 +320,50 @@
     },
     "binary_sensor": {
       "low_level_alarm": {
-        "name": "{zone} · {tank} 低液位告警預覽"
+        "name": "{tank} 低液位告警預覽"
       },
       "high_level_alarm": {
-        "name": "{zone} · {tank} 高液位告警預覽"
+        "name": "{tank} 高液位告警預覽"
       }
     },
     "button": {
       "refill_start": {
-        "name": "{zone} · {tank} 開始補水"
+        "name": "{tank} 開始補水"
       },
       "refill_stop": {
-        "name": "{zone} · {tank} 停止補水"
+        "name": "{tank} 停止補水"
       },
       "refill_reset": {
-        "name": "{zone} · {tank} 清除補水故障"
+        "name": "{tank} 清除補水故障"
       },
       "alarm_start": {
-        "name": "{zone} · {tank} 啟動警報"
+        "name": "{tank} 啟動警報"
       },
       "alarm_stop": {
-        "name": "{zone} · {tank} 停止警報"
+        "name": "{tank} 停止警報"
       },
       "alarm_reset": {
-        "name": "{zone} · {tank} 清除警報故障"
+        "name": "{tank} 清除警報故障"
+      }
+    },
+    "number": {
+      "refill_lower": {
+        "name": "補水下限"
+      },
+      "refill_upper": {
+        "name": "補水上限"
+      },
+      "alarm_lower": {
+        "name": "低液位告警門檻"
+      },
+      "high_alarm_upper": {
+        "name": "高液位告警門檻"
+      },
+      "refill_delay": {
+        "name": "補水延遲"
+      },
+      "alarm_delay": {
+        "name": "告警延遲"
       }
     }
   }

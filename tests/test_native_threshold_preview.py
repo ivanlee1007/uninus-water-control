@@ -184,6 +184,54 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
     def entity(self, domain, suffix, tank=None):
         return self.registry.async_get_entity_id(domain, DOMAIN, f"{tank or self.tank}_{suffix}")
 
+    async def test_number_entities_mirror_zone_policy(self):
+        """On-demand number entities: created per policy, write via CAS, pruned on clear."""
+        request, base = await self.settings()
+        zone_id = base["zones"][0]["id"]
+        registry = self.registry
+        number_platform = self.entry.runtime_data.settings.platforms["number"]
+        fields = ("refill_lower_m", "refill_upper_m", "refill_delay_seconds",
+                  "alarm_lower_m", "high_alarm_upper_m", "alarm_delay_seconds")
+
+        def number_entity(field):
+            entity_id = registry.async_get_entity_id("number", DOMAIN, f"{zone_id}_{field}")
+            return number_platform.entities.get(entity_id) if entity_id else None
+
+        # No policy yet -> none of the zone's number entities exist.
+        for field in fields:
+            self.assertIsNone(number_entity(field), field)
+
+        # Refill needs a calibrated scale before its policy is accepted.
+        await self.save(await self.scale(), scale_max_m=3)
+        # Configuring refill creates exactly the refill number entities, on the zone device.
+        await self.save(await self.thresholds(), refill_lower_m=1.0, refill_upper_m=2.0)
+        await self.hass.async_block_till_done()
+        refill_fields = ("refill_lower_m", "refill_upper_m", "refill_delay_seconds")
+        for field in refill_fields:
+            self.assertIsNotNone(number_entity(field), field)
+        for field in ("alarm_lower_m", "high_alarm_upper_m", "alarm_delay_seconds"):
+            self.assertIsNone(number_entity(field), field)
+        zone_device = dr.async_get(self.hass).async_get_device(
+            identifiers={(DOMAIN, f"{self.entry.entry_id}:{zone_id}")})
+        self.assertIsNotNone(zone_device, "zone device was not created")
+        for field in refill_fields:
+            entity_id = registry.async_get_entity_id("number", DOMAIN, f"{zone_id}_{field}")
+            self.assertEqual(registry.async_get(entity_id).device_id, zone_device.id, field)
+
+        # set_value writes through the CAS path into the zone policy.
+        entity = number_entity("refill_lower_m")
+        self.assertEqual(entity.native_value, 1.0)
+        await entity.async_set_native_value(1.5)
+        await self.hass.async_block_till_done()
+        _, base = await self.settings()
+        self.assertEqual(base["zones"][0]["refill"], [1.5, 2.0])
+
+        # Clearing the policy prunes the refill number entities again.
+        await self.save(await self.thresholds(), refill_lower_m=None, refill_upper_m=None)
+        await self.hass.async_block_till_done()
+        for field in refill_fields:
+            self.assertIsNone(number_entity(field), field)
+
     def assert_state(self, entity_id, expected):
         self.assertIsNotNone(entity_id)
         state = self.hass.states.get(entity_id)
@@ -652,7 +700,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.select("edit_tank", tank_id=self.tank), tank_name="Rebound", level_sensor=replacement)
         self.assertEqual(self.registry.async_get(high).id, row_id)
         self.assertEqual(self.registry.async_get(high).translation_key, "high_level_alarm")
-        self.assertEqual(self.hass.states.get(high).attributes["friendly_name"], f"{self.entry.title} North · Rebound high-level alarm preview")
+        self.assertEqual(self.hass.states.get(high).attributes["friendly_name"], "North Rebound high-level alarm preview")
         self.assert_state(high, "off")
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         await self.hass.async_block_till_done()

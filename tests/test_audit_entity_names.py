@@ -4,7 +4,7 @@ from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 import test_dashboard_projection as projection
 import test_native_manual_lifecycle as lifecycle
@@ -47,9 +47,10 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
             await hass.async_block_till_done()
             state = hass.states.get(entity_id)
             row = registry.async_get(entity_id)
-            generated = f'New zone {index} · New tank {index} water level'
+            generated = f'New tank {index} water level'
+            device = dr.async_get(hass).async_get(row.device_id)
             self.assertEqual(state.attributes['uninus_water_dashboard']['tank']['name'], next_tank['name'])
-            self.assertEqual(state.attributes['friendly_name'], custom_name or f'{entry.title} {generated}')
+            self.assertEqual(state.attributes['friendly_name'], custom_name or f'{device.name} {generated}')
             self.assertEqual(row.original_name, generated)
             self.assertEqual(row.name, custom_name)
             self.assertEqual(row.id, identity)
@@ -89,8 +90,9 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
             for ident, suffix in zip(ids, ['refill threshold preview', 'low-level alarm preview']):
                 row = registry.async_get(rows[ident].entity_id)
                 state = hass.states.get(row.entity_id)
-                generated = f'Renamed zone {index} · Renamed tank {index} {suffix}'
-                self.assertEqual(state.attributes['friendly_name'], custom or f'{entry.title} {generated}')
+                generated = f'Renamed tank {index} {suffix}'
+                device = dr.async_get(hass).async_get(row.device_id)
+                self.assertEqual(state.attributes['friendly_name'], custom or f'{device.name} {generated}')
                 self.assertEqual(row.original_name, generated)
                 self.assertEqual(row.name, custom)
                 self.assertEqual(row.id, before[ident])
@@ -129,8 +131,9 @@ class TestAuditManualNames(IsolatedAsyncioTestCase):
                 row = self.registry.async_get(initial.entity_id)
                 state = self.hass.states.get(row.entity_id)
                 action = row.unique_id.rsplit('_', 1)[1]
-                generated = f'Changed zone {index} · Changed tank {index} {suffix[action]}'
-                self.assertEqual(state.attributes['friendly_name'], custom or f'{self.entry.title} {generated}')
+                generated = f'Changed tank {index} {suffix[action]}'
+                device = dr.async_get(self.hass).async_get(row.device_id)
+                self.assertEqual(state.attributes['friendly_name'], custom or f'{device.name} {generated}')
                 self.assertEqual(row.original_name, generated)
                 self.assertEqual(row.name, custom)
                 self.assertEqual(row.id, initial.id)

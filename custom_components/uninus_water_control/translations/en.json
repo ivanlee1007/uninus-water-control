@@ -301,16 +301,16 @@
   "entity": {
     "sensor": {
       "tank_level": {
-        "name": "{zone} · {tank} water level"
+        "name": "{tank} water level"
       },
       "refill_status": {
-        "name": "{zone} · {tank} refill status"
+        "name": "{tank} refill status"
       },
       "alarm_status": {
-        "name": "{zone} · {tank} alarm status"
+        "name": "{tank} alarm status"
       },
       "refill_preview": {
-        "name": "{zone} · {tank} refill threshold preview",
+        "name": "{tank} refill threshold preview",
         "state": {
           "refill_threshold": "Refill threshold reached",
           "between_thresholds": "Between thresholds",
@@ -320,30 +320,50 @@
     },
     "binary_sensor": {
       "low_level_alarm": {
-        "name": "{zone} · {tank} low-level alarm preview"
+        "name": "{tank} low-level alarm preview"
       },
       "high_level_alarm": {
-        "name": "{zone} · {tank} high-level alarm preview"
+        "name": "{tank} high-level alarm preview"
       }
     },
     "button": {
       "refill_start": {
-        "name": "{zone} · {tank} start refill"
+        "name": "{tank} start refill"
       },
       "refill_stop": {
-        "name": "{zone} · {tank} stop refill"
+        "name": "{tank} stop refill"
       },
       "refill_reset": {
-        "name": "{zone} · {tank} reset refill fault"
+        "name": "{tank} reset refill fault"
       },
       "alarm_start": {
-        "name": "{zone} · {tank} start alarm"
+        "name": "{tank} start alarm"
       },
       "alarm_stop": {
-        "name": "{zone} · {tank} stop alarm"
+        "name": "{tank} stop alarm"
       },
       "alarm_reset": {
-        "name": "{zone} · {tank} reset alarm fault"
+        "name": "{tank} reset alarm fault"
+      }
+    },
+    "number": {
+      "refill_lower": {
+        "name": "refill lower"
+      },
+      "refill_upper": {
+        "name": "refill upper"
+      },
+      "alarm_lower": {
+        "name": "low-level alarm threshold"
+      },
+      "high_alarm_upper": {
+        "name": "high-level alarm threshold"
+      },
+      "refill_delay": {
+        "name": "refill delay"
+      },
+      "alarm_delay": {
+        "name": "alarm delay"
       }
     }
   }

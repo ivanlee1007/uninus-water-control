@@ -13,7 +13,7 @@ from uuid import uuid4
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF
 from homeassistant.core import CoreState
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .inventory import DISPLAY_SCALES, DOMAIN, inventory, registry_identity
@@ -770,6 +770,15 @@ class Settings:
             self.require_live()
             role.start(context)
 
+    def _sync_zone_device_names(self, zones):
+        """Keep zone device names aligned with labels on the no-reload rename path."""
+        dev_reg = dr.async_get(self.hass)
+        for zone in zones:
+            dev = dev_reg.async_get_device(
+                identifiers={(DOMAIN, f"{self.entry.entry_id}:{zone['id']}")})
+            if dev is not None and dev.name != zone["name"]:
+                dev_reg.async_update_device(dev.id, name=zone["name"])
+
     async def async_edit_labels(self, zones, authorize, admitted):
         """Persist only labels without unloading any hardware owner."""
         async with self.lock:
@@ -788,6 +797,7 @@ class Settings:
                 candidate.update(topology=topology, generation=uuid4().hex)
                 candidate["integrity"] = _digest(candidate)
                 await self._async_commit_hot_topology(data, candidate)
+                self._sync_zone_device_names(zones)
                 return
 
             # Legacy labels are still Core-owned. Change the one Options image
@@ -799,6 +809,7 @@ class Settings:
             from .sensor import async_reconcile_settings
 
             await async_reconcile_settings(self.hass, self.entry, self)
+            self._sync_zone_device_names(zones)
 
     async def async_edit_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, generation, authorize):
         """Save one group under the owned topology gate; never accept proof from a form."""
