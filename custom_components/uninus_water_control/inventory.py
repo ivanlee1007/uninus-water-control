@@ -13,6 +13,8 @@ DISPLAY_SCALES = "display_scales_m"
 AUTO_REFILL_CUTOFF = "auto_refill_cutoff"
 DEVICE_MANUFACTURER = "UNiNUS"
 DEVICE_MODEL = "Water control"
+SUBENTRY_TYPE_TANK = "tank"
+ZONE_ENTRY_MODEL = "zone"
 
 
 def integration_version() -> str:
@@ -109,8 +111,32 @@ def legacy_inventory(entry: ConfigEntry) -> list[Zone]:
     return entry.options["zones"] if "zones" in entry.options else entry.data["zones"]
 
 
+def tank_from_subentry(subentry) -> Tank:
+    """Build one tank record from a tank subentry; subentry_id is the stable identity."""
+    data = subentry.data or {}
+    tank = Tank(
+        id=subentry.subentry_id,
+        name=(data.get("name") or subentry.title or "").strip(),
+        level_sensor=data["level_sensor"],
+        refill_switch=data.get("refill_switch"),
+        alarm_switch=data.get("alarm_switch"),
+    )
+    for field in ("level_sensor", "refill_switch", "alarm_switch"):
+        if registry_id := data.get(field + "_registry_id"):
+            tank[field + "_registry_id"] = registry_id
+    if isinstance(data.get("thresholds"), dict):
+        tank["thresholds"] = dict(data["thresholds"])
+    return tank
+
+
 def inventory(entry: ConfigEntry) -> list[Zone]:
-    """Never use Core's retained migration seed as owned topology."""
+    """New model: the entry IS one zone and its tanks are subentries.
+
+    Legacy entries (no zone marker) keep the old topology/ownership path.
+    """
+    if entry.data.get("model") == ZONE_ENTRY_MODEL:
+        tanks = [tank_from_subentry(sub) for sub in entry.subentries.values()]
+        return [Zone(id=entry.entry_id, name=entry.title, tanks=tanks)]
     from .topology_lifecycle import MARK, witness
 
     if MARK not in entry.data:

@@ -2,17 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set up water monitoring",
-        "description": "Add the first zone and tank. Switch bindings are saved for reference only; this integration does not operate them.",
+        "title": "Add a water zone",
+        "description": "Create a zone. Tanks are added under it afterwards.",
         "data": {
-          "zone_name": "Zone name",
-          "tank_name": "Tank name",
-          "level_sensor": "Liquid-level sensor",
-          "refill_switch": "Refill switch (optional)",
-          "alarm_switch": "Alarm switch (optional)"
-        },
-        "data_description": {
-          "level_sensor": "Choose a sensor that reports depth in m, cm, or mm. Unregistered sensors are tracked only by entity ID, so replacing one with another unregistered sensor at the same ID cannot be detected."
+          "zone_name": "Zone name"
         }
       }
     },
@@ -74,11 +67,15 @@
       },
       "edit_alarm_group": {
         "title": "Choose an alarm group to edit",
-        "data": {"group_id": "Alarm group"}
+        "data": {
+          "group_id": "Alarm group"
+        }
       },
       "remove_alarm_group": {
         "title": "Choose an alarm group to remove",
-        "data": {"group_id": "Alarm group"}
+        "data": {
+          "group_id": "Alarm group"
+        }
       },
       "save_alarm_group": {
         "title": "Shared alarm group",
@@ -97,7 +94,9 @@
       "confirm_remove_alarm_group": {
         "title": "Remove shared alarm group",
         "description": "Remove {target} and its cutoff approval? Disarm the group and verify OFF first. The tanks and their alarm thresholds remain.",
-        "data": {"confirm_remove": "Confirm removal"}
+        "data": {
+          "confirm_remove": "Confirm removal"
+        }
       },
       "parameters": {
         "title": "Parameters",
@@ -364,6 +363,51 @@
       },
       "alarm_delay": {
         "name": "alarm delay"
+      }
+    }
+  },
+  "config_subentries": {
+    "tank": {
+      "entry_type": "Tank",
+      "initiate_flow": {
+        "user": {
+          "title": "Add tank",
+          "description": "Add one tank to this zone."
+        },
+        "reconfigure": {
+          "title": "Reconfigure tank",
+          "description": "Change this tank's name and bindings."
+        }
+      },
+      "step": {
+        "user": {
+          "title": "Add tank",
+          "description": "Switch bindings are saved for reference only; this integration does not operate them.",
+          "data": {
+            "tank_name": "Tank name",
+            "level_sensor": "Liquid-level sensor",
+            "refill_switch": "Refill switch (optional)",
+            "alarm_switch": "Alarm switch (optional)"
+          },
+          "data_description": {
+            "level_sensor": "Choose a sensor that reports depth in m, cm, or mm. Unregistered sensors are tracked only by entity ID, so replacing one with another unregistered sensor at the same ID cannot be detected."
+          }
+        },
+        "reconfigure": {
+          "title": "Reconfigure tank",
+          "data": {
+            "tank_name": "Tank name",
+            "level_sensor": "Liquid-level sensor",
+            "refill_switch": "Refill switch (optional)",
+            "alarm_switch": "Alarm switch (optional)"
+          },
+          "data_description": {
+            "level_sensor": "Choose a sensor that reports depth in m, cm, or mm. Unregistered sensors are tracked only by entity ID, so replacing one with another unregistered sensor at the same ID cannot be detected."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Tank updated."
       }
     }
   }

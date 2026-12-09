@@ -2,17 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "設定水位監測",
-        "description": "新增第一個區域與水箱。開關綁定僅供記錄；此整合不會操作開關。",
+        "title": "新增水位區域",
+        "description": "建立一個區域。水桶之後在此區域下新增。",
         "data": {
-          "zone_name": "區域名稱",
-          "tank_name": "水箱名稱",
-          "level_sensor": "液位感測器",
-          "refill_switch": "補水開關（選填）",
-          "alarm_switch": "警報開關（選填）"
-        },
-        "data_description": {
-          "level_sensor": "請選擇以公尺（m）、公分（cm）或毫米（mm）回報水位的感測器。未登錄的感測器僅依實體 ID 追蹤，無法偵測使用相同 ID 的其他未登錄感測器。"
+          "zone_name": "區域名稱"
         }
       }
     },
@@ -74,11 +67,15 @@
       },
       "edit_alarm_group": {
         "title": "選擇要編輯的告警群組",
-        "data": {"group_id": "告警群組"}
+        "data": {
+          "group_id": "告警群組"
+        }
       },
       "remove_alarm_group": {
         "title": "選擇要移除的告警群組",
-        "data": {"group_id": "告警群組"}
+        "data": {
+          "group_id": "告警群組"
+        }
       },
       "save_alarm_group": {
         "title": "共用告警群組",
@@ -97,7 +94,9 @@
       "confirm_remove_alarm_group": {
         "title": "移除共用告警群組",
         "description": "要移除 {target} 及其硬體截止確認嗎？請先停用群組並確認輸出已關閉。水箱及其告警門檻會保留。",
-        "data": {"confirm_remove": "確認移除"}
+        "data": {
+          "confirm_remove": "確認移除"
+        }
       },
       "parameters": {
         "title": "參數設定",
@@ -364,6 +363,51 @@
       },
       "alarm_delay": {
         "name": "告警延遲"
+      }
+    }
+  },
+  "config_subentries": {
+    "tank": {
+      "entry_type": "水桶",
+      "initiate_flow": {
+        "user": {
+          "title": "新增水桶",
+          "description": "將一個水桶加入這個區域。"
+        },
+        "reconfigure": {
+          "title": "重新設定水桶",
+          "description": "修改這個水桶的名稱與綁定。"
+        }
+      },
+      "step": {
+        "user": {
+          "title": "新增水桶",
+          "description": "開關綁定僅供記錄；此整合不會操作開關。",
+          "data": {
+            "tank_name": "水箱名稱",
+            "level_sensor": "液位感測器",
+            "refill_switch": "補水開關（選填）",
+            "alarm_switch": "警報開關（選填）"
+          },
+          "data_description": {
+            "level_sensor": "請選擇以公尺（m）、公分（cm）或毫米（mm）回報水位的感測器。未登錄的感測器僅依實體 ID 追蹤，無法偵測使用相同 ID 的其他未登錄感測器。"
+          }
+        },
+        "reconfigure": {
+          "title": "重新設定水桶",
+          "data": {
+            "tank_name": "水箱名稱",
+            "level_sensor": "液位感測器",
+            "refill_switch": "補水開關（選填）",
+            "alarm_switch": "警報開關（選填）"
+          },
+          "data_description": {
+            "level_sensor": "請選擇以公尺（m）、公分（cm）或毫米（mm）回報水位的感測器。未登錄的感測器僅依實體 ID 追蹤，無法偵測使用相同 ID 的其他未登錄感測器。"
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "水桶已更新。"
       }
     }
   }

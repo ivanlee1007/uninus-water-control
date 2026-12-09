@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID, KEY_HASS_USER
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlowWithReload
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import entity_registry as er
@@ -18,8 +19,8 @@ from . import async_prune_disabled_levels
 from .auto import refill_output
 from .binding_validation import binding_errors
 from .inventory import (
-    AUTO_REFILL_CUTOFF, DOMAIN, TITLE, Zone, binding_source, inventory, level_source,
-    new_tank, new_zone, registry_identity,
+    AUTO_REFILL_CUTOFF, DOMAIN, SUBENTRY_TYPE_TANK, TITLE, ZONE_ENTRY_MODEL, Zone,
+    binding_source, inventory, level_source, new_tank, new_zone, registry_identity,
 )
 from .manual import DEFAULT_SECONDS, ROLES, output_conflicts, output_row, source_conflicts
 from .settings import LEGACY_PROVENANCE, Settings, SettingsError
@@ -44,7 +45,7 @@ from .config_flow_fields import (
 
 
 class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Create the controller with its first zone and tank."""
+    """One entry per water zone; each tank is a subentry of the zone."""
 
     VERSION = TOPOLOGY_VERSION
 
@@ -52,27 +53,89 @@ class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
         self._binding_suggestions = _BindingSuggestions()
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
-        """Set up the initial inventory in one native form."""
-        await self.async_set_unique_id(DOMAIN, raise_on_progress=False)
-        self._abort_if_unique_id_configured()
-        values, errors = self._binding_suggestions.form_input(self.hass, user_input)
-        if user_input is not None and not errors:
-            zones = [new_zone(er.async_get(self.hass), user_input)]
-            errors = {field: error for (_, field), error in binding_errors(er.async_get(self.hass), [], zones).items()}
-            if not errors:
-                return self.async_create_entry(title=TITLE, data={"zones": zones})
-        self._binding_suggestions.capture(er.async_get(self.hass), values)
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema({**_text_field("zone_name", values), **_tank_fields(values)}),
-            errors=errors,
-        )
+        """Create a zone entry; its tanks are added later as subentries."""
+        schema = vol.Schema(_text_field("zone_name", {}))
+        if user_input is not None:
+            zone_name = (user_input.get("zone_name") or "").strip()
+            if not zone_name:
+                return self.async_show_form(
+                    step_id="user", data_schema=schema, errors={"zone_name": "blank_name"}
+                )
+            return self.async_create_entry(title=zone_name, data={"model": ZONE_ENTRY_MODEL})
+        return self.async_show_form(step_id="user", data_schema=schema)
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict:
+        """Tanks are native subentries of the zone entry."""
+        return {SUBENTRY_TYPE_TANK: TankSubentryFlowHandler}
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> WaterControlOptionsFlow:
         """Use Core's native options manager for the inventory."""
         return WaterControlOptionsFlow()
+
+
+class TankSubentryFlowHandler(ConfigSubentryFlow):
+    """Add or reconfigure one tank (bucket) as a native subentry of the zone."""
+
+    def __init__(self) -> None:
+        self._binding_suggestions = _BindingSuggestions()
+
+    @staticmethod
+    def _defaults_from_subentry(subentry) -> dict:
+        data = subentry.data or {}
+        return {
+            "tank_name": data.get("name") or subentry.title,
+            "level_sensor": data.get("level_sensor"),
+            "refill_switch": data.get("refill_switch"),
+            "alarm_switch": data.get("alarm_switch"),
+        }
+
+    def _tank_data(self, values: dict) -> dict:
+        data = {
+            "name": values["tank_name"].strip(),
+            "level_sensor": values["level_sensor"],
+            "refill_switch": values.get("refill_switch"),
+            "alarm_switch": values.get("alarm_switch"),
+        }
+        registry = er.async_get(self.hass)
+        for field in ("level_sensor", "refill_switch", "alarm_switch"):
+            ident = data.get(field)
+            row = registry.async_get(ident) if ident else None
+            if row is not None:
+                data[field + "_registry_id"] = row.id
+        return data
+
+    async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
+        values, errors = self._binding_suggestions.form_input(self.hass, user_input)
+        if user_input is not None and not errors:
+            return self.async_create_entry(
+                title=values["tank_name"].strip(),
+                data=self._tank_data(values),
+                unique_id=uuid4().hex,
+            )
+        self._binding_suggestions.capture(er.async_get(self.hass), values)
+        return self.async_show_form(
+            step_id="user", data_schema=vol.Schema(_tank_fields(values)), errors=errors
+        )
+
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> ConfigFlowResult:
+        subentry = self._get_reconfigure_subentry()
+        defaults = self._defaults_from_subentry(subentry)
+        values, errors = self._binding_suggestions.form_input(self.hass, user_input, defaults)
+        if user_input is not None and not errors:
+            return self.async_update_and_abort(
+                self._get_entry(),
+                subentry,
+                data=self._tank_data(values),
+                title=values["tank_name"].strip(),
+            )
+        self._binding_suggestions.capture(er.async_get(self.hass), values)
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=vol.Schema(_tank_fields(values)), errors=errors
+        )
 
 
 class WaterControlOptionsFlow(OptionsFlowWithReload):
