@@ -20,7 +20,7 @@ from .auto import refill_output
 from .binding_validation import binding_errors
 from .inventory import (
     AUTO_REFILL_CUTOFF, DOMAIN, SUBENTRY_TYPE_TANK, TITLE, ZONE_ENTRY_MODEL, Zone,
-    binding_source, inventory, level_source, new_tank, new_zone, registry_identity,
+    binding_source, inventory, is_zone_entry, level_source, new_tank, new_zone, registry_identity,
 )
 from .manual import DEFAULT_SECONDS, ROLES, output_conflicts, output_row, source_conflicts
 from .settings import LEGACY_PROVENANCE, Settings, SettingsError
@@ -184,6 +184,13 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             self._base_settings_generation = settings.generation if settings else None
             self._zones = deepcopy(inventory(entry))
             self._original_zones = deepcopy(self._zones)
+            if is_zone_entry(entry):
+                # A zone entry owns its tanks as native subentries: inventory
+                # management, enrollment and automation stay on their native
+                # surfaces, and Options exposes the zone policy only. The entry
+                # update listener owns reloading, so never auto-reload here.
+                self.automatic_reload = False
+                return self.async_show_menu(step_id="init", menu_options=["zone_parameters"])
         self._require_fresh()
         # Categories keep the flat operation list scannable. The menu admits
         # native operations for both inventory owners; the owned writer
@@ -446,9 +453,54 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         return await self._choose("remove_tank")
 
     async def async_step_zone_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
+        if is_zone_entry(self._entry):
+            return await self._zone_entry_parameters(user_input)
         if user_input is None:
             return await self._choose("zone_parameters")
         return await self._parameters("zone_parameters", user_input)
+
+    async def _zone_entry_parameters(self, user_input):
+        """Edit this zone's shared policy directly in native Options.
+
+        A zone entry keeps no CAS Store image: the validated projection is
+        committed to ``entry.options[ZONE_POLICY]`` under the settings write
+        gate, and the writer's own reconcile refreshes every threshold
+        projection in place — no reload, no Store write.
+        """
+        entry = self._require_fresh()
+        settings = getattr(getattr(entry, "runtime_data", None), "settings", None)
+        if settings is None:
+            raise AbortFlow("entry_not_loaded")
+        errors = {}
+        zone, = settings.zones
+        policy = settings._zone_policy(zone)
+        original = _zone_parameter_values(policy)
+        values = original | (user_input or {})
+        if user_input is not None:
+            delta = _zone_parameter_delta(policy, original, values)
+            if delta:
+                try:
+                    await asyncio.shield(self.hass.async_create_task(
+                        settings.async_edit_zone_policy(delta, self._authorize_parameters),
+                        "water zone policy edit"))
+                except SettingsError as err:
+                    reason = str(err)
+                    if reason == "invalid_format":
+                        field = next((f"{side}_alarm_enabled" for side in _ZONE_ALARM_LEVELS
+                                      if err.detail == f"{side}_alarm_enabled_requires_threshold"), "base")
+                        errors = {field: err.detail or "invalid_parameters"}
+                    else:
+                        raise AbortFlow("configuration_changed" if reason in ("stale_revision", "stale_source")
+                                        else reason if reason in ("entry_not_loaded", "readback_required")
+                                        else "topology_writer_unavailable") from err
+                else:
+                    return self.async_create_entry(data=None)
+            else:
+                # An unchanged form saves nothing, exactly like the CAS path.
+                return self.async_create_entry(data=None)
+        self._require_fresh()
+        fields = _zone_parameter_fields(values, original)
+        return self.async_show_form(step_id="zone_parameters", data_schema=vol.Schema(fields), errors=errors)
 
     async def async_step_tank_parameters(self, user_input: dict | None = None) -> ConfigFlowResult:
         return await self._choose("tank_parameters")

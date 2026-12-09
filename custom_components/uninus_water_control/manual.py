@@ -144,10 +144,19 @@ class ManualController:
             for (ident, name), binding in manual_bindings(self.zones, settings.manual).items()
         }
         self._unsubs = []
+        # Zone-entry reconcile state, owned by the update listener in __init__.py:
+        # the snapshot fingerprints the loaded tank set; the listener reloads the
+        # entry when a subentry add/reconfigure/delete changes it.
+        self.tank_snapshot = None
+        self.zone_update_unsub = None
 
     def labels_for(self, ident):
         return next(({"zone": z["name"], "tank": t["name"]} for z in self.zones
                      for t in z["tanks"] if t["id"] == ident), {})
+
+    def tank_for(self, ident):
+        """Return the tank record with this identity, or None."""
+        return next((t for z in self.zones for t in z["tanks"] if t["id"] == ident), None)
 
     def zone_for(self, ident):
         """Return the zone that contains tank ident, or None."""

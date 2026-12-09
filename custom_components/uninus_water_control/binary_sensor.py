@@ -8,7 +8,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback, async_get_current_platform
 
-from .inventory import Tank, Zone, inventory
+from .inventory import Tank, Zone, inventory, is_zone_entry
 from .sensor import ThresholdEntity
 from .settings import ALARM_DELAY, ALARM_ENTITY_KINDS, ALARM_THRESHOLDS, HIGH_ALARM_DELAY
 
@@ -19,12 +19,20 @@ async def async_setup_entry(
     """Expose each enabled alarm with a configured threshold."""
     platform = async_get_current_platform()
     entry.runtime_data.settings.platforms[platform.domain] = platform
+    # Zone entries bind each alarm to its tank subentry; Core associates one
+    # add batch with one subentry, so the adds are grouped per tank.
+    zone_entry = is_zone_entry(entry)
     alarms = []
     for zone in inventory(entry):
         for tank in zone["tanks"]:
             effective = entry.runtime_data.settings.with_thresholds(tank)
-            alarms.extend(alarm(entry, zone, effective) for alarm in LEVEL_ALARMS if alarm.configured(effective))
-    async_add_entities(alarms)
+            alarms.extend((alarm(entry, zone, effective), tank["id"])
+                          for alarm in LEVEL_ALARMS if alarm.configured(effective))
+    if zone_entry:
+        for entity, tank_id in alarms:
+            async_add_entities([entity], config_subentry_id=tank_id)
+    else:
+        async_add_entities([entity for entity, _ in alarms])
 
 
 class LevelAlarm(ThresholdEntity, BinarySensorEntity):

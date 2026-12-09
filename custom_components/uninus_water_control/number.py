@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback, async_get_current_platform,
 )
 
-from .inventory import DOMAIN, Zone, inventory, zone_device_info
+from .inventory import DOMAIN, Zone, inventory, is_zone_entry, zone_device_info
 from .settings import MAX_ALARM_DELAY_SECONDS, SettingsError
 
 _UNIT_M = "m"
@@ -225,6 +225,15 @@ class ZoneNumber(NumberEntity):
     async def async_set_native_value(self, value) -> None:
         settings = self._settings
         edit = self._spec.edit(float(value), self._policy())
+        if is_zone_entry(self._entry):
+            # Zone entries commit their shared policy to native Options; the
+            # private CAS Store is not part of this model's threshold source.
+            try:
+                await settings.async_edit_zone_policy(edit, _server_authorize)
+            except SettingsError as err:
+                raise HomeAssistantError(str(err)) from err
+            self.async_write_ha_state()
+            return
         changes = {"zones": [{"id": self._zone_id, **edit}]}
         revision, source = settings.tokens()
         msg = {

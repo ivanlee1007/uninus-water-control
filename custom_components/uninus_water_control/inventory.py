@@ -1,5 +1,6 @@
 """Canonical configuration records; never mutate config entry contents in place."""
 
+from math import isfinite
 from pathlib import Path
 from typing import NotRequired, TypedDict
 from uuid import uuid4
@@ -36,12 +37,61 @@ def controller_device_info(entry: ConfigEntry) -> dict:
 
 
 def zone_device_info(entry: ConfigEntry, zone: dict) -> dict:
-    """One device per water zone; entities re-parent here when device_info changes."""
+    """One device per water zone; entities re-parent here when device_info changes.
+
+    A zone entry IS one zone, so its zone device is the entry-level device;
+    legacy entries keep one device per topology zone.
+    """
+    if is_zone_entry(entry):
+        identifier, name = entry.entry_id, entry.title
+    else:
+        identifier, name = f"{entry.entry_id}:{zone['id']}", zone["name"]
     return {
-        "identifiers": {(DOMAIN, f"{entry.entry_id}:{zone['id']}")},
-        "name": zone["name"],
+        "identifiers": {(DOMAIN, identifier)},
+        "name": name,
         "manufacturer": DEVICE_MANUFACTURER,
         "model": DEVICE_MODEL,
+    }
+
+
+def tank_device_info(entry: ConfigEntry, tank) -> dict:
+    """One device per tank subentry of a zone entry, bound to its stable ID.
+
+    Accepts a tank record or a bare tank/subentry ID; a record also carries
+    the device name.
+    """
+    if isinstance(tank, dict):
+        identifier, name = tank["id"], tank["name"]
+    else:
+        identifier, name = tank, None
+    info = {
+        "identifiers": {(DOMAIN, f"{entry.entry_id}:{identifier}")},
+        "manufacturer": DEVICE_MANUFACTURER,
+        "model": DEVICE_MODEL,
+    }
+    if name is not None:
+        info["name"] = name
+    return info
+
+
+def is_zone_entry(entry: ConfigEntry) -> bool:
+    """True when this entry IS one water zone; its tanks are subentries."""
+    return entry.data.get("model") == ZONE_ENTRY_MODEL
+
+
+def tank_subentry_snapshot(entry: ConfigEntry) -> dict:
+    """Fingerprint of the entry title and tank subentries, for reconcile.
+
+    The zone-entry update listener compares this against the loaded runtime
+    copy: a change means the inventory or labels moved and platforms must
+    rebuild; an unchanged snapshot with new Options needs no reload.
+    """
+    return {
+        "title": entry.title,
+        "tanks": {
+            ident: [subentry.subentry_type, subentry.title, dict(subentry.data or {})]
+            for ident, subentry in entry.subentries.items()
+        },
     }
 
 
@@ -56,6 +106,7 @@ class Tank(TypedDict):
     alarm_switch_registry_id: NotRequired[str]
     auto_refill_cutoff: NotRequired[list[str | None]]
     thresholds: NotRequired[dict[str, float]]
+    scale_max_m: NotRequired[float | None]
 
 
 class Zone(TypedDict):
@@ -126,6 +177,12 @@ def tank_from_subentry(subentry) -> Tank:
             tank[field + "_registry_id"] = registry_id
     if isinstance(data.get("thresholds"), dict):
         tank["thresholds"] = dict(data["thresholds"])
+    if isinstance(data.get("auto_refill_cutoff"), list):
+        tank["auto_refill_cutoff"] = list(data["auto_refill_cutoff"])
+    scale = data.get("scale_max_m")
+    if (isinstance(scale, (int, float)) and not isinstance(scale, bool)
+            and isfinite(scale) and scale > 0):
+        tank["scale_max_m"] = float(scale)
     return tank
 
 
@@ -134,7 +191,7 @@ def inventory(entry: ConfigEntry) -> list[Zone]:
 
     Legacy entries (no zone marker) keep the old topology/ownership path.
     """
-    if entry.data.get("model") == ZONE_ENTRY_MODEL:
+    if is_zone_entry(entry):
         tanks = [tank_from_subentry(sub) for sub in entry.subentries.values()]
         return [Zone(id=entry.entry_id, name=entry.title, tanks=tanks)]
     from .topology_lifecycle import MARK, witness

@@ -16,7 +16,7 @@ from homeassistant.core import CoreState
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 
-from .inventory import DISPLAY_SCALES, DOMAIN, inventory, registry_identity
+from .inventory import DISPLAY_SCALES, DOMAIN, inventory, is_zone_entry, registry_identity
 from .topology_lifecycle import (
     ALARM_GROUPS, MARK, enrollment_fence, fence_enrollment, fenced, labels_only, legacy_topology, mark_owned,
     validate_topology, valid_witness, witness,
@@ -25,6 +25,10 @@ from .topology_lifecycle import (
 KEY = f"{DOMAIN}.settings"
 # Native Options stores provenance only; all numbers remain in this Store.
 LEGACY_PROVENANCE = "parameter_provenance"
+# Zone entries keep their shared threshold policy in native Options instead of
+# the private CAS Store: the row holds the same projected pairs, flags and
+# delays the Store would carry, validated by the same stored-row rules.
+ZONE_POLICY = "zone_policy"
 # The second v1 alarm-pair slot is retained for old Store and wire formats.
 ALARM_DELAY = "alarm_delay_seconds"
 REFILL_DELAY = "refill_delay_seconds"
@@ -279,6 +283,24 @@ def _legacy_zone_policy(tanks):
         "refill": list(refill) if None not in refill else None,
         "alarm": [low, saved[0].get(ALARM_DELAY, LEGACY_ALARM_PLACEHOLDER)] if low is not None else None,
     })
+
+
+def _options_zone_policy(row):
+    """Project one validated native Options zone-policy row; None when unset.
+
+    A malformed row (hand-edited storage) falls back instead of poisoning
+    every projection with it; the native writer only ever commits the
+    validated projection shape.
+    """
+    if not isinstance(row, dict):
+        return None
+    ident = "0" * 32
+    try:
+        zones = _zone_rows([{"id": ident, **row}], stored=True)
+    except SettingsError:
+        _LOGGER.error("Invalid %s options row; falling back to tank thresholds", ZONE_POLICY)
+        return None
+    return _zone_pairs(zones[ident])
 
 
 def _zone_pairs(row):
@@ -541,6 +563,11 @@ class Settings:
         return None
 
     def _zone_policy(self, zone):
+        if is_zone_entry(self.entry):
+            # Zone entries source their shared policy from native Options;
+            # unanimous per-tank subentry thresholds remain the bootstrap.
+            policy = _options_zone_policy(self.entry.options.get(ZONE_POLICY))
+            return policy if policy is not None else _legacy_zone_policy(zone["tanks"])
         policy = self._stored_zone_policy(zone["id"])
         if policy is not None:
             return policy
@@ -585,6 +612,9 @@ class Settings:
         return bridges
 
     def _policy(self, tank):
+        if is_zone_entry(self.entry):
+            # Tank scale (量程) lives in the tank subentry data, not the Store.
+            return {"scale_max_m": tank.get("scale_max_m")}
         if self.data:
             for row in self.data["tanks"]:
                 if self._row_matches(row, tank, self.data):
@@ -810,6 +840,44 @@ class Settings:
 
             await async_reconcile_settings(self.hass, self.entry, self)
             self._sync_zone_device_names(zones)
+
+    async def async_edit_zone_policy(self, edit, authorize):
+        """Commit one zone-policy edit to native Options (zone entries only).
+
+        The zone entry has no CAS Store image: the shared policy lives in
+        ``entry.options[ZONE_POLICY]`` and each tank's scale in its subentry
+        data. The validated projection is committed under the write gate, the
+        live owners adopt the new Options image, and the projection reconcile
+        refreshes thresholds, previews, alarms and number entities in place —
+        no reload and no Store write are involved.
+        """
+        if not is_zone_entry(self.entry):
+            raise SettingsError("settings_unavailable")
+        async with self.lock:
+            self.require_live()
+            await authorize()
+            self.require_live()
+            current = _options_zone_policy(self.entry.options.get(ZONE_POLICY)) or _zone_pairs({})
+            merged = _merge_zone_pairs(current, edit)
+            refill = merged["refill"]
+            if refill is not None and refill != current["refill"]:
+                # Same band rule as the CAS path: the refill band must fit the
+                # final effective scale of every tank in this zone.
+                scales = [self.tank_view(tank)["scale_max_m"]
+                          for zone in self.zones for tank in zone["tanks"]]
+                if not scales or any(scale is None or refill[1] > scale for scale in scales):
+                    _invalid()
+            owner = getattr(self.entry, "runtime_data", None)
+            if owner is None or owner.settings is not self or owner.retiring:
+                raise SettingsError("entry_not_loaded")
+            options = dict(self.entry.options)
+            options[ZONE_POLICY] = merged
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+            owner.options = owner.auto.options = self.entry.options
+            owner.zones = self.zones
+            from .sensor import async_reconcile_settings
+
+            await async_reconcile_settings(self.hass, self.entry, self)
 
     async def async_edit_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, generation, authorize):
         """Save one group under the owned topology gate; never accept proof from a form."""

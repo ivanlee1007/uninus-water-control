@@ -32,13 +32,15 @@
           "manage_inventory": "Manage zones & tanks",
           "parameters": "Parameters",
           "automation": "Automatic refill & protection",
-          "migration": "Transfer & status"
+          "migration": "Transfer & status",
+          "zone_parameters": "Zone shared parameters"
         },
         "menu_option_descriptions": {
           "manage_inventory": "Add, rename, or remove zones and tanks",
           "parameters": "Shared zone thresholds and per-tank display scale",
           "automation": "Automatic output policy and independent cutoff verification",
-          "migration": "Transfer status and handoff to the integration store"
+          "migration": "Transfer status and handoff to the integration store",
+          "zone_parameters": "Shared refill and alarm thresholds for this zone"
         }
       },
       "manage_inventory": {

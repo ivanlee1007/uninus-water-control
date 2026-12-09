@@ -32,13 +32,15 @@
           "manage_inventory": "水位清單管理",
           "parameters": "參數設定",
           "automation": "自動補水與保護",
-          "migration": "移轉與狀態"
+          "migration": "移轉與狀態",
+          "zone_parameters": "區域共用參數"
         },
         "menu_option_descriptions": {
           "manage_inventory": "新增、重新命名或移除區域與水箱",
           "parameters": "區域共用門檻與水箱個別量程",
           "automation": "自動輸出策略與獨立關斷保護確認",
-          "migration": "查看移轉狀態，或移轉至整合儲存"
+          "migration": "查看移轉狀態，或移轉至整合儲存",
+          "zone_parameters": "本區共用的補水與告警門檻"
         }
       },
       "manage_inventory": {

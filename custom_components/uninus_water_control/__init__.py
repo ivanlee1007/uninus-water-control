@@ -12,7 +12,9 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .config_api import register
-from .inventory import DOMAIN, inventory, zone_device_info
+from .inventory import (
+    DOMAIN, inventory, is_zone_entry, tank_device_info, tank_subentry_snapshot, zone_device_info,
+)
 from .manual import ACTIONS, ManualController, manual_bindings
 from .services import register as register_services
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
@@ -226,7 +228,11 @@ def _async_remove_legacy_controller_device(hass: HomeAssistant, entry: ConfigEnt
     v0.16.0 created one controller device (identifier (DOMAIN, entry_id)) then
     re-parented every entity onto per-zone devices, leaving it empty. Remove it
     only while no entity — disabled ones included — still references it.
+
+    A zone entry is exempt: its entry-level device IS the zone device.
     """
+    if is_zone_entry(entry):
+        return
     dev_reg = dr.async_get(hass)
     legacy = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
     if legacy is None:
@@ -234,6 +240,51 @@ def _async_remove_legacy_controller_device(hass: HomeAssistant, entry: ConfigEnt
     if er.async_entries_for_device(er.async_get(hass), legacy.id, include_disabled_entities=True):
         return
     dev_reg.async_remove_device(legacy.id)
+
+
+def _async_prune_orphan_tank_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove tank devices orphaned by a deleted tank subentry.
+
+    Core unlinks a deleted subentry's devices but never removes them; the
+    empty shells stay until this sweep. Only devices whose subentry ID is no
+    longer configured and that hold no entity — disabled ones included — are
+    touched, so a device that merely lost its registry rows mid-reload
+    survives until it is really empty.
+    """
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    live = set(entry.subentries)
+    prefix = f"{entry.entry_id}:"
+    for device in list(dev_reg.devices.values()):
+        for domain, ident in device.identifiers:
+            if domain != DOMAIN or not ident.startswith(prefix):
+                continue
+            if ident[len(prefix):] in live:
+                continue
+            if er.async_entries_for_device(ent_reg, device.id, include_disabled_entities=True):
+                continue
+            dev_reg.async_remove_device(device.id)
+            break
+
+
+async def _async_zone_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reconcile a loaded zone entry whose tank subentries or title changed.
+
+    Subentry add/reconfigure/delete mutates the parent entry and fires this
+    listener (the tank subentry flow deliberately does not request a second
+    reload). A changed tank set or title needs a reload so the platforms
+    rebuild with the new inventory and device bindings. Options-only edits
+    carry the same snapshot: entities read the zone policy live and the
+    policy writer reconciles its own projections, so nothing reloads there.
+    """
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None or entry.state is not ConfigEntryState.LOADED:
+        return
+    snapshot = tank_subentry_snapshot(entry)
+    if snapshot == runtime.tank_snapshot:
+        return
+    runtime.tank_snapshot = snapshot
+    hass.config_entries.async_schedule_reload(entry.entry_id)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -255,12 +306,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await runtime.auto.async_initialize()
     entry.runtime_data = runtime
     _zone_version = _integration_version()
+    dev_reg = dr.async_get(hass)
     for _zone in runtime.zones:
-        dr.async_get(hass).async_get_or_create(
+        dev_reg.async_get_or_create(
             config_entry_id=entry.entry_id,
             **zone_device_info(entry, _zone),
             sw_version=_zone_version,
         )
+        if is_zone_entry(entry):
+            # One device per tank subentry. Entities bind the stable subentry
+            # ID, so deleting a tank cleans up exactly its entities and this
+            # device loses its association without touching sibling tanks.
+            for _tank in _zone["tanks"]:
+                dev_reg.async_get_or_create(
+                    config_entry_id=entry.entry_id,
+                    config_subentry_id=_tank["id"],
+                    **tank_device_info(entry, _tank),
+                    sw_version=_zone_version,
+                )
     platforms = [*PLATFORMS, Platform.BUTTON] if runtime.roles else PLATFORMS
     try:
         await hass.config_entries.async_forward_entry_setups(entry, platforms)
@@ -270,6 +333,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.activate()
     runtime.auto.activate()
     _async_remove_legacy_controller_device(hass, entry)
+    if is_zone_entry(entry):
+        # Sweep devices orphaned by an earlier subentry deletion, then start
+        # the reconcile listener. A subentry mutation arriving while this
+        # setup is still in progress is skipped by the listener's state check;
+        # that narrow window only matters for API-driven mutations during a
+        # reload and converges on the next reload.
+        _async_prune_orphan_tank_devices(hass, entry)
+        runtime.tank_snapshot = tank_subentry_snapshot(entry)
+        runtime.zone_update_unsub = entry.add_update_listener(_async_zone_entry_updated)
     # Config-entry setup runs again on a warm reinstall; component setup does
     # not. Repair the collection before reporting the new entry as loaded.
     from homeassistant.components.lovelace.const import LOVELACE_DATA
@@ -298,6 +370,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the sensors and their source listeners before pruning stale rows."""
     runtime = entry.runtime_data
+    # Retire the reconcile listener first: a subentry mutation during unload
+    # must not schedule a reload this unload is still answering.
+    if (unsub := getattr(runtime, "zone_update_unsub", None)) is not None:
+        runtime.zone_update_unsub = None
+        unsub()
     automatic_closed, manual_closed = await asyncio.gather(runtime.auto.async_close(), runtime.async_close())
     if not automatic_closed or not manual_closed:
         # Core has already entered UNLOAD_IN_PROGRESS and a false result is

@@ -16,8 +16,11 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.unit_conversion import DistanceConverter
 
-from .inventory import DOMAIN, Tank, Zone, controller_device_info, inventory, level_source, zone_device_info
-from .settings import IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
+from .inventory import (
+    DOMAIN, Tank, Zone, controller_device_info, inventory, is_zone_entry, level_source, tank_device_info,
+    zone_device_info,
+)
+from .settings import ENTRY, IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
 
 LEVEL_UNITS = (UnitOfLength.METERS, UnitOfLength.CENTIMETERS, UnitOfLength.MILLIMETERS)
 _METRE_SHIFTS = {
@@ -31,18 +34,33 @@ async def async_setup_entry(
     """Expose level and any configured read-only previews."""
     platform = async_get_current_platform()
     entry.runtime_data.settings.platforms[platform.domain] = platform
-    async_add_entities(
-        TankLevel(entry, zone, tank, zone_index, tank_index)
-        for zone_index, zone in enumerate(inventory(entry))
-        for tank_index, tank in enumerate(zone["tanks"])
-    )
-    async_add_entities(ManualStatus(role) for role in entry.runtime_data.roles.values())
-    async_add_entities(
-        RefillPreview(entry, zone, effective)
-        for zone in inventory(entry)
-        for tank in zone["tanks"]
-        if "refill_lower_m" in (effective := entry.runtime_data.settings.with_thresholds(tank))["thresholds"]
-    )
+    # A zone entry binds every tank entity to its stable subentry ID. Core
+    # associates a whole add batch with one subentry, so zone entries add
+    # per tank; legacy entries keep their single unbound batches.
+    zone_entry = is_zone_entry(entry)
+    levels = [(TankLevel(entry, zone, tank, zone_index, tank_index), tank["id"])
+              for zone_index, zone in enumerate(inventory(entry))
+              for tank_index, tank in enumerate(zone["tanks"])]
+    if zone_entry:
+        for entity, tank_id in levels:
+            async_add_entities([entity], config_subentry_id=tank_id)
+    else:
+        async_add_entities([entity for entity, _ in levels])
+    statuses = [(ManualStatus(role), role.tank_id) for role in entry.runtime_data.roles.values()]
+    if zone_entry:
+        for entity, tank_id in statuses:
+            async_add_entities([entity], config_subentry_id=tank_id)
+    else:
+        async_add_entities([entity for entity, _ in statuses])
+    previews = [(RefillPreview(entry, zone, effective), tank["id"])
+                for zone in inventory(entry)
+                for tank in zone["tanks"]
+                if "refill_lower_m" in (effective := entry.runtime_data.settings.with_thresholds(tank))["thresholds"]]
+    if zone_entry:
+        for entity, tank_id in previews:
+            async_add_entities([entity], config_subentry_id=tank_id)
+    else:
+        async_add_entities([entity for entity, _ in previews])
 
 
 class ManualStatus(SensorEntity):
@@ -53,9 +71,12 @@ class ManualStatus(SensorEntity):
 
     def __init__(self, role):
         self._role = role
-        _zone = role.owner.zone_for(role.tank_id)
-        self._attr_device_info = (zone_device_info(role.owner.entry, _zone) if _zone is not None
-                                  else controller_device_info(role.owner.entry))
+        if is_zone_entry(role.owner.entry) and (tank := role.owner.tank_for(role.tank_id)) is not None:
+            self._attr_device_info = tank_device_info(role.owner.entry, tank)
+        else:
+            _zone = role.owner.zone_for(role.tank_id)
+            self._attr_device_info = (zone_device_info(role.owner.entry, _zone) if _zone is not None
+                                      else controller_device_info(role.owner.entry))
         self._attr_icon = "mdi:water-pump" if role.name == "refill" else "mdi:alarm-light"
         self._attr_unique_id = f"{role.tank_id}_{role.name}_status"
         self._attr_translation_key = f"{role.name}_status"
@@ -103,7 +124,8 @@ class TankLevel(SensorEntity):
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, zone_index: int, tank_index: int) -> None:
         """Bind one stable tank identity to its configured source."""
         self._entry = entry
-        self._attr_device_info = zone_device_info(entry, zone)
+        self._attr_device_info = (tank_device_info(entry, tank) if is_zone_entry(entry)
+                                  else zone_device_info(entry, zone))
         self._attr_unique_id = tank["id"]
         self._attr_translation_placeholders = {"zone": zone["name"], "tank": tank["name"]}
         self._attr_extra_state_attributes = {
@@ -294,7 +316,8 @@ class ThresholdEntity(Entity):
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, kind: str) -> None:
         self._entry = entry
-        self._attr_device_info = zone_device_info(entry, zone)
+        self._attr_device_info = (tank_device_info(entry, tank) if is_zone_entry(entry)
+                                  else zone_device_info(entry, zone))
         self._tank = tank
         self._source: str | None = None
         self._attached = False
@@ -469,7 +492,14 @@ async def async_reconcile_settings(hass, entry, settings):
             if row.platform != DOMAIN or row.domain != platform.domain:
                 continue
             obsolete_preview = row.unique_id.endswith(suffixes) and row.unique_id not in upcoming
-            obsolete_level = platform.domain == "sensor" and matches(IDENT, row.unique_id) and row.unique_id not in levels
+            # Tank levels carry the bare tank identity: a legacy UUID hex or,
+            # for zone entries, the subentry's ULID. Suffixed rows (status,
+            # preview) never match either shape.
+            obsolete_level = (
+                platform.domain == "sensor"
+                and (matches(IDENT, row.unique_id) or matches(ENTRY, row.unique_id))
+                and row.unique_id not in levels
+            )
             if obsolete_preview or obsolete_level:
                 if row.entity_id in platform.entities:
                     await platform.async_remove_entity(row.entity_id)
@@ -490,7 +520,16 @@ async def async_reconcile_settings(hass, entry, settings):
             elif entity_id is None or not registry.async_get(entity_id).disabled_by:
                 additions.append(cls(entry, zone, tank))
         if additions:
-            await platform.async_add_entities(additions)
+            if is_zone_entry(entry):
+                # Core binds one add batch to one subentry: group the additions
+                # by their tank so every registry row keeps its stable binding.
+                grouped = {}
+                for entity in additions:
+                    grouped.setdefault(entity._tank["id"], []).append(entity)
+                for tank_id, group in grouped.items():
+                    await platform.async_add_entities(group, config_subentry_id=tank_id)
+            else:
+                await platform.async_add_entities(additions)
     from .number import reconcile_number_entities
     await reconcile_number_entities(hass, entry, settings)
     entry.runtime_data.auto.reconcile()
