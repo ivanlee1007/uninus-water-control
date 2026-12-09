@@ -629,7 +629,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.select("edit_tank", tank_id=self.tank), tank_name="Rebound", level_sensor=replacement)
         self.assertEqual(self.registry.async_get(high).id, row_id)
         self.assertEqual(self.registry.async_get(high).translation_key, "high_level_alarm")
-        self.assertEqual(self.hass.states.get(high).attributes["friendly_name"], "North · Rebound high-level alarm preview")
+        self.assertEqual(self.hass.states.get(high).attributes["friendly_name"], f"{self.entry.title} North · Rebound high-level alarm preview")
         self.assert_state(high, "off")
         self.assertTrue(await self.hass.config_entries.async_reload(self.entry.entry_id))
         await self.hass.async_block_till_done()

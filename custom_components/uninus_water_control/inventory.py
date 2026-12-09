@@ -1,5 +1,6 @@
 """Canonical configuration records; never mutate config entry contents in place."""
 
+from pathlib import Path
 from typing import NotRequired, TypedDict
 from uuid import uuid4
 
@@ -10,6 +11,26 @@ DOMAIN = "uninus_water_control"
 TITLE = "Uninus Water Control"
 DISPLAY_SCALES = "display_scales_m"
 AUTO_REFILL_CUTOFF = "auto_refill_cutoff"
+DEVICE_MANUFACTURER = "UNiNUS"
+DEVICE_MODEL = "Water control"
+
+
+def integration_version() -> str:
+    """Read the shipped integration version from the manifest."""
+    try:
+        return str(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8").split('"version"')[1].split('"')[1])
+    except (IndexError, OSError, ValueError):
+        return "0"
+
+
+def controller_device_info(entry: ConfigEntry) -> dict:
+    """Link every projected entity to this config entry's controller device."""
+    return {
+        "identifiers": {(DOMAIN, entry.entry_id)},
+        "name": entry.title,
+        "manufacturer": DEVICE_MANUFACTURER,
+        "model": DEVICE_MODEL,
+    }
 
 
 class Tank(TypedDict):

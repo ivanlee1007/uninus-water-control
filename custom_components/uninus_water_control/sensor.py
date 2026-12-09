@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.unit_conversion import DistanceConverter
 
-from .inventory import DOMAIN, Tank, Zone, inventory, level_source
+from .inventory import DOMAIN, Tank, Zone, controller_device_info, inventory, level_source
 from .settings import IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
 
 LEVEL_UNITS = (UnitOfLength.METERS, UnitOfLength.CENTIMETERS, UnitOfLength.MILLIMETERS)
@@ -53,6 +53,8 @@ class ManualStatus(SensorEntity):
 
     def __init__(self, role):
         self._role = role
+        self._attr_device_info = controller_device_info(role.owner.entry)
+        self._attr_icon = "mdi:water-pump" if role.name == "refill" else "mdi:alarm-light"
         self._attr_unique_id = f"{role.tank_id}_{role.name}_status"
         self._attr_translation_key = f"{role.name}_status"
         self._attr_translation_placeholders = dict(role.owner.labels_for(role.tank_id))
@@ -92,12 +94,14 @@ class TankLevel(SensorEntity):
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_translation_key = "tank_level"
+    _attr_icon = "mdi:waves"
     _attr_native_value = None
     _attr_available = False
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, zone_index: int, tank_index: int) -> None:
         """Bind one stable tank identity to its configured source."""
         self._entry = entry
+        self._attr_device_info = controller_device_info(entry)
         self._attr_unique_id = tank["id"]
         self._attr_translation_placeholders = {"zone": zone["name"], "tank": tank["name"]}
         self._attr_extra_state_attributes = {
@@ -288,6 +292,7 @@ class ThresholdEntity(Entity):
 
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, kind: str) -> None:
         self._entry = entry
+        self._attr_device_info = controller_device_info(entry)
         self._tank = tank
         self._source: str | None = None
         self._attached = False
@@ -407,6 +412,7 @@ class RefillPreview(ThresholdEntity, SensorEntity):
     """Classify the current level, without inferring any actuator state."""
 
     _attr_device_class = SensorDeviceClass.ENUM
+    _attr_icon = "mdi:eye"
     _attr_options = ["refill_threshold", "between_thresholds", "stop_threshold"]
     _attr_native_value = None
     kind = "refill_preview"

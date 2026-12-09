@@ -212,7 +212,7 @@ async def run(root, entry_id):
                         row = registry.async_get(entity_id)
                         expected_name = f"{zone['name']} · {tank['name']} water level"
                         assert row.original_name == expected_name
-                        assert hass.states.get(entity_id).attributes['friendly_name'] == expected_name
+                        assert hass.states.get(entity_id).attributes['friendly_name'] == f"{entry.title} {expected_name}"
                 manual_row = registry.async_get(registry.async_get_entity_id('sensor', gui.DOMAIN, f"{existing_role.tank_id}_refill_status"))
                 assert manual_row.original_name == '同名區 · Storage refill status'
                 print('NATIVE_TOPOLOGY_NAMES_OK registered rename refreshes real Core names', flush=True)

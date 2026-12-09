@@ -49,7 +49,7 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
             row = registry.async_get(entity_id)
             generated = f'New zone {index} · New tank {index} water level'
             self.assertEqual(state.attributes['uninus_water_dashboard']['tank']['name'], next_tank['name'])
-            self.assertEqual(state.attributes['friendly_name'], custom_name or generated)
+            self.assertEqual(state.attributes['friendly_name'], custom_name or f'{entry.title} {generated}')
             self.assertEqual(row.original_name, generated)
             self.assertEqual(row.name, custom_name)
             self.assertEqual(row.id, identity)
@@ -90,7 +90,7 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
                 row = registry.async_get(rows[ident].entity_id)
                 state = hass.states.get(row.entity_id)
                 generated = f'Renamed zone {index} · Renamed tank {index} {suffix}'
-                self.assertEqual(state.attributes['friendly_name'], custom or generated)
+                self.assertEqual(state.attributes['friendly_name'], custom or f'{entry.title} {generated}')
                 self.assertEqual(row.original_name, generated)
                 self.assertEqual(row.name, custom)
                 self.assertEqual(row.id, before[ident])
@@ -130,7 +130,7 @@ class TestAuditManualNames(IsolatedAsyncioTestCase):
                 state = self.hass.states.get(row.entity_id)
                 action = row.unique_id.rsplit('_', 1)[1]
                 generated = f'Changed zone {index} · Changed tank {index} {suffix[action]}'
-                self.assertEqual(state.attributes['friendly_name'], custom or generated)
+                self.assertEqual(state.attributes['friendly_name'], custom or f'{self.entry.title} {generated}')
                 self.assertEqual(row.original_name, generated)
                 self.assertEqual(row.name, custom)
                 self.assertEqual(row.id, initial.id)

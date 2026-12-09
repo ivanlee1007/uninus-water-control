@@ -1,0 +1,532 @@
+class UninusWaterDashboardEditor extends HTMLElement {
+  #hass;
+  #config;
+  #panes = new Map();
+  #tabs = new Map();
+  #selected = "display";
+  #signature;
+  #configKey;
+  #displaySwitches = new Map();
+  #displayMode;
+  #scaleHassReady = false;
+  #scaleOwner;
+  #scaleEpoch = 0;
+  #scaleFlight;
+  #scaleBaseline;
+  #scaleRows = new Map();
+  #scaleBlocked = false;
+  #settingsAuthority = new SettingsAuthority(() => this.#purgeScales());
+  #scaleNotice;
+  #scaleList;
+  #scaleApply;
+  #scaleReload;
+  #openZones = new Map();
+
+  constructor() {
+    super();
+    const root = this.attachShadow({ mode: "open" });
+    const css = element("style");
+    css.textContent = EDITOR_CSS;
+    const shell = element("div", "settings editor-content");
+    shell.lang = "zh-Hant";
+    const tablist = element("div", "editor-tabs");
+    tablist.setAttribute("role", "tablist");
+    tablist.setAttribute("aria-label", "補水控制卡片設定");
+    shell.append(tablist);
+    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"]];
+    for (const [id, caption] of tabs) {
+      const tab = button();
+      text(tab, caption);
+      tab.id = `editor-tab-${id}`;
+      tab.setAttribute("role", "tab");
+      const pane = element("div", `${id}-pane`);
+      pane.id = `editor-pane-${id}`;
+      pane.tabIndex = 0;
+      pane.setAttribute("role", "tabpanel");
+      pane.setAttribute("aria-labelledby", tab.id);
+      tab.setAttribute("aria-controls", pane.id);
+      tab.addEventListener("click", () => this.#selectTab(id));
+      tab.addEventListener("keydown", (event) => {
+        const i = tabs.findIndex(([key]) => key === id);
+        const n = tabs.length;
+        const destination = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+        if (!Number.isInteger(destination)) return;
+        event.preventDefault();
+        const next = tabs[destination][0];
+        this.#selectTab(next);
+        this.#tabs.get(next).focus();
+      });
+      this.#tabs.set(id, tab);
+      this.#panes.set(id, pane);
+      tablist.append(tab);
+      shell.append(pane);
+    }
+    this.#initScalePane();
+    this.#selectTab("display");
+    root.append(css, shell);
+  }
+
+  setConfig(config) {
+    this.#config = displayConfig(config);
+    this.#configKey = stableConfigKey(this.#config);
+    this.#refreshScaleOwner();
+    this.#render();
+  }
+
+  set hass(value) {
+    this.#hass = value;
+    this.#scaleHassReady = true;
+    this.#settingsAuthority.observe(value, this.isConnected);
+    this.#refreshScaleOwner();
+    this.#render();
+  }
+
+  connectedCallback() {
+    this.#settingsAuthority.connect();
+    this.#refreshScaleOwner();
+    this.#render();
+  }
+
+  disconnectedCallback() {
+    this.#settingsAuthority.disconnect();
+    this.#scaleHassReady = false;
+    this.#selectTab("display");
+  }
+
+  #selectTab(id) {
+    const old = this.#selected;
+    this.#selected = id;
+    for (const [key, tab] of this.#tabs) {
+      const selected = key === id;
+      tab.tabIndex = selected ? 0 : -1;
+      tab.setAttribute("aria-selected", String(selected));
+      this.#panes.get(key).hidden = !selected;
+    }
+    if (old === "scales" && id !== old) this.#purgeScales();
+    if (id === "scales" && old !== id) void this.#loadScales();
+  }
+
+  #initScalePane() {
+    const pane = this.#panes.get("scales");
+    const description = element("p", "note");
+    description.append("留空即清除該桶的量程。");
+    description.append(document.createElement("br"));
+    description.append("套用會立即生效並影響所有卡片，與上方「儲存」分開。");
+    this.#scaleList = element("div");
+    this.#scaleNotice = element("p", "dim scale-status");
+    this.#scaleNotice.setAttribute("role", "status");
+    const actions = element("div", "scale-actions");
+    this.#scaleReload = button();
+    text(this.#scaleReload, "重新讀取量程");
+    this.#scaleReload.addEventListener("click", () => void this.#loadScales());
+    this.#scaleApply = button("apply");
+    text(this.#scaleApply, "套用量程");
+    this.#scaleApply.addEventListener("click", () => void this.#saveScales());
+    actions.append(this.#scaleReload, this.#scaleApply);
+    pane.append(description, this.#scaleList, actions, this.#scaleNotice);
+  }
+
+  #captureScaleOwner() {
+    const h = this.#hass;
+    const authority = [h?.user?.id, h?.user?.is_admin, h?.user?.is_active];
+    const transport = [h?.connection, h?.connection?.connected, this.#scaleHassReady && h?.connected, h?.callWS];
+    const inventory = JSON.stringify(zonesFrom(h?.states ?? {}).map((z) => [z.id, zoneInventoryKey(z)]).sort());
+    return { authority, transport, key: [...authority, ...transport, this.#configKey, inventory] };
+  }
+
+  #scaleAuthorized(owner) {
+    return this.isConnected && this.#selected === "scales" && !!this.#config &&
+      authorizedEditor(owner.authority) && readyTransport(owner.transport) && this.#settingsAuthority.allowed;
+  }
+
+  #refreshScaleOwner() {
+    const owner = this.#captureScaleOwner();
+    if (this.#scaleOwner && owner.key.some((part, i) => part !== this.#scaleOwner.key[i])) this.#purgeScales();
+    this.#scaleOwner = owner;
+    this.#syncScaleControls(owner);
+  }
+
+  #purgeScales() {
+    ++this.#scaleEpoch;
+    this.#scaleBaseline = undefined;
+    this.#scaleBlocked = false;
+    for (const { input, clear } of this.#scaleRows.values()) { input.value = ""; clear.hidden = true; }
+    this.#scaleRows.clear();
+    this.#scaleList.replaceChildren();
+    text(this.#scaleNotice, "");
+    this.#syncScaleControls();
+  }
+
+  #scaleCurrent(flight) {
+    const owner = this.#captureScaleOwner();
+    return this.#scaleFlight === flight && flight.epoch === this.#scaleEpoch && this.#scaleAuthorized(owner) &&
+      flight.key.every((part, i) => part === owner.key[i]);
+  }
+
+  #startScaleFlight() {
+    this.#refreshScaleOwner();
+    if (!this.#scaleAuthorized(this.#scaleOwner) || this.#scaleFlight) return;
+    const flight = { key: this.#scaleOwner.key, epoch: this.#scaleEpoch, callWS: this.#settingsAuthority.transport(this.#hass) };
+    this.#scaleFlight = flight;
+    return flight;
+  }
+
+  #finishScaleFlight(flight) {
+    if (this.#scaleFlight !== flight) return;
+    this.#scaleFlight = undefined;
+    this.#refreshScaleOwner();
+  }
+
+  #scaleChanges() {
+    const changes = [];
+    for (const [id, { input, value }] of this.#scaleRows) {
+      const next = input.value === "" && !input.validity.badInput ? null : input.valueAsNumber;
+      if (next === value) continue;
+      if (next !== null && (!validScale(next) || !writableNumber(next))) return null;
+      changes.push({ id, scale_max_m: next });
+    }
+    return changes;
+  }
+
+  #syncScaleControls(owner = this.#captureScaleOwner()) {
+    const authorized = this.#scaleAuthorized(owner);
+    const idle = authorized && !this.#scaleFlight;
+    const editable = idle && this.#scaleBaseline && !this.#scaleBlocked;
+    this.#scaleReload.disabled = !idle;
+    this.#scaleApply.disabled = !editable || !this.#scaleChanges()?.length;
+    for (const { input, clear } of this.#scaleRows.values()) { input.disabled = !editable; clear.hidden = input.value === ""; }
+    if (this.#selected !== "scales") return;
+    if (!authorized) text(this.#scaleNotice, !this.#settingsAuthority.denied && authorizedEditor(owner.authority) ?
+      "連線後才可讀取及套用量程。" : SETTINGS_MESSAGES.unauthorized);
+    else if (!this.#scaleFlight && !this.#scaleBaseline && !this.#scaleNotice.textContent) {
+      text(this.#scaleNotice, "請重新讀取量程。");
+    }
+  }
+
+  #showScaleRows(dto, entry) {
+    this.#scaleBaseline = { ...dto, entry };
+    this.#scaleBlocked = false;
+    this.#scaleRows.clear();
+    const sections = [];
+    for (const zone of dto.zones) {
+      const group = element("fieldset", "scale-zone");
+      group.dataset.zoneId = zone.id;
+      const legend = element("legend");
+      text(legend, zone.name);
+      group.append(legend);
+      for (const tank of zone.tanks) {
+        const row = element("label", "scale-row");
+        const name = element("span", "name");
+        text(name, tank.name);
+        const input = element("input");
+        input.type = "number";
+        input.step = "any";
+        input.min = "0";
+        input.autocomplete = "off";
+        input.placeholder = "未設定";
+        input.dataset.tankId = tank.id;
+        input.setAttribute("aria-label", `${zone.name} · ${tank.name} 水位顯示量程上限（m）`);
+        input.value = tank.scale_max_m === null ? "" : String(tank.scale_max_m);
+        input.addEventListener("input", () => {
+          if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
+          this.#syncScaleControls();
+          text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
+        });
+        const clear = button();
+        clear.type = "button";
+        clear.className = "clear-btn";
+        clear.hidden = tank.scale_max_m === null;
+        clear.setAttribute("aria-label", `清除 ${tank.name} 量程`);
+        text(clear, "×");
+        clear.addEventListener("click", () => {
+          if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
+          input.value = "";
+          this.#syncScaleControls();
+          text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
+        });
+        const unit = element("span", "scale-unit");
+        text(unit, "m");
+        row.append(name, input, clear, unit);
+        group.append(row);
+        this.#scaleRows.set(tank.id, { input, clear, value: tank.scale_max_m });
+      }
+      sections.push(group);
+    }
+    this.#scaleList.replaceChildren(...sections);
+    this.#syncScaleControls();
+  }
+
+  async #loadScales() {
+    this.#refreshScaleOwner();
+    if (!this.#scaleAuthorized(this.#scaleOwner) || this.#scaleFlight) return;
+    this.#purgeScales();
+    const flight = this.#startScaleFlight();
+    if (!flight) return;
+    text(this.#scaleNotice, "正在讀取量程…");
+    this.#syncScaleControls();
+    try {
+      const entry = await discoverSettingsEntry(flight.callWS);
+      if (!this.#scaleCurrent(flight)) return;
+      const dto = await getSettings(flight.callWS, entry);
+      if (!this.#scaleCurrent(flight)) return;
+      this.#showScaleRows(dto, entry);
+      text(this.#scaleNotice, this.#scaleRows.size ? "" : "沒有可設定量程的水桶。");
+    } catch (error) {
+      if (this.#scaleCurrent(flight)) text(this.#scaleNotice, settingsMessage(error, "無法讀取量程；請重新讀取。"));
+    } finally {
+      this.#finishScaleFlight(flight);
+    }
+  }
+
+  async #saveScales() {
+    this.#refreshScaleOwner();
+    const baseline = this.#scaleBaseline;
+    const tanks = this.#scaleChanges();
+    if (!baseline || this.#scaleBlocked || !tanks?.length) return;
+    const flight = this.#startScaleFlight();
+    if (!flight) return;
+    const current = () => this.#scaleCurrent(flight);
+    text(this.#scaleNotice, "正在套用量程並重新讀回…");
+    this.#syncScaleControls();
+    try {
+      const entry = await discoverSettingsEntry(flight.callWS);
+      if (!current()) return;
+      if (entry !== baseline.entry) throw settingsError("scope_changed");
+      const readback = await applySettings(flight.callWS, entry, baseline, { tanks }, current);
+      if (!current()) return;
+      const expected = new Map(tanks.map((row) => [row.id, row.scale_max_m]));
+      const zones = baseline.zones.map((zone) => ({ ...zone, tanks: zone.tanks.map((row) =>
+        expected.has(row.id) ? { ...row, scale_max_m: expected.get(row.id) } : row) }));
+      if (!sameJson(zones, readback.zones) || readback.source_snapshot !== baseline.source_snapshot) {
+        throw settingsError("readback_required");
+      }
+      this.#showScaleRows(readback, entry);
+      text(this.#scaleNotice, "已套用並重新讀回確認。");
+    } catch (error) {
+      if (!current()) return;
+      if (["scope_changed", "entry_not_loaded", "ambiguous_entry"].includes(error?.code)) this.#purgeScales();
+      this.#scaleBlocked = true;
+      text(this.#scaleNotice, settingsMessage(error, "無法確認量程是否已套用；請重新讀取並核對。"));
+    } finally {
+      this.#finishScaleFlight(flight);
+    }
+  }
+
+  #change(key, value) {
+    this.#config = { ...this.#config, [key]: value };
+    this.#configKey = stableConfigKey(this.#config);
+    this.#refreshScaleOwner();
+    this.#render();
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: structuredClone(this.#config) }, bubbles: true, composed: true }));
+  }
+
+  #render() {
+    if (!this.#config) return;
+    const states = this.#hass?.states ?? {};
+    const zones = zonesFrom(states);
+    const manual = manualFrom(states);
+    const inventoryState = zones.flatMap((zone) => zone.tanks.map((tank) => !!depthFrom(states[tank.entity])));
+    const signature = JSON.stringify([zones, [...manual].map(([id, roles]) => [id, [...roles].map(([role, actions]) =>
+      [role, !!actions.get("status")])]), inventoryState, this.#configKey, this.#hass?.user?.is_admin]);
+    if (signature === this.#signature) return;
+    this.#signature = signature;
+    this.#renderDisplay(zones, states, manual);
+  }
+
+  #initDisplayOptions() {
+    const displayCard = element("section", "editor-section");
+    const switchRow = (key, label, defaultChecked) => {
+      const row = element("div", "row");
+      const caption = element("p", "lbl");
+      text(caption, label);
+      const control = nativeSwitch(label);
+      this.#displaySwitches.set(key, { control, defaultChecked });
+      wireSwitch(control, (checked) => {
+        if (this.isConnected && checked !== (this.#config[key] ?? defaultChecked)) this.#change(key, checked);
+      });
+      row.append(caption, control);
+      return row;
+    };
+    const modeRow = element("div", "row");
+    const modeLabels = element("div");
+    const modeLabel = element("p", "lbl");
+    text(modeLabel, "顯示模式");
+    const modeHint = element("p", "hint");
+    text(modeHint, "只影響本卡片的呈現，不改整合設定或任何控制；門檻標記顯示於細型卡片的水位表。");
+    modeLabels.append(modeLabel, modeHint);
+    modeRow.append(modeLabels);
+    this.#displayMode = nativeSegmented([
+      ["thin", "細型卡片"],
+      ["dense", "濃縮面板"],
+    ], this.#config.display_mode, (mode) => this.#change("display_mode", mode), "卡片顯示模式");
+    modeRow.append(this.#displayMode);
+    displayCard.append(switchRow("show_details", "顯示詳細狀態", false), modeRow);
+    for (const { key, label } of REFILL_MARKERS) {
+      displayCard.append(switchRow(key, label, true));
+    }
+    this.#panes.get("display").append(displayCard);
+  }
+
+  #renderDisplay(zones, states, manual) {
+    const focus = this.shadowRoot.activeElement;
+    const focusKey = focus?.dataset.editorFocus;
+    // A native switch may render its focus target asynchronously. Keep it
+    // mounted through edits and HA config echoes; never refocus a new switch.
+    if (!this.#displayMode) this.#initDisplayOptions();
+    for (const [key, { control, defaultChecked }] of this.#displaySwitches) {
+      syncSwitch(control, this.#config[key] ?? defaultChecked);
+    }
+    for (const choice of this.#displayMode.children) {
+      choice.setAttribute("aria-checked", String(choice.dataset.value === this.#config.display_mode));
+    }
+
+    const note = element("p", "note");
+    note.append("未選區域或水桶代表顯示全部。");
+    note.append(document.createElement("br"));
+    note.append("顯示範圍用上方「儲存」保存；各區共用門檻請在卡片上調整。");
+
+    const rangeCard = element("section", "editor-section");
+    rangeCard.append(note);
+    if (zones.length === 0) {
+      const empty = element("p", "empty-state");
+      text(empty, "目前無可讀水桶。");
+      rangeCard.append(empty);
+    }
+    for (const [zi, zone] of zones.entries()) {
+      const zonesSelected = this.#config.zone_ids.length > 0;
+      const zoneSelected = this.#config.zone_ids.includes(zone.id);
+      const tankCount = zone.tanks.length;
+      const tankSel = zone.tanks.filter((tank) => this.#config.tank_ids.includes(tank.id)).length;
+      const badgeClass = zoneSelected ? "all" : "";
+      const badge = !zonesSelected ? "全部顯示" : !zoneSelected ? "已隱藏" :
+        `已顯示 ${tankSel === 0 || tankSel === tankCount ? tankCount : tankSel}／${tankCount} 桶`;
+      const accordion = element("section", "accordion zone-accordion");
+      accordion.dataset.zoneId = zone.id;
+      const head = accordionHeader(zone.name, badge, badgeClass);
+      head.dataset.editorFocus = `group:${zone.id}`;
+      const body = element("div", "acc-body");
+      const zoneCheck = element("label", "zone-check");
+      const zoneBox = element("input");
+      zoneBox.type = "checkbox";
+      zoneBox.checked = zoneSelected;
+      zoneBox.indeterminate = zoneSelected && tankSel > 0 && tankSel < tankCount;
+      zoneBox.setAttribute("aria-label", zone.name);
+      zoneBox.dataset.editorFocus = `zone:${zone.id}`;
+      zoneBox.addEventListener("change", () => {
+        const ids = this.#config.zone_ids.filter(id => id !== zone.id);
+        if (zoneBox.checked) ids.push(zone.id);
+        this.#change("zone_ids", ids);
+      });
+      const zoneLabel = element("span", "zone-state");
+      text(zoneLabel, zoneSelected ?
+        (tankSel === 0 ? "顯示整區" : tankSel === tankCount ? "顯示全部桶" : "已顯示部分桶") : "顯示此區");
+      zoneCheck.append(zoneBox, zoneLabel);
+      body.append(zoneCheck);
+      const list = element("div", zoneSelected ? "tank-list" : "tank-list dimmed");
+      for (const tank of zone.tanks) {
+        const row = element("label", "chk-row");
+        const box = element("input");
+        box.type = "checkbox";
+        box.setAttribute("aria-label", `${zone.name} · ${tank.name}`);
+        box.checked = this.#config.tank_ids.includes(tank.id);
+        box.dataset.editorFocus = `tank:${tank.id}`;
+        box.addEventListener("change", () => {
+          const ids = this.#config.tank_ids.filter(id => id !== tank.id);
+          if (box.checked) ids.push(tank.id);
+          this.#change("tank_ids", ids);
+        });
+        const rowName = element("span", "tank-name");
+        text(rowName, tank.name);
+        row.append(box, rowName);
+        list.append(row);
+      }
+      body.append(list);
+      accordion.append(head, body);
+      const open = this.#openZones.get(zone.id) ?? (zi === 0);
+      setPanelState(accordion, open);
+      wireAccordion(accordion, (state) => this.#openZones.set(zone.id, state));
+      rangeCard.append(accordion);
+    }
+    for (const id of this.#config.zone_ids.filter(id => !zones.some(zone => zone.id === id))) {
+      const offline = element("p", "hint-line");
+      text(offline, `目前無法讀取 · ${id}`);
+      rangeCard.append(offline);
+    }
+    const inventoryCard = this.#renderInventory(zones, states, manual);
+
+    this.#panes.get("scope").replaceChildren(rangeCard);
+    this.#panes.get("inventory").replaceChildren(inventoryCard);
+    if (focusKey) {
+      const replacement = [...this.#panes.get(this.#selected).querySelectorAll("[data-editor-focus]")]
+        .find((node) => node.dataset.editorFocus === focusKey);
+      (replacement ?? this.#tabs.get(this.#selected)).focus({ preventScroll: true });
+    }
+  }
+
+  #renderInventory(zones, states, manual) {
+    const card = element("section", "editor-section");
+    const help = element("p", "dim inv-help");
+    text(help, "此處列出可讀取的水桶與手動控制。若要新增、改名或變更綁定，在整合的「設定」選單選擇對應的區域或水桶操作。");
+    card.append(help);
+    const statusCell = (ok, label) => {
+      const cell = element("td");
+      const mark = element("span", "cell");
+      const dot = element("span", ok ? "dot ok" : "dot");
+      mark.append(dot, " ", label);
+      cell.append(mark);
+      return cell;
+    };
+    for (const zone of zones) {
+      const zoneSection = element("section", "inv-zone");
+      zoneSection.dataset.zoneId = zone.id;
+      const zoneHead = element("p", "inv-zone-head");
+      zoneHead.append(zone.name, " ");
+      const count = element("span", "inv-count");
+      text(count, `· ${zone.tanks.length} 桶`);
+      zoneHead.append(count);
+      zoneSection.append(zoneHead);
+      const table = element("table", "inv-table");
+      const colgroup = document.createElement("colgroup");
+      colgroup.append(element("col", "c-name"), element("col", "c-st"), element("col", "c-st"), element("col"));
+      const headRow = document.createElement("tr");
+      for (const caption of ["桶", "水位感測", "補水輸出", "告警輸出"]) {
+        const th = document.createElement("th");
+        text(th, caption);
+        headRow.append(th);
+      }
+      table.append(colgroup, headRow);
+      const tbody = document.createElement("tbody");
+      const anyControlled = zone.tanks.some((tank) => ROLES.some((role) => manual.get(tank.id)?.get(role)?.get("status")));
+      for (const tank of zone.tanks) {
+        const row = element("tr", "inv-tank");
+        const name = element("td", "name");
+        text(name, tank.name);
+        row.append(name);
+        row.append(statusCell(!!depthFrom(states[tank.entity]), depthFrom(states[tank.entity]) ? "有讀值" : "無可用讀值"));
+        for (const role of ROLES) {
+          const controlled = !!manual.get(tank.id)?.get(role)?.get("status");
+          row.append(statusCell(controlled, controlled ? "受控" : "未提供"));
+        }
+        tbody.append(row);
+      }
+      table.append(tbody);
+      zoneSection.append(table);
+      if (!anyControlled) {
+        const summary = element("p", "inv-summary");
+        text(summary, "此區未提供手動控制按鈕。");
+        zoneSection.append(summary);
+      }
+      card.append(zoneSection);
+    }
+    const link = element("a", "options-link");
+    link.href = OPTIONS_PATH;
+    link.hidden = this.#hass?.user?.is_admin !== true;
+    const arrow = element("span");
+    arrow.setAttribute("aria-hidden", "true");
+    text(arrow, " →");
+    link.append("前往整合設定：區域與水桶", arrow);
+    card.append(link);
+    return card;
+  }
+}
+

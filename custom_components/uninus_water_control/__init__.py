@@ -9,11 +9,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .config_api import register
-from .inventory import DOMAIN, inventory
+from .inventory import DOMAIN, controller_device_info, inventory
 from .manual import ACTIONS, ManualController, manual_bindings
+from .services import register as register_services
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
 from .topology_lifecycle import MARK, VERSION
 
@@ -36,6 +37,7 @@ def _integration_version() -> str:
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Expose the single public module and its dashboard resource."""
     register(hass)
+    register_services(hass)
     if hass.http is not None:
         from aiohttp import web
         from homeassistant.helpers.http import HomeAssistantView
@@ -232,6 +234,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                    "Use the independent device cutoff; restore the matching backup before restarting.")
         raise ConfigEntryError(message, translation_domain=DOMAIN, translation_key=str(err)) from None
     _async_prune_levels(hass, entry, settings)
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        **controller_device_info(entry),
+        sw_version=_integration_version(),
+    )
     runtime = ManualController(hass, entry, settings)
     runtime.auto = AutoController(hass, entry, settings, runtime)
     await runtime.auto.async_initialize()

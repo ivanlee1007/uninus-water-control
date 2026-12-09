@@ -1,0 +1,6 @@
+get_status:
+  name: Get status
+  description: >-
+    Return a read-only snapshot of the configured zones and tanks, automatic
+    modes, manual role phases and shared alarm groups. Callers must request a
+    response. This service never actuates an output.

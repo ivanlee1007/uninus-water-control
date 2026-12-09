@@ -6,8 +6,11 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from homeassistant.helpers.entity_platform import async_get_current_platform
 
+from .inventory import controller_device_info
 from .manual import ACTIONS
 from .settings import SettingsError
+
+_BUTTON_ICONS = {"start": "mdi:play", "stop": "mdi:stop", "reset": "mdi:refresh"}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -23,6 +26,8 @@ class ManualButton(ButtonEntity):
     def __init__(self, role, action):
         self._role = role
         self._action = action
+        self._attr_device_info = controller_device_info(role.owner.entry)
+        self._attr_icon = _BUTTON_ICONS[action]
         self._attr_unique_id = f"{role.tank_id}_{role.name}_{action}"
         self._attr_translation_key = f"{role.name}_{action}"
         self._attr_translation_placeholders = dict(role.owner.labels_for(role.tank_id))

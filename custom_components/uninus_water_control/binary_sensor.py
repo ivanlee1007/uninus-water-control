@@ -48,12 +48,14 @@ class LevelAlarm(ThresholdEntity, BinarySensorEntity):
 
 class LowLevelAlarm(LevelAlarm):
     kind = ALARM_ENTITY_KINDS["alarm"]
+    _attr_icon = "mdi:arrow-down-bold"
     _policy_keys = (ALARM_THRESHOLDS["alarm"],)
     _qualifies = staticmethod(lt)
 
 
 class HighLevelAlarm(LevelAlarm):
     kind = ALARM_ENTITY_KINDS["high_alarm"]
+    _attr_icon = "mdi:arrow-up-bold"
     _policy_keys = (ALARM_THRESHOLDS["high_alarm"],)
     _qualifies = staticmethod(gt)
 
