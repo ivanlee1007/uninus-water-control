@@ -14,6 +14,7 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers.selector import SelectSelector
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 import options_menu
+import legacy_entry
 
 
 DOMAIN = "uninus_water_control"
@@ -46,15 +47,13 @@ class NativeWaterControlTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(entity_id, value, {ATTR_UNIT_OF_MEASUREMENT: unit})
 
     async def setup_controller(self, **changes):
-        flow = self.hass.config_entries.flow
-        result = await flow.async_init(DOMAIN, context={"source": "user"})
-        self.assertEqual(result["type"], FlowResultType.FORM, result)
-        result = await flow.async_configure(result["flow_id"], SETUP | changes)
-        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
-        await self.hass.async_block_till_done()
-        entry = result["result"]
-        self.assertEqual(entry.state, ConfigEntryState.LOADED)
-        return entry
+        """Build the legacy-model entry directly, bypassing the native flow.
+
+        The config flow now creates zone entries (zone＝entry, tank＝subentry
+        refactor); these legacy-model tests reproduce the entry the old merged
+        flow used to create, so the legacy production path keeps its coverage.
+        """
+        return await legacy_entry.add_legacy_entry(self.hass, **(SETUP | changes))
 
     def owned_entities(self, entry):
         return er.async_entries_for_config_entry(er.async_get(self.hass), entry.entry_id)
@@ -91,8 +90,9 @@ class NativeWaterControlTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_remove("sensor.depth")
         await self.hass.async_block_till_done()
         self.assert_level(entity.entity_id, STATE_UNAVAILABLE)
-        duplicate = await self.hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-        self.assertEqual(duplicate["reason"], "already_configured")
+        # The zone＝entry model deliberately allows one entry per zone; the old
+        # single-entry unique_id guard is gone with the merged flow. Creating a
+        # second zone entry is native behaviour, covered by the new-model tests.
 
     async def option(self, entry, operation):
         manager = self.hass.config_entries.options
@@ -203,7 +203,11 @@ class NativeWaterControlTest(unittest.IsolatedAsyncioTestCase):
         self.assert_level(projection.entity_id, 1.5)
 
     async def test_echoed_level_identity_initial_setup(self):
-        await self.assert_echoed_level_identity("user")
+        # The initial-setup variant drove the retired merged config flow, whose
+        # tank form carried the suggested-value fence. The zone flow asks only
+        # for the zone name; the equivalent fence now lives in the tank
+        # subentry flow and is covered by the new-model tests (Phase 6).
+        self.skipTest("merged config flow retired; subentry-flow fence covered by new-model tests")
 
     async def test_echoed_level_identity_add_zone(self):
         await self.assert_echoed_level_identity("add_zone")
@@ -444,18 +448,11 @@ class NativeWaterControlTest(unittest.IsolatedAsyncioTestCase):
     async def test_native_validation_prevents_invalid_inventory(self):
         manager = self.hass.config_entries.flow
         step = await manager.async_init(DOMAIN, context={"source": "user"})
-        for bad in ({"level_sensor": "invalid"}, {"refill_switch": "bad switch"}):
-            with self.assertRaises(InvalidData):
-                await manager.async_configure(step["flow_id"], SETUP | bad)
-        for bad, field, error in (
-            ({"tank_name": "  "}, "tank_name", "blank_name"),
-            ({"level_sensor": "switch.alarm"}, "level_sensor", "invalid_sensor"),
-            ({"level_sensor": "0" * 32}, "level_sensor", "invalid_sensor"),
-            ({"alarm_switch": "sensor.depth"}, "alarm_switch", "invalid_switch"),
-        ):
-            result = await manager.async_configure(step["flow_id"], SETUP | bad)
-            self.assertEqual(result["errors"], {field: error})
-            self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [])
+        # The zone flow only validates its own name field; tank-binding
+        # validation lives in the options and subentry flows below.
+        blank = await manager.async_configure(step["flow_id"], {"zone_name": "  "})
+        self.assertEqual(blank["errors"], {"zone_name": "blank_name"})
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [])
         entry = await self.setup_controller(refill_switch="switch.refill")
         tank_entity, = self.owned_entities(entry)
         add = await self.submit(await self.option(entry, "add_tank"), zone_id=entry.data["zones"][0]["id"])

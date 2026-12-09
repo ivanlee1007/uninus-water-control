@@ -8,6 +8,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 import test_dashboard_projection as projection
 import test_native_manual_lifecycle as lifecycle
+import legacy_entry
 from unittest import IsolatedAsyncioTestCase
 
 
@@ -21,10 +22,9 @@ class TestAuditEntityNames(projection.DashboardProjectionTest):
         registry = er.async_get(hass)
         source = registry.async_get_or_create('sensor', 'audit_probe', 'depth')
         hass.states.async_set(source.entity_id, '125', {'unit_of_measurement': 'cm'})
-        flow = hass.config_entries.flow
-        form = await flow.async_init(projection.DOMAIN, context={'source': 'user'})
-        entry = (await self.save(hass, flow, form, zone_name='Old zone', tank_name='Old tank',
-                                 level_sensor=source.entity_id))['result']
+        # Legacy-model entry built directly; the native flow creates zone entries.
+        entry = await legacy_entry.add_legacy_entry(
+            hass, zone_name='Old zone', tank_name='Old tank', level_sensor=source.entity_id)
         module = import_module('custom_components.uninus_water_control.sensor')
         self.assertEqual(Path(module.__file__).resolve(), self.integration / 'sensor.py')
         zone = entry.data['zones'][0]

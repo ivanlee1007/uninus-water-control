@@ -18,6 +18,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 from homeassistant.setup import async_setup_component
 import options_menu
+import legacy_entry
 
 
 DOMAIN = "uninus_water_control"
@@ -171,9 +172,8 @@ class DashboardProjectionTest(unittest.IsolatedAsyncioTestCase):
             "refill_switch": "switch.refill",
             "alarm_switch": "switch.alarm",
         }
-        flow = hass.config_entries.flow
-        form = await flow.async_init(DOMAIN, context={"source": "user"})
-        entry = (await self.save(hass, flow, form, **fields))["result"]
+        # Legacy-model entry built directly; the native flow creates zone entries.
+        entry = await legacy_entry.add_legacy_entry(hass, **fields)
         self.assertIs(entry.state, ConfigEntryState.LOADED)
         options = hass.config_entries.options
         # Keep duplicate labels, not newly shared private sources/outputs.

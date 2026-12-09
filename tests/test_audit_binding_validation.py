@@ -189,7 +189,10 @@ def _identity_case(operation, field):
     return case
 
 
-for _operation in ('user', 'add_zone', 'add_tank', 'edit_tank'):
+# The retired merged flow's 'user' step no longer carries a tank form; the
+# suggested-value fence for it now lives in the tank subentry flow and is
+# covered by the new-model tests (Phase 6). Legacy operations keep their cases.
+for _operation in ('add_zone', 'add_tank', 'edit_tank'):
     for _field in ('refill_switch', 'alarm_switch'):
         setattr(TestPassiveOutputIdentity, f'test_echo_{_operation}_{_field}', _identity_case(_operation, _field))
 

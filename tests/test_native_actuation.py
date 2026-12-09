@@ -19,6 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
 
 import options_menu
+import legacy_entry
 from water_settings_ws import compare, settings_client
 
 DOMAIN = "uninus_water_control"
@@ -89,23 +90,16 @@ class NativeActuationTest(unittest.IsolatedAsyncioTestCase):
             self.hass.states.async_set(entity, value)
 
     async def configure(self, **options):
-        manager = self.hass.config_entries.flow
-        form = await manager.async_init(DOMAIN, context={"source": "user"})
-        result = await manager.async_configure(
-            form["flow_id"],
-            {
-                "zone_name": "Test zone",
-                "tank_name": "Test tank",
-                "level_sensor": self.depth,
-                "refill_switch": self.refill,
-                "alarm_switch": self.alarm,
-            },
+        # Legacy-model entry built directly; the native flow creates zone entries.
+        self.entry = await legacy_entry.add_legacy_entry(
+            self.hass,
+            zone_name="Test zone",
+            tank_name="Test tank",
+            level_sensor=self.depth,
+            refill_switch=self.refill,
+            alarm_switch=self.alarm,
         )
-        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
-        self.entry = result["result"]
         self.tank = self.entry.data["zones"][0]["tanks"][0]["id"]
-        await self.hass.async_block_till_done()
-        self.assertEqual(self.entry.state, ConfigEntryState.LOADED)
         if options:
             result = await self.submit_tank(**options)
             self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)

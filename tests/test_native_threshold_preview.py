@@ -22,7 +22,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
 import options_menu
-
+import legacy_entry
 
 from water_settings_ws import compare, settings_client
 
@@ -77,15 +77,12 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.boot()
         self.probe = self.register_probe("primary", "depth")
         self.set_depth("125", "cm")
-        flow = self.hass.config_entries.flow
-        result = await flow.async_init(DOMAIN, context={"source": "user"})
-        result = await flow.async_configure(result["flow_id"], {
-            "zone_name": "North", "tank_name": "Storage", "level_sensor": self.probe,
-            "refill_switch": "switch.synthetic_refill", "alarm_switch": "switch.synthetic_alarm",
-        })
-        self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
-        await self.hass.async_block_till_done()
-        self.entry = result["result"]
+        # Legacy-model entry built directly; the native flow creates zone entries.
+        self.entry = await legacy_entry.add_legacy_entry(
+            self.hass,
+            zone_name="North", tank_name="Storage", level_sensor=self.probe,
+            refill_switch="switch.synthetic_refill", alarm_switch="switch.synthetic_alarm",
+        )
         self.zone, = self.entry.data["zones"]
         self.tank = self.zone["tanks"][0]["id"]
 
