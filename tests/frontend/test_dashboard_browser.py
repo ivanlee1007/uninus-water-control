@@ -1319,7 +1319,7 @@ def test_editor_display_mode_segmented_emits_card_config(browser_page):
     }""")
     page.evaluate("document.getElementById('area').remove(); editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
     assert page.evaluate("events[0]") == {"type": "custom:uninus-water-dashboard", "display_mode": "dense",
-        "show_details": False, "zone_ids": [], "tank_ids": []}
+        "show_details": False, "zone_ids": [], "tank_ids": [], "tank_order": []}
     # Re-selecting the current mode emits nothing.
     page.evaluate("editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
     assert page.evaluate("events.length") == 1
@@ -1347,7 +1347,9 @@ def test_editor_has_no_nested_card_frames_but_keeps_scope_controls(browser_page)
         "rows => rows.length === 2 && rows.every(row => getComputedStyle(row).borderTopWidth === '0px')"
     )
     editor.get_by_role("tab", name="顯示範圍", exact=True).click()
-    scope = editor.get_by_role("button", name="Water zone", exact=False)
+    # Target the zone accordion header structurally: the tank-order move buttons
+    # also carry the zone name in their aria-label, so a name match is ambiguous.
+    scope = editor.locator(".acc-head")
     scope.click()
     assert editor.get_by_role("checkbox", name="Water zone · Tank 1", exact=True).is_hidden()
     scope.click()

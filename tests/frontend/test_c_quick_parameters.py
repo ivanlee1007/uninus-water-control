@@ -20,7 +20,8 @@ def test_lovelace_editor_emits_display_config_only(browser_page):
     page.get_by_role('checkbox', name='Water zone', exact=True).check(force=True)
     events = page.evaluate("activity.events.filter(e => e[0] === 'config-changed')")
     assert events[-1][1]['config'] == {'type': 'custom:uninus-water-dashboard', 'show_details': True,
-                                     'zone_ids': ['0' * 31 + '1'], 'tank_ids': [], 'display_mode': 'thin'}
+                                     'zone_ids': ['0' * 31 + '1'], 'tank_ids': [], 'tank_order': [],
+                                     'display_mode': 'thin'}
     assert page.evaluate('wire') == []
 
 

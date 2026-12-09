@@ -205,6 +205,18 @@ function previewsFrom(states) {
 
 const byIndex = (a, b) => a.index - b.index;
 
+// Configured display order (card config tank_order): listed tanks keep their list
+// position; unlisted tanks fall back to the stable topology index order behind them.
+const orderFirst = (list) => (a, b) => {
+  const pa = list.indexOf(a.id);
+  const pb = list.indexOf(b.id);
+  if (pa === -1 && pb === -1) return 0;
+  if (pa === -1) return 1;
+  if (pb === -1) return -1;
+  return pa - pb;
+};
+const sortedByOrder = (tanks, order) => (order?.length ? tanks.slice().sort(orderFirst(order)) : tanks.slice());
+
 function validSlot(slot) {
   return validInventoryId(slot?.id) &&
     typeof slot.name === "string" && Number.isSafeInteger(slot.index) && slot.index >= 0;

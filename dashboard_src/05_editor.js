@@ -324,6 +324,8 @@ class UninusWaterDashboardEditor extends HTMLElement {
     if (!this.#config) return;
     const states = this.#hass?.states ?? {};
     const zones = zonesFrom(states);
+    // The scope list and inventory follow the same configured tank order as the card.
+    for (const zone of zones) zone.tanks = sortedByOrder(zone.tanks, this.#config.tank_order);
     const manual = manualFrom(states);
     const inventoryState = zones.flatMap((zone) => zone.tanks.map((tank) => !!depthFrom(states[tank.entity])));
     const signature = JSON.stringify([zones, [...manual].map(([id, roles]) => [id, [...roles].map(([role, actions]) =>
@@ -423,8 +425,9 @@ class UninusWaterDashboardEditor extends HTMLElement {
       zoneCheck.append(zoneBox, zoneLabel);
       body.append(zoneCheck);
       const list = element("div", zoneSelected ? "tank-list" : "tank-list dimmed");
-      for (const tank of zone.tanks) {
-        const row = element("label", "chk-row");
+      for (const [pos, tank] of zone.tanks.entries()) {
+        const row = element("div", "chk-row");
+        const label = element("label", "chk-label");
         const box = element("input");
         box.type = "checkbox";
         box.setAttribute("aria-label", `${zone.name} · ${tank.name}`);
@@ -437,7 +440,15 @@ class UninusWaterDashboardEditor extends HTMLElement {
         });
         const rowName = element("span", "tank-name");
         text(rowName, tank.name);
-        row.append(box, rowName);
+        label.append(box, rowName);
+        const moves = element("div", "row-moves");
+        moves.append(
+          this.#moveButton("↑", `將『${zone.name} · ${tank.name}』上移`, pos === 0,
+            () => this.#moveTank(zone.id, tank.id, -1), `tank:${tank.id}:up`),
+          this.#moveButton("↓", `將『${zone.name} · ${tank.name}』下移`, pos === zone.tanks.length - 1,
+            () => this.#moveTank(zone.id, tank.id, 1), `tank:${tank.id}:down`),
+        );
+        row.append(label, moves);
         list.append(row);
       }
       body.append(list);
@@ -452,6 +463,12 @@ class UninusWaterDashboardEditor extends HTMLElement {
       text(offline, `目前無法讀取 · ${id}`);
       rangeCard.append(offline);
     }
+    const reset = button("order-reset");
+    text(reset, "重設為預設順序");
+    reset.disabled = !this.#config.tank_order.length;
+    reset.dataset.editorFocus = "order:reset";
+    reset.addEventListener("click", () => this.#change("tank_order", []));
+    rangeCard.append(reset);
     const inventoryCard = this.#renderInventory(zones, states, manual);
 
     this.#panes.get("scope").replaceChildren(rangeCard);
@@ -459,8 +476,38 @@ class UninusWaterDashboardEditor extends HTMLElement {
     if (focusKey) {
       const replacement = [...this.#panes.get(this.#selected).querySelectorAll("[data-editor-focus]")]
         .find((node) => node.dataset.editorFocus === focusKey);
-      (replacement ?? this.#tabs.get(this.#selected)).focus({ preventScroll: true });
+      // A move button may be disabled after the rebuild (zone edge); never focus a dead control.
+      if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+      else this.#tabs.get(this.#selected).focus({ preventScroll: true });
     }
+  }
+
+  #moveButton(glyph, aria, disabled, onClick, focusKey) {
+    const btn = button("move-btn");
+    text(btn, glyph);
+    btn.setAttribute("aria-label", aria);
+    btn.disabled = disabled;
+    btn.dataset.editorFocus = focusKey;
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  // Canonical rebuild: the order list is each zone's tanks concatenated in display
+  // order. A move swaps inside one zone's segment only, so tanks never cross zones.
+  #moveTank(zoneId, tankId, delta) {
+    const zones = zonesFrom(this.#hass?.states ?? {});
+    const order = this.#config.tank_order;
+    const idsOf = (zone) => sortedByOrder(zone.tanks, order).map((tank) => tank.id);
+    const target = zones.find((zone) => zone.id === zoneId);
+    if (!target) return;
+    const segment = idsOf(target);
+    const from = segment.indexOf(tankId);
+    const to = from + delta;
+    if (from === -1 || to < 0 || to >= segment.length) return;
+    [segment[from], segment[to]] = [segment[to], segment[from]];
+    const next = [];
+    for (const zone of zones) next.push(...(zone.id === zoneId ? segment : idsOf(zone)));
+    this.#change("tank_order", next);
   }
 
   #renderInventory(zones, states, manual) {

@@ -1075,7 +1075,8 @@ class UninusWaterDashboard extends HTMLElement {
   #displayZones(states) {
     const config = this.#config;
     return zonesFrom(states).filter(zone => !config.zone_ids.length || config.zone_ids.includes(zone.id)).map(zone => ({
-      ...zone, tanks: zone.tanks.filter(tank => !config.tank_ids.length || config.tank_ids.includes(tank.id)),
+      ...zone,
+      tanks: sortedByOrder(zone.tanks.filter(tank => !config.tank_ids.length || config.tank_ids.includes(tank.id)), config.tank_order),
     })).filter(zone => zone.tanks.length);
   }
 
@@ -1586,6 +1587,16 @@ const EDITOR_CSS = `
   .chk-row { display:flex; align-items:center; gap:10px; padding:6px 0; font-size:13px; }
   .chk-row + .chk-row { border-top:1px dashed #eef3f7; }
   .tank-name { overflow-wrap:anywhere; }
+  .chk-label { display:flex; align-items:center; gap:10px; flex:1; min-width:0; }
+  .row-moves { display:flex; gap:4px; flex:none; }
+  .move-btn { appearance:none; width:26px; height:26px; padding:0; border:1px solid #dde7ee; border-radius:8px; background:var(--card-background-color,#fff); color:var(--secondary-text-color,#5b7286); cursor:pointer; font:inherit; font-size:13px; line-height:1; }
+  .move-btn:hover:not(:disabled) { color:var(--primary-color,#075f92); border-color:var(--primary-color,#075f92); }
+  .move-btn:disabled { opacity:.35; cursor:default; }
+  .move-btn:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:1px; }
+  .order-reset { appearance:none; margin-top:10px; padding:6px 12px; border:1px solid #dde7ee; border-radius:8px; background:transparent; color:var(--secondary-text-color,#5b7286); cursor:pointer; font:inherit; font-size:12px; font-weight:600; }
+  .order-reset:hover:not(:disabled) { color:var(--primary-color,#075f92); border-color:var(--primary-color,#075f92); }
+  .order-reset:disabled { opacity:.4; cursor:default; }
+  .order-reset:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:1px; }
   .empty-state { padding:10px 0 6px; font-size:12px; color:var(--secondary-text-color,#5b7286); opacity:.8; }
   input[type=checkbox] { width:18px; height:18px; accent-color:var(--primary-color,#075f92); cursor:pointer; flex:none; margin:0; }
   .inv-help { margin:0 0 12px; }
@@ -1709,7 +1720,7 @@ class SettingsAuthority {
 
 function displayConfig(config) {
   if (config?.type !== `custom:${TAG}`) throw new Error(`Expected custom:${TAG}`);
-  for (const key of ["zone_ids", "tank_ids"]) {
+  for (const key of ["zone_ids", "tank_ids", "tank_order"]) {
     if (config[key] !== undefined && (!Array.isArray(config[key]) || !config[key].every(validInventoryId))) {
       throw new Error(`Invalid ${key}`);
     }
@@ -1718,6 +1729,7 @@ function displayConfig(config) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`Invalid ${key}`);
   }
   return { ...config, zone_ids: [...new Set(config.zone_ids ?? [])], tank_ids: [...new Set(config.tank_ids ?? [])],
+    tank_order: [...new Set(config.tank_order ?? [])],
     show_details: config.show_details ?? false,
     display_mode: config.display_mode === "dense" ? "dense" : "thin" };
 }
