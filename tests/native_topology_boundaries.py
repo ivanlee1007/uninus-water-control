@@ -222,12 +222,13 @@ async def run(root, entry_id):
         assert entry.runtime_data is owner and owner.roles[(owner.settings.manual['tank_id'], 'refill')] is role and role.can_start()
 
         policy = await request('save', **compare(recovered), changes={'zones': [
-            {'id': recovered['zones'][0]['id'], 'alarm': [1.6, 45]}
+            {'id': recovered['zones'][0]['id'], 'alarm': [1.6, 0]}
         ]})
         assert policy['success'], policy
         alarm_id = registry.async_get_entity_id('binary_sensor', migration.DOMAIN, f"{first['id']}_low_level_alarm")
         alarm = settings.platforms['binary_sensor'].entities[alarm_id]
-        assert hass.states.get(alarm_id).state == 'on'  # Strict low preview evaluates without a timer.
+        # Zero delay: the low preview evaluates immediately (delay 0 = no qualification).
+        assert hass.states.get(alarm_id).state == 'on'
 
         async def press(action, state):
             button = registry.async_get_entity_id('button', migration.DOMAIN, f"{first['id']}_refill_{action}")

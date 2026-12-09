@@ -81,7 +81,7 @@ async def test_options_to_card_shared_alarm_end_to_end(native):
     assert projected(a)['members'][a] == 'inactive'
     assert projected(a)['demanding'] == [b]
 
-    level(b, '1')
+    level(b, '1.1')  # Inclusive bound: recovery must exceed the threshold.
     await settle()
     assert calls == ['on', 'off']
     assert projected(b)['actual'] == 'off'

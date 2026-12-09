@@ -257,7 +257,7 @@ async def test_off_queued_before_deadline_can_recover_after_dispatch_expires(ala
 
 
 @pytest.mark.asyncio
-async def test_real_member_levels_respect_eligibility_and_strict_thresholds(alarm):
+async def test_real_member_levels_respect_eligibility_and_inclusive_thresholds(alarm):
     owner, hass, row, calls, *_ = alarm
     registry = er.async_get(hass)
     probe = registry.async_get_or_create('sensor', 'test_probe', 'probe_a')
@@ -278,10 +278,11 @@ async def test_real_member_levels_respect_eligibility_and_strict_thresholds(alar
             tracker.reconcile()
             await hass.async_block_till_done(wait_background_tasks=True)
             assert calls == [(row.entity_id, 'on')]
-            hass.states.async_set(probe.entity_id, '100', {'unit_of_measurement': 'cm'})
+            # Inclusive bounds: recovery must be strictly between the thresholds.
+            hass.states.async_set(probe.entity_id, '150', {'unit_of_measurement': 'cm'})
             await hass.async_block_till_done(wait_background_tasks=True)
             assert calls[-1] == (row.entity_id, 'off')
-            hass.states.async_set(probe.entity_id, '200', {'unit_of_measurement': 'cm'})
+            hass.states.async_set(probe.entity_id, '199', {'unit_of_measurement': 'cm'})
             await hass.async_block_till_done(wait_background_tasks=True)
             assert len(calls) == 2
             hass.states.async_set(probe.entity_id, '201', {'unit_of_measurement': 'cm'})
@@ -324,12 +325,46 @@ async def test_member_source_loss_requires_rearm_without_silencing_healthy_peer(
             assert owner.snapshot()['demanding'] == ['b']
             assert tracker.member_status() == {'a': 'rearm_required', 'b': 'demanding'}
             assert calls == [(row.entity_id, 'on')]
-            level('b', '1')
+            level('b', '1.5')  # Inclusive bound: recovery must exceed the threshold.
             await hass.async_block_till_done(wait_background_tasks=True)
             assert calls[-1] == (row.entity_id, 'off')
             tracker.rearm('a')
             await hass.async_block_till_done(wait_background_tasks=True)
             assert calls == [(row.entity_id, state) for state in ('on', 'off', 'on')]
+    finally:
+        tracker.detach()
+
+
+@pytest.mark.asyncio
+async def test_member_demand_qualifies_after_the_configured_delay(alarm):
+    owner, hass, row, calls, *_ = alarm
+    registry = er.async_get(hass)
+    probe = registry.async_get_or_create('sensor', 'test_probe', 'probe_delay')
+    zones = [{'tanks': [{'id': 'a', 'level_sensor': probe.entity_id, 'level_sensor_registry_id': probe.id}]}]
+    tracker = alarm_group.SharedAlarmDemand(hass, ('a',), zones=lambda: zones, eligible=lambda _: True,
+                                            policy=lambda _: {'alarm': (1, 1)}, changed=owner.reconcile)
+    try:
+        with patch.object(owner, '_demands', tracker.demanding):
+            tracker.reconcile()
+            owner.arm()
+            hass.states.async_set(probe.entity_id, '0.5', {'unit_of_measurement': 'm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            # Qualification is running: no demand and no output yet.
+            assert tracker.demanding() == set()
+            assert calls == []
+
+            async def qualified():
+                while not tracker.demanding():
+                    await asyncio.sleep(0.02)
+
+            await asyncio.wait_for(qualified(), 3)
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert calls == [(row.entity_id, 'on')]
+            # Recovery releases the demand immediately.
+            hass.states.async_set(probe.entity_id, '1.5', {'unit_of_measurement': 'm'})
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert tracker.demanding() == set()
+            assert calls == [(row.entity_id, 'on'), (row.entity_id, 'off')]
     finally:
         tracker.detach()
 

@@ -27,7 +27,10 @@ KEY = f"{DOMAIN}.settings"
 LEGACY_PROVENANCE = "parameter_provenance"
 # The second v1 alarm-pair slot is retained for old Store and wire formats.
 ALARM_DELAY = "alarm_delay_seconds"
-LEGACY_ALARM_PLACEHOLDER = 1
+REFILL_DELAY = "refill_delay_seconds"
+HIGH_ALARM_DELAY = "high_alarm_delay_seconds"
+# 0 keeps legacy rows immediate: delay was never enforced before this rule.
+LEGACY_ALARM_PLACEHOLDER = 0
 LEGACY_PAIRS = {"refill": ("refill_lower_m", "refill_upper_m"), "alarm": ("alarm_lower_m", ALARM_DELAY)}
 PAIRS = {**LEGACY_PAIRS, "high_alarm": ("high_alarm_upper_m", ALARM_DELAY)}
 ALARM_ENTITY_KINDS = {"alarm": "low_level_alarm", "high_alarm": "high_level_alarm"}
@@ -89,6 +92,21 @@ def _wire_number(value):
     return float(value) if type(value) is int and abs(value) > MAX_SAFE_NUMBER else value
 
 
+def _delay(value):
+    """Qualification delay: whole seconds from 0 (immediate) to the int32 cap."""
+    if value is None:
+        return 0
+    if type(value) not in (int, float):
+        _invalid()
+    try:
+        whole = int(value)
+    except (ValueError, OverflowError):
+        _invalid()
+    if whole != value or not 0 <= whole <= MAX_ALARM_DELAY_SECONDS:
+        _invalid()
+    return whole
+
+
 def _pair(kind, value, *, stored=False):
     if value is None:
         return None
@@ -102,7 +120,7 @@ def _pair(kind, value, *, stored=False):
         return [_wire_number(lower), _wire_number(upper)]
     legacy_delay = stored and kind == "alarm"
     if (kind in ALARM_ENTITY_KINDS and _number(upper, stored=legacy_delay)
-            and upper >= 1 and int(upper) == upper):
+            and upper >= 0 and int(upper) == upper):
         if upper <= MAX_ALARM_DELAY_SECONDS:
             return [_wire_number(lower), upper if legacy_delay else int(upper)]
         if legacy_delay:
@@ -115,9 +133,9 @@ def _zone_rows(edit_zones, stored):
     """Validate one per-zone threshold edit list (from a card/native flow edit)."""
     if type(edit_zones) is not list:
         _invalid()
-    fields = ("id", *PAIRS, *ALARM_ENABLE_FIELDS.values())
+    fields = ("id", *PAIRS, *ALARM_ENABLE_FIELDS.values(), REFILL_DELAY)
     if not stored:
-        fields = (*fields, *ALARM_THRESHOLDS.values())
+        fields = (*fields, *ALARM_THRESHOLDS.values(), ALARM_DELAY)
     result = {}
     for row in edit_zones:
         _fields(row, fields, ("id", *LEGACY_PAIRS) if stored else ("id",))
@@ -141,6 +159,10 @@ def _zone_rows(edit_zones, stored):
                 target[flag] = row[flag]
             elif stored:
                 target[flag] = target.get(kind) is not None
+        if REFILL_DELAY in row:
+            target[REFILL_DELAY] = _delay(row[REFILL_DELAY])
+        if ALARM_DELAY in row:
+            target[ALARM_DELAY] = _delay(row[ALARM_DELAY])
     return result
 
 
@@ -246,7 +268,7 @@ def _legacy(scales, tank):
 
 
 def _legacy_zone_policy(tanks):
-    """Use only unanimously configured legacy thresholds; delay is not a rule."""
+    """Use only unanimously configured legacy thresholds; unset delays stay immediate."""
     saved = [tank.get("thresholds", {}) for tank in tanks]
     lower, upper = PAIRS["refill"]
     refill_pairs = {(row.get(lower), row.get(upper)) for row in saved}
@@ -266,25 +288,35 @@ def _zone_pairs(row):
         pairs["high_alarm"] = high
     for kind, flag in ALARM_ENABLE_FIELDS.items():
         pairs[flag] = row.get(flag, pairs.get(kind) is not None)
+    pairs[REFILL_DELAY] = row.get(REFILL_DELAY, 0)
     return pairs
 
 
 def _merge_zone_pairs(current, edit):
     """Set or clear each side independently, retaining disabled values."""
     merged = {"refill": edit.get("refill", current["refill"])}
+    # A flattened delay edit rewrites the delay slot of every alarm pair;
+    # without a pair there is nothing to qualify, so the edit is discarded.
+    delay_edit = edit.get(ALARM_DELAY)
     for kind, field in ALARM_THRESHOLDS.items():
         previous = current.get(kind)
         pair = edit.get(kind, previous)
         if field in edit:
             value = edit[field]
-            legacy_slot = previous[1] if previous is not None else LEGACY_ALARM_PLACEHOLDER
-            pair = [value, legacy_slot] if value is not None else None
+            slot = delay_edit if delay_edit is not None else (
+                previous[1] if previous is not None else LEGACY_ALARM_PLACEHOLDER)
+            pair = [value, slot] if value is not None else None
+        elif delay_edit is not None and kind not in edit and pair is not None:
+            # A delay-only edit rewrites the slot of an existing pair; an
+            # explicit pair clear or set always wins over the flat delay.
+            pair = [pair[0], delay_edit]
         flag = ALARM_ENABLE_FIELDS[kind]
         enabled = edit.get(flag, pair is not None and (previous is None or current[flag]))
         if enabled and pair is None:
             _invalid(detail=f"{flag}_requires_threshold")
         merged[kind] = pair
         merged[flag] = enabled
+    merged[REFILL_DELAY] = edit.get(REFILL_DELAY, current.get(REFILL_DELAY, 0))
     return _zone_pairs(merged)
 
 
@@ -573,6 +605,11 @@ class Settings:
         for kind, field in ALARM_THRESHOLDS.items():
             if policy[ALARM_ENABLE_FIELDS[kind]]:
                 thresholds[field] = policy[kind][0]
+                # Each alarm entity qualifies against its own side's delay slot.
+                # Legacy wide-range slots were inert; enforce only in-range values.
+                slot = policy[kind][1]
+                thresholds[ALARM_DELAY if kind == "alarm" else HIGH_ALARM_DELAY] = (
+                    slot if type(slot) in (int, float) and 0 <= slot <= MAX_ALARM_DELAY_SECONDS else 0)
         return dict(tank, thresholds=thresholds)
 
     def tokens(self):
@@ -641,6 +678,11 @@ class Settings:
                 row["scale_max_m"] = edit["scale_max_m"]
             active[ident] = row
         zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": list(active.values())}, stored=True)
+        for row in zones.values():
+            # A zero refill delay keeps stored rows schema-compatible with
+            # pre-delay releases; only an explicit delay widens the row.
+            if not row.get(REFILL_DELAY):
+                row.pop(REFILL_DELAY, None)
         for ident, zone in live_zones.items():
             refill = zones[ident]["refill"]
             if refill is None:

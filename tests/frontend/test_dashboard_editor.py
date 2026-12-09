@@ -29,9 +29,15 @@ SETUP = """() => {
                 const oldLow = zone.alarm, oldHigh = zone.high_alarm;
                 const oldLowEnabled = zone.low_alarm_enabled ?? !!oldLow;
                 const oldHighEnabled = zone.high_alarm_enabled ?? !!oldHigh;
-                zone.alarm = low === null ? null : [low, oldLow?.[1] ?? 1];
+                zone.alarm = low === null ? null : [low, oldLow?.[1] ?? 0];
                 if (high === null) delete zone.high_alarm;
-                else zone.high_alarm = [high, oldHigh?.[1] ?? 1];
+                else zone.high_alarm = [high, oldHigh?.[1] ?? 0];
+                const delay = row.alarm_delay_seconds;
+                if (delay !== undefined) {
+                    if (zone.alarm) zone.alarm = [zone.alarm[0], delay];
+                    if (zone.high_alarm) zone.high_alarm = [zone.high_alarm[0], delay];
+                }
+                if (row.refill_delay_seconds !== undefined) zone.refill_delay_seconds = row.refill_delay_seconds;
                 zone.low_alarm_enabled = row.low_alarm_enabled ?? (low !== null && (!oldLow || oldLowEnabled));
                 zone.high_alarm_enabled = row.high_alarm_enabled ?? (high !== null && (!oldHigh || oldHighEnabled));
             }

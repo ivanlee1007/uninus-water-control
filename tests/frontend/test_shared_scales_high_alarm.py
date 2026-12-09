@@ -46,7 +46,8 @@ def test_editing_either_direction_sends_only_its_numeric_field(browser_page, dir
     expect(high).to_be_enabled()
     assert [high.get_attribute(key) for key in ('min', 'max', 'step')] == ['0', '5', '0.05']
     assert details.get_by_role('checkbox').count() == 2
-    assert details.get_by_role('spinbutton').count() == 0
+    # The two qualification-delay spinbuttons are the only number inputs.
+    assert details.get_by_role('spinbutton').count() == 2
     assert details.get_by_role('slider', name='延遲').count() == 0
     save = details.get_by_role('button', name='儲存共用門檻', exact=True)
     expect(save).to_be_disabled()
@@ -63,7 +64,7 @@ def test_editing_either_direction_sends_only_its_numeric_field(browser_page, dir
     assert page.evaluate("wire.at(-1).type.endsWith('/config_get')")
     rule = 'alarm' if direction == '低' else 'high_alarm'
     other = 'high_alarm' if direction == '低' else 'alarm'
-    assert page.evaluate('server.zones[0]')[rule] == [4.95, 1]
+    assert page.evaluate('server.zones[0]')[rule] == [4.95, 0]
     assert page.evaluate('server.zones[0]').get(other) is None
 
 
@@ -146,7 +147,7 @@ def test_legacy_pair_metadata_is_not_displayed_or_written_by_unrelated_edits(bro
         {'zones': [{'id': f'{1:032x}', 'high_alarm_upper_m': 2.75}]},
         {'tanks': [{'id': f'{2:032x}', 'scale_max_m': 4.25}]},
     ]
-    assert page.evaluate('server.zones[0].high_alarm[1] === 1 && server.zones[0].alarm[1] === Number.MAX_VALUE')
+    assert page.evaluate('server.zones[0].high_alarm[1] === 0 && server.zones[0].alarm[1] === Number.MAX_VALUE')
 
 
 def test_clearing_legacy_low_does_not_require_any_delay_edit(browser_page):
@@ -170,6 +171,36 @@ def test_clearing_legacy_low_does_not_require_any_delay_edit(browser_page):
     [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
     assert write['changes'] == {'zones': [{'id': f'{1:032x}', 'alarm_lower_m': None}]}
     assert page.evaluate('server.zones[0].high_alarm') == [2.75, 2147483647]
+
+
+def test_delay_inputs_prefill_and_save_the_flat_qualification_fields(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("""() => {
+        Object.assign(server.zones[0], {alarm: [0.25, 12], refill_delay_seconds: 7});
+        hass.states['sensor.p1'].attributes.uninus_water_display.scale_max_m = 4;
+        card.hass = {...hass, states: structuredClone(hass.states)};
+    }""")
+    details = page.locator('.zone-thresholds')
+    details.locator('summary').click()
+    alarm_delay = page.get_by_role('spinbutton', name='Water zone · 告警延遲', exact=True)
+    refill_delay = page.get_by_role('spinbutton', name='Water zone · 補水延遲', exact=True)
+    expect(alarm_delay).to_have_value('12')
+    expect(refill_delay).to_have_value('7')
+    expect(alarm_delay).to_be_enabled()
+    expect(refill_delay).to_be_enabled()
+    alarm_delay.fill('30')
+    save = details.get_by_role('button', name='儲存共用門檻', exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
+    [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', 'alarm_delay_seconds': 30}]}
+    assert page.evaluate('server.zones[0].alarm') == [0.25, 30]
+    expect(alarm_delay).to_have_value('30')
+    # Gating: with no threshold left, the alarm delay input is disabled.
+    details.get_by_role('button', name='清除低告警門檻').click()
+    expect(alarm_delay).to_be_disabled()
 
 
 @pytest.mark.parametrize('denied_by', ['zone_save', 'scale_reload'])
@@ -342,7 +373,7 @@ def test_new_threshold_can_be_saved_with_an_explicit_alarm_flag(browser_page, en
         low.uncheck()
     details.get_by_role('button', name='儲存共用門檻', exact=True).click()
     expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
-    assert page.evaluate('server.zones[0].alarm') == [0.25, 1]
+    assert page.evaluate('server.zones[0].alarm') == [0.25, 0]
     assert page.evaluate('server.zones[0].low_alarm_enabled') is enabled
     assert page.evaluate("wire.filter(x => x.type.endsWith('/config_save')).map(x => x.changes)") == [
         {'zones': [{'id': f'{1:032x}', 'alarm_lower_m': 0.25, 'low_alarm_enabled': enabled}]},

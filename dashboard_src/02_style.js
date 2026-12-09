@@ -235,6 +235,8 @@ const STYLE = `
   .zone-alarm-enable { display:flex; align-items:center; gap:6px; min-height:32px; }
   .zone-thresholds-row label { font-size:12px; color:var(--muted-line); font-weight:650; white-space:nowrap; }
   .zone-thresholds-row input[type=range] { padding:0; min-height:30px; accent-color:var(--accent); width:100%; border:0; background:transparent; cursor:pointer; }
+  .zone-thresholds-row input[type=number] { width:100%; min-width:0; padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:#fff; color:inherit; font:inherit; }
+  .zone-thresholds-row input[type=number]:disabled { background:#f2f5f8; color:var(--muted); cursor:default; }
   .zone-thresholds-row output { font-size:13px; font-weight:750; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; overflow-wrap:anywhere; }
   .zone-thresholds-help { font-size:11px; color:var(--muted); margin:6px 2px 0; line-height:1.5; }
   .zone-thresholds-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:11px; flex-wrap:wrap; }

@@ -62,10 +62,11 @@ class TestNativePlatformSurface(IsolatedAsyncioTestCase):
                                               "thresholds": {"refill_lower_m": 0.5, "refill_upper_m": 1.5}})
         self.assertEqual(preview.icon, "mdi:eye")
         low = LowLevelAlarm(entry, zone, {"id": "l", "name": "L", "level_sensor": "sensor.x",
-                                          "thresholds": {"alarm_lower_m": 0.3}})
+                                          "thresholds": {"alarm_lower_m": 0.3, "alarm_delay_seconds": 0}})
         self.assertEqual(low.icon, "mdi:arrow-down-bold")
         high = HighLevelAlarm(entry, zone, {"id": "h", "name": "H", "level_sensor": "sensor.x",
-                                            "thresholds": {"high_alarm_upper_m": 1.8}})
+                                            "thresholds": {"high_alarm_upper_m": 1.8,
+                                                          "high_alarm_delay_seconds": 0}})
         self.assertEqual(high.icon, "mdi:arrow-up-bold")
         # Role and action icons are assigned in __init__; mock the commissioned owner.
         owner = SimpleNamespace(entry=entry, labels_for=lambda tank_id: {"zone": "Z", "tank": "T"})

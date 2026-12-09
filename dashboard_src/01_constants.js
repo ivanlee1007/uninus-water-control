@@ -37,6 +37,9 @@ const REFILL_LABEL = {
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
 const REFILL_MAX_M = 5;
+const MAX_DELAY_SECONDS = 2147483647;
+// Legacy wide-range delay slots were inert; only in-range whole values show.
+const clampDelay = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_DELAY_SECONDS ? value : 0;
 const REFILL_MARKERS = [
   { kind: "low", key: "show_refill_low_marker", caption: "低補水", label: "顯示補水低門檻" },
   { kind: "high", key: "show_refill_high_marker", caption: "高補水", label: "顯示補水高門檻" },
@@ -58,6 +61,7 @@ const ALARM_FIELDS = [
 const alarmPatchFields = ({ alarm, high_alarm, low_alarm_enabled, high_alarm_enabled }) => ({
   alarm_lower_m: alarm?.[0] ?? null,
   high_alarm_upper_m: high_alarm?.[0] ?? null,
+  alarm_delay_seconds: clampDelay(alarm?.[1] ?? high_alarm?.[1]),
   low_alarm_enabled: low_alarm_enabled ?? !!alarm,
   high_alarm_enabled: high_alarm_enabled ?? !!high_alarm,
 });

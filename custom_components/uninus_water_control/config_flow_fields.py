@@ -10,7 +10,7 @@ from homeassistant.helpers.selector import (
 
 from .inventory import DOMAIN, registry_identity
 from .manual import ROLES
-from .settings import PAIRS
+from .settings import MAX_ALARM_DELAY_SECONDS, PAIRS
 
 
 LEVEL_SENSOR = "level_sensor"
@@ -45,6 +45,8 @@ def _zone_parameter_fields(values, original):
     }
     for field in PAIRS["refill"]:
         fields[vol.Optional(field, description={"suggested_value": values[field]})] = NumberSelector({"mode": "box"})
+    fields[vol.Optional("refill_delay_seconds", description={"suggested_value": values["refill_delay_seconds"]})] = (
+        NumberSelector({"mode": "box", "min": 0, "step": 1}))
     for direction, field in _ZONE_ALARM_LEVELS.items():
         enabled = f"{direction}_alarm_enabled"
         fields[vol.Optional(enabled, description={"suggested_value": values[enabled]})] = BooleanSelector()
@@ -52,6 +54,8 @@ def _zone_parameter_fields(values, original):
         # An unset threshold has no suggestion; disabling never blanks a value.
         marker = vol.Optional(field, description=None if value is None else {"suggested_value": value})
         fields[marker] = _AlarmSlider(_ALARM_LEVEL_SLIDER, original[field])
+    fields[vol.Optional("alarm_delay_seconds", description={"suggested_value": values["alarm_delay_seconds"]})] = (
+        NumberSelector({"mode": "box", "min": 0, "step": 1}))
     clears = values.get("clear_alarm_thresholds")
     fields[vol.Optional("clear_alarm_thresholds", description={"suggested_value": clears} if clears else None)] = (
         SelectSelector({"options": list(_ZONE_ALARM_LEVELS), "multiple": True, "mode": "dropdown",
@@ -60,13 +64,23 @@ def _zone_parameter_fields(values, original):
     return fields
 
 
+def _display_delay(value):
+    """Form suggestion: only in-range whole delays; legacy slots show 0."""
+    if type(value) in (int, float) and 0 <= value <= MAX_ALARM_DELAY_SECONDS:
+        return value
+    return 0
+
+
 def _zone_parameter_values(zone):
     refill, low, high = (zone.get(name) for name in ("refill", "alarm", "high_alarm"))
     return {
         "refill_enabled": refill is not None,
         **dict(zip(PAIRS["refill"], refill or (None, None), strict=True)),
+        "refill_delay_seconds": zone.get("refill_delay_seconds") or 0,
         "alarm_lower_m": low[0] if low is not None else None,
         "high_alarm_upper_m": high[0] if high is not None else None,
+        # One delay edits both alarm sides; out-of-range legacy slots show 0.
+        "alarm_delay_seconds": _display_delay(low[1] if low is not None else (high[1] if high is not None else 0)),
         "low_alarm_enabled": zone["low_alarm_enabled"],
         "high_alarm_enabled": zone["high_alarm_enabled"],
     }
@@ -89,6 +103,11 @@ def _zone_parameter_delta(zone, original, values):
             delta[field] = value
         if enabled != original[flag] or (original[field] is None and value is not None):
             delta[flag] = enabled
+    for field in ("alarm_delay_seconds", "refill_delay_seconds"):
+        value = values.get(field)
+        value = 0 if value is None else value
+        if value != (original.get(field) or 0):
+            delta[field] = value
     return delta
 
 

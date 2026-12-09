@@ -110,7 +110,7 @@ async def test_shared_only_auto_keeps_one_physical_owner(runtime):
     assert r.calls == [(r.siren.entity_id, 'on')]
     assert r.auto.snapshot('b')['alarm_group'] == r.auto.view()['alarm_groups'][0]
     assert r.auto.alarm_groups_view()[0]['demanding'] == ['b']
-    r.level('b', '3')
+    r.level('b', '2.9')  # Inclusive bound: recovery must be strictly below the high threshold.
     await settle(r)
     assert r.calls == [(r.siren.entity_id, 'on'), (r.siren.entity_id, 'off')]
 

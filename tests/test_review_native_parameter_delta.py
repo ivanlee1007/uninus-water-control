@@ -98,7 +98,8 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
         form = await self.opened(entry)
         # Omitted fields retain snapshot values, not implicit disabled/default values.
         shown = self.shown(form)
-        self.assertNotIn('alarm_delay_seconds', shown)
+        self.assertIn('alarm_delay_seconds', shown)
+        self.assertIn('refill_delay_seconds', shown)
         self.assertTrue(shown['low_alarm_enabled'])
         await self.save_delta(entry, form, {'refill_upper_m': 4.0},
                               {'zones': [{'id': zone_id, 'refill': [-0.3, 4.0]}]})
@@ -130,7 +131,7 @@ class TestNativeParameterDelta(IsolatedAsyncioTestCase):
                               {'zones': [{'id': zone_id, 'alarm_lower_m': 0.2, 'low_alarm_enabled': True}]})
         current = (await request('get'))['result']
         self.assertEqual(current['zones'][0]['refill'], image['zones'][0]['refill'])
-        self.assertEqual(current['zones'][0]['alarm'], [0.2, 1])
+        self.assertEqual(current['zones'][0]['alarm'], [0.2, 0])
         form = await self.opened(entry)
         await self.save_delta(entry, form, {'refill_enabled': False}, {'zones': [{'id': zone_id, 'refill': None}]})
 

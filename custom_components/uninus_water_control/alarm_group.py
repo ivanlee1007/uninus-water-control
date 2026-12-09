@@ -12,6 +12,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .inventory import DOMAIN, registry_identity
 from .manual import CLOSE_SECONDS, RETRY_SECONDS, Binding, ManualRole, source_conflicts
+from .settings import MAX_ALARM_DELAY_SECONDS
 from .sensor import _threshold_level_metres
 
 # Normal closing has a finite dispatch budget. A lifecycle shutdown imposes
@@ -24,11 +25,31 @@ def alarm_thresholds(policy):
                  else None for key, side in (('alarm', 'low'), ('high_alarm', 'high')))
 
 
+def alarm_side_delay(policy, level, limits):
+    """The delay slot of the side currently in violation; 0 means immediate."""
+    if level is None or level < 0:
+        return 0
+    low, high = limits
+    if low is not None and level <= Decimal(str(low)):
+        return _effective_delay(policy.get('alarm'))
+    if high is not None and level >= Decimal(str(high)):
+        return _effective_delay(policy.get('high_alarm'))
+    return 0
+
+
+def _effective_delay(pair):
+    # Legacy wide-range slots were stored but never enforced; only
+    # in-range whole values qualify, everything else stays immediate.
+    # Synthetic single-slot pairs carry no delay and stay immediate.
+    delay = pair[1] if pair is not None and len(pair) > 1 else 0
+    return delay if type(delay) in (int, float) and 0 <= delay <= MAX_ALARM_DELAY_SECONDS else 0
+
+
 def alarm_active(level, limits):
     if level is None or level < 0:
         return False
     low, high = limits
-    return (low is not None and level < Decimal(str(low))) or (high is not None and level > Decimal(str(high)))
+    return (low is not None and level <= Decimal(str(low))) or (high is not None and level >= Decimal(str(high)))
 
 
 class SharedAlarmDemand:
@@ -44,6 +65,9 @@ class SharedAlarmDemand:
         self._changed = changed
         self._blocked = set()
         self._last_demands = set()
+        self._since = {}
+        self._timers = {}
+        self._sigs = {}
         self._source_proofs = {ident: tuple(registry_identity(row)) for ident, row in self._rows().items()}
         self._revoked_sources = set()
         self._watched = set()
@@ -72,8 +96,46 @@ class SharedAlarmDemand:
                 for ident, entity_id in sources.items()}
 
     def _evaluate(self, samples):
-        return {ident for ident, level in samples.items() if ident not in self._blocked and self._eligible(ident)
-                and alarm_active(level, alarm_thresholds(self._policy(ident)))}
+        now = self._hass.loop.time()
+        demands = set()
+        for ident, level in samples.items():
+            if ident in self._blocked or not self._eligible(ident):
+                self._unqualify(ident)
+                continue
+            policy = self._policy(ident)
+            limits = alarm_thresholds(policy)
+            if not alarm_active(level, limits):
+                self._unqualify(ident)
+                continue
+            delay = alarm_side_delay(policy, level, limits)
+            sig = (limits, delay)
+            if self._sigs.get(ident) != sig or self._since.get(ident) is None:
+                # A new violation, or a changed policy, qualifies from now on.
+                self._unqualify(ident)
+                self._since[ident] = now
+                self._sigs[ident] = sig
+            if delay <= 0 or now - self._since[ident] >= delay:
+                demands.add(ident)
+            elif ident not in self._timers:
+                self._timers[ident] = self._hass.loop.call_later(
+                    delay - (now - self._since[ident]), self._qualify_fire, ident)
+        for ident in tuple(self._since):
+            if ident not in samples:
+                self._unqualify(ident)
+        return demands
+
+    def _unqualify(self, ident):
+        timer = self._timers.pop(ident, None)
+        if timer is not None:
+            timer.cancel()
+        self._since.pop(ident, None)
+        self._sigs.pop(ident, None)
+
+    @callback
+    def _qualify_fire(self, ident):
+        self._timers.pop(ident, None)
+        if not self._detached:
+            self.reconcile()
 
     def demanding(self):
         """Read current state and authority at the ON boundary, not cached demand."""
@@ -147,6 +209,8 @@ class SharedAlarmDemand:
     @callback
     def detach(self):
         self._detached = True
+        for ident in tuple(self._since):
+            self._unqualify(ident)
         for unsubscribe in (self._unsubscribe, self._unsubscribe_registry):
             if unsubscribe is not None:
                 unsubscribe()

@@ -225,8 +225,10 @@
           "refill_enabled": "設定區域共用補水門檻",
           "refill_lower_m": "補水下限（公尺）",
           "refill_upper_m": "補水上限（公尺）",
+          "refill_delay_seconds": "補水延遲（秒，0 為立即）",
           "alarm_lower_m": "低液位告警門檻",
           "high_alarm_upper_m": "高液位告警門檻",
+          "alarm_delay_seconds": "告警延遲（秒，0 為立即）",
           "low_alarm_enabled": "啟用低液位告警",
           "high_alarm_enabled": "啟用高液位告警",
           "clear_alarm_thresholds": "清除已儲存的告警門檻"

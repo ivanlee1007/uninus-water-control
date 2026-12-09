@@ -225,8 +225,10 @@
           "refill_enabled": "Set zone shared refill thresholds",
           "refill_lower_m": "Refill lower threshold (m)",
           "refill_upper_m": "Refill upper threshold (m)",
+          "refill_delay_seconds": "Refill delay (seconds, 0 = immediate)",
           "alarm_lower_m": "Low-level alarm threshold",
           "high_alarm_upper_m": "High-level alarm threshold",
+          "alarm_delay_seconds": "Alarm delay (seconds, 0 = immediate)",
           "low_alarm_enabled": "Enable low-level alarm",
           "high_alarm_enabled": "Enable high-level alarm",
           "clear_alarm_thresholds": "Clear saved alarm thresholds"

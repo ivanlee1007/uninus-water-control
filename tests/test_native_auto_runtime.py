@@ -35,7 +35,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.drop = set()
         for row in (self.refill, self.alarm):
             hass.states.async_set(row.entity_id, 'off')
-        self.level('1')
+        self.level('1.5')  # Mid-band: the inclusive lower bound would actuate at 1.
         hass.services.async_register('switch', 'turn_on', self.switch)
         hass.services.async_register('switch', 'turn_off', self.switch)
         self.tank = {'id': 'a' * 32, 'name': 'Tank'}
@@ -607,7 +607,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.manual.roles[(self.ident, 'refill')].stop(context=Context())
         await self.next_call(self.refill, 'off')
 
-    async def test_refill_strict_hysteresis(self):
+    async def test_refill_inclusive_hysteresis(self):
         await self.initialize()
         await self.enable()
         await self.status(enabled=True, refill_status='off')
@@ -615,16 +615,40 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.level('0.9')
         await self.next_call(self.refill, 'on')
         await self.status(refill_status='on')
-        for value in ('1', '1.5', '2'):
+        for value in ('1', '1.5'):
             self.level(value)
             await self.hass.async_block_till_done()
             self.assertEqual(self.auto.snapshot(self.ident)['refill_status'], 'on')
-        self.level('2.1')
+        # Inclusive upper bound: exactly at upper already stops.
+        self.level('2')
         await self.next_call(self.refill, 'off')
         await self.status(refill_status='off')
 
-    async def test_alarm_ignores_delay_and_combines_enabled_sides(self):
-        self.policy.update(refill=None, alarm=[1, 500], high_alarm=[2, 500], low_alarm_enabled=False)
+    async def test_refill_start_qualifies_for_the_configured_delay(self):
+        self.policy['refill_delay_seconds'] = 0.5
+        await self.initialize()
+        await self.enable()
+        await self.status(enabled=True, refill_status='off')
+        self.assertEqual(self.effects, [])
+        self.level('0.5')
+        await self.hass.async_block_till_done()
+        # The dip must persist for the whole delay before any actuation.
+        self.assertEqual(self.effects, [])
+        await self.next_call(self.refill, 'on')
+        await self.status(refill_status='on')
+        # The inclusive upper bound stops immediately, without qualification.
+        self.level('2')
+        await self.next_call(self.refill, 'off')
+        await self.status(refill_status='off')
+        # A dip that recovers before the delay never actuates.
+        self.level('0.5')
+        await self.hass.async_block_till_done()
+        self.level('1.5')
+        await self.hass.async_block_till_done()
+        self.assertTrue(self.calls.empty())
+
+    async def test_alarm_qualifies_per_delay_and_combines_enabled_sides(self):
+        self.policy.update(refill=None, alarm=[1, 0], high_alarm=[2, 0], low_alarm_enabled=False)
         self.level('0.5')
         await self.initialize()
         await self.enable()
@@ -636,12 +660,13 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.level('0.5')
         await self.hass.async_block_till_done()
         self.assertEqual(self.auto.snapshot(self.ident)['alarm_status'], 'on')
-        self.level('1')
+        # Inclusive bounds: recovery must be strictly above the low threshold.
+        self.level('1.5')
         await self.next_call(self.alarm, 'off')
         await self.status(alarm_status='off')
 
     async def test_decimal_samples_just_outside_threshold_are_not_rounded_to_equality(self):
-        self.policy.update(alarm=[1, 60], high_alarm=[2, 60])
+        self.policy.update(alarm=[1, 0], high_alarm=[2, 0])
         await self.initialize()
         await self.enable()
         self.level('0.9999999999999999999')
@@ -704,7 +729,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_alarm_only_tank_needs_no_refill_cutoff(self):
         self.tank.pop('refill_switch')
         self.tank.pop('refill_switch_registry_id')
-        self.policy['alarm'] = [1, 500]
+        self.policy['alarm'] = [1, 0]
         await self.initialize()
         self.assertIs(self.auto.snapshot(self.ident)['requires_cutoff'], False)
         await self.auto.async_set(self.ident, True, self.authorize)
@@ -870,10 +895,12 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.settings.zones[0]['tanks'].append(other)
         await self.initialize()
         await self.enable()
-        await self.auto.async_set(other['id'], True, self.authorize, cutoff_confirmed=True)
-        self.assertEqual(self.auto.snapshot(other['id'])['alarm_status'], 'not_configured')
+        # Actuate the main tank first: at the inclusive lower bound the peer
+        # would otherwise queue its ON call ahead of it.
         self.level('0.5')
         await self.next_call(self.refill, 'on')
+        await self.auto.async_set(other['id'], True, self.authorize, cutoff_confirmed=True)
+        self.assertEqual(self.auto.snapshot(other['id'])['alarm_status'], 'not_configured')
         self.hass.states.async_set(probe.entity_id, '0.5', {'unit_of_measurement': 'm'})
         await self.next_call(refill, 'on')
         self.level('3')

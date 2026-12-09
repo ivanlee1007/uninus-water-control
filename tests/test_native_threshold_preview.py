@@ -216,7 +216,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(policy["high_alarm"][0], 2.0)
             self.assertIs(policy["low_alarm_enabled"], False)
             self.assertIs(policy["high_alarm_enabled"], True)
-        self.assertEqual(self.effective_policy(), {"high_alarm_upper_m": 2.0})
+        self.assertEqual(self.effective_policy(), {"high_alarm_upper_m": 2.0, "high_alarm_delay_seconds": 0})
         level_id = self.registry.async_get_entity_id("sensor", DOMAIN, self.tank)
         self.assertEqual(self.hass.states.get(level_id).attributes["uninus_water_alarm_enabled"], {
             "low_alarm_enabled": False, "high_alarm_enabled": True,
@@ -225,22 +225,23 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             "id": zone["id"], "low_alarm_enabled": True, "high_alarm_enabled": False,
         }]})
         self.assertTrue(saved["success"], saved)
-        self.assertEqual(self.effective_policy(), {"alarm_lower_m": 1.5})
+        self.assertEqual(self.effective_policy(), {"alarm_lower_m": 1.5, "alarm_delay_seconds": 0})
         self.assertEqual(self.hass.states.get(level_id).attributes["uninus_water_alarm_enabled"], {
             "low_alarm_enabled": True, "high_alarm_enabled": False,
         })
 
-    async def test_alarm_previews_compare_strictly_and_immediately(self):
+    async def test_alarm_previews_compare_inclusively_and_immediately(self):
         request, base = await self.settings()
         saved = await request("save", **compare(base), changes={"zones": [{
-            "id": base["zones"][0]["id"], "alarm": [1.25, 60], "high_alarm": [1.25, 60],
+            "id": base["zones"][0]["id"], "alarm": [1.25, 0], "high_alarm": [1.25, 0],
         }]})
         self.assertTrue(saved["success"], saved)
         await self.hass.async_block_till_done()
         low = self.entity("binary_sensor", "low_level_alarm")
         high = self.entity("binary_sensor", "high_level_alarm")
-        for sample, expected in (("125", ("off", "off")), ("124.999", ("on", "off")),
-                                 ("125.001", ("off", "on")), ("125", ("off", "off")),
+        # Inclusive bounds: a sample exactly at a threshold violates that side.
+        for sample, expected in (("125", ("on", "on")), ("124.999", ("on", "off")),
+                                 ("125.001", ("off", "on")), ("125", ("on", "on")),
                                  ("unavailable", ("unavailable", "unavailable"))):
             self.set_depth(sample, "cm")
             await self.hass.async_block_till_done()
@@ -254,7 +255,8 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
 
         initial = await form()
         fields = {str(key) for key in initial["data_schema"].schema}
-        self.assertNotIn("alarm_delay_seconds", fields)
+        self.assertIn("alarm_delay_seconds", fields)
+        self.assertIn("refill_delay_seconds", fields)
         self.assertTrue({"low_alarm_enabled", "high_alarm_enabled"} <= fields)
         await self.save(initial, alarm_lower_m=1.5, high_alarm_upper_m=1.0,
                         low_alarm_enabled=True, high_alarm_enabled=True)
@@ -385,33 +387,53 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(high_only["low_alarm_enabled"])
         self.assertTrue(high_only["high_alarm_enabled"])
         self.assertEqual(high_only["high_alarm"], [1.25, 35])
-        self.assertEqual(self.effective_policy(), {"refill_lower_m": 0.5, "refill_upper_m": 2, "high_alarm_upper_m": 1.25})
+        self.assertEqual(self.effective_policy(), {"refill_lower_m": 0.5, "refill_upper_m": 2,
+                                                    "high_alarm_upper_m": 1.25, "high_alarm_delay_seconds": 35})
         self.assertFalse(self.calls)
 
-    async def test_flat_delay_is_not_an_alarm_setting(self):
+    async def test_flat_delay_edits_qualify_alarm_slots_and_refill_delay(self):
         request, empty = await self.settings()
         zone_id = self.zone["id"]
         path = self.settings_path()
+        # A delay edit without an alarm pair is a valid, effective no-op.
         no_alarm = await request("save", **compare(empty), changes={"zones": [
             {"id": zone_id, "alarm_delay_seconds": 9},
         ]})
-        self.assertFalse(no_alarm["success"], no_alarm)
-        self.assertEqual(no_alarm["error"]["code"], "invalid_format")
-        self.assertFalse(path.exists())
-        configured = await request("save", **compare(empty), changes={"zones": [
+        self.assertTrue(no_alarm["success"], no_alarm)
+        self.assertIsNone(no_alarm["result"]["zones"][0]["alarm"])
+        configured = await request("save", **compare(no_alarm["result"]), changes={"zones": [
             {"id": zone_id, "alarm_lower_m": 1, "high_alarm_upper_m": 2},
         ]})
         self.assertTrue(configured["success"], configured)
         base = configured["result"]
-        physical = path.read_bytes()
-        clear = {"alarm_lower_m": None, "high_alarm_upper_m": None}
-        rejected = await request("save", **compare(base), changes={"zones": [
-            {"id": zone_id, **clear, "alarm_delay_seconds": 9},
+        zone, = base["zones"]
+        self.assertEqual(zone["alarm"], [1, 0])
+        self.assertEqual(zone["high_alarm"], [2, 0])
+        # One flat delay rewrites the qualification slot of both sides.
+        delayed = await request("save", **compare(base), changes={"zones": [
+            {"id": zone_id, "alarm_delay_seconds": 9, "refill_delay_seconds": 4},
         ]})
-        self.assertFalse(rejected["success"], rejected)
-        self.assertEqual(rejected["error"]["code"], "invalid_format")
-        self.assertEqual(path.read_bytes(), physical)
-        self.assertEqual((await request("get"))["result"], base)
+        self.assertTrue(delayed["success"], delayed)
+        zone, = delayed["result"]["zones"]
+        self.assertEqual(zone["alarm"], [1, 9])
+        self.assertEqual(zone["high_alarm"], [2, 9])
+        self.assertEqual(zone["refill_delay_seconds"], 4)
+        persisted = json.loads(path.read_bytes())["data"]["zones"][0]
+        self.assertEqual(persisted["refill_delay_seconds"], 4)
+        physical = path.read_bytes()
+        for bad in (-1, 1.5, True, 2**31):
+            rejected = await request("save", **compare(delayed["result"]), changes={"zones": [
+                {"id": zone_id, "alarm_delay_seconds": bad},
+            ]})
+            self.assertEqual(rejected["error"]["code"], "invalid_format", (bad, rejected))
+            self.assertEqual(path.read_bytes(), physical)
+        for bad in (-1, 1.5, "9"):
+            rejected = await request("save", **compare(delayed["result"]), changes={"zones": [
+                {"id": zone_id, "refill_delay_seconds": bad},
+            ]})
+            self.assertEqual(rejected["error"]["code"], "invalid_format", (bad, rejected))
+            self.assertEqual(path.read_bytes(), physical)
+        self.assertEqual((await request("get"))["result"], delayed["result"])
 
     async def test_native_options_explains_missing_threshold_when_enabling(self):
         request, empty = await self.settings()
@@ -443,7 +465,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("high_alarm", old_zone["tanks"][0])
         zone_id = old_zone["id"]
         old_bytes = self.settings_path().read_bytes()
-        for bad in ([2], [None, 1], [True, 1], [2, 0], [2, 1.5], [2, 2**31], [2**53, 1]):
+        for bad in ([2], [None, 1], [True, 1], [2, -1], [2, 1.5], [2, 2**31], [2**53, 1]):
             rejected = await request("save", **compare(original), changes={"zones": [{"id": zone_id, "high_alarm": bad}]})
             self.assertEqual(rejected["error"]["code"], "invalid_format", (bad, rejected))
             self.assertEqual(self.settings_path().read_bytes(), old_bytes)
@@ -494,23 +516,23 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.settings_path().read_bytes(), before)
         await self.save(invalid, high_alarm_upper_m=2.1, high_alarm_enabled=True)
         zone = await zone_settings()
-        self.assertEqual(zone["alarm"], [1.25, 1])
-        self.assertEqual(zone["high_alarm"], [2.1, 1])
+        self.assertEqual(zone["alarm"], [1.25, 0])
+        self.assertEqual(zone["high_alarm"], [2.1, 0])
         await self.save(await open_form(), clear_alarm_thresholds=["low"], **{
             "alarm_lower_m": 1.25, "high_alarm_upper_m": 2.1, "low_alarm_enabled": True,
         })
         zone = await zone_settings()
         self.assertIsNone(zone["alarm"])
-        self.assertEqual(zone["high_alarm"], [2.1, 1])
+        self.assertEqual(zone["high_alarm"], [2.1, 0])
         await self.save(await open_form(), alarm_lower_m=0)
         zone = await zone_settings()
-        self.assertEqual(zone["alarm"], [0, 1])
+        self.assertEqual(zone["alarm"], [0, 0])
         self.assertFalse(zone["low_alarm_enabled"])
-        self.assertEqual(zone["high_alarm"], [2.1, 1])
+        self.assertEqual(zone["high_alarm"], [2.1, 0])
         await self.save(await open_form(), clear_alarm_thresholds=["high"])
         zone = await zone_settings()
         self.assertNotIn("high_alarm", zone)
-        self.assertEqual(zone["alarm"], [0, 1])
+        self.assertEqual(zone["alarm"], [0, 0])
         self.assertFalse(self.calls)
 
     async def test_native_options_keep_grandfathered_values_in_full_form_posts(self):
@@ -547,14 +569,15 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.set_depth("115.1999999999999999999", "cm")
         request, base = await self.settings()
         reply = await request("save", **compare(base), changes={"zones": [
-            {"id": self.zone["id"], "refill": [1.25, 2.4], "alarm": [1.25, 1], "high_alarm": [1.152, 1]},
+            {"id": self.zone["id"], "refill": [1.25, 2.4], "alarm": [1.25, 1], "high_alarm": [1.152, 0]},
         ], "tanks": [{"id": self.tank, "scale_max_m": 4}]})
         self.assertTrue(reply["success"], reply)
         high = self.entity("binary_sensor", "high_level_alarm")
         self.assert_state(high, "off")
         self.set_depth("115.2", "cm")
         await self.hass.async_block_till_done()
-        self.assert_state(high, "off")
+        # Inclusive bound: the exact high threshold already violates.
+        self.assert_state(high, "on")
         self.set_depth("115.2000000000000000001", "cm")
         await self.hass.async_block_till_done()
         self.assert_state(high, "on")
@@ -566,7 +589,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attributes["uninus_water_display"], {
             "version": 1, "refill": (1.25, 2.4), "alarm": (1.25, 1), "scale_max_m": 4,
         })
-        self.assertEqual(attributes["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1.152, 1)})
+        self.assertEqual(attributes["uninus_water_high_alarm"], {"version": 1, "high_alarm": (1.152, 0)})
         self.set_depth("1151.999999999999999999", "mm")
         await self.wait_for_state(high, "off")
         self.set_depth("unavailable")
@@ -585,21 +608,21 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_high_alarm_lifecycle_does_not_replace_low_and_vice_versa(self):
-        self.set_depth("1.25")
-        await self.save(await self.thresholds(), alarm_lower_m=1.25, alarm_delay_seconds=40)
+        self.set_depth("1.24")
+        await self.save(await self.thresholds(), alarm_lower_m=1.25, alarm_delay_seconds=0)
         low = self.entity("binary_sensor", "low_level_alarm")
         platform = self.entry.runtime_data.settings.platforms["binary_sensor"]
         low_alarm = platform.entities[low]
         request, base = await self.settings()
         saved = await request("save", **compare(base), changes={"zones": [
-            {"id": self.zone["id"], "high_alarm": [1.25, 40]},
+            {"id": self.zone["id"], "high_alarm": [1.25, 0]},
         ]})
         self.assertTrue(saved["success"], saved)
         high = self.entity("binary_sensor", "high_level_alarm")
         self.assert_state(high, "off")
         self.assertIs(platform.entities[low], low_alarm)
         high_alarm = platform.entities[high]
-        await self.save(await self.thresholds(), alarm_lower_m=1.26, alarm_delay_seconds=40)
+        await self.save(await self.thresholds(), alarm_lower_m=1.26, alarm_delay_seconds=0)
         self.assertIs(platform.entities[high], high_alarm)
         self.assert_state(low, "on")
         request, base = await self.settings()
@@ -622,10 +645,10 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         peer_high = self.entity("binary_sensor", "high_level_alarm", peer)
         self.assert_state(high, "on")
         self.assert_state(peer_high, "off")
-        self.assertEqual((await self.settings())[1]["zones"][0]["tanks"][1]["high_alarm"], [1.25, 1])
+        self.assertEqual((await self.settings())[1]["zones"][0]["tanks"][1]["high_alarm"], [1.25, 0])
         row_id = self.registry.async_get(high).id
         replacement = self.register_probe("replacement", "replacement_depth")
-        self.set_depth("1.25", entity_id=replacement)
+        self.set_depth("1.24", entity_id=replacement)
         await self.save(await self.select("edit_tank", tank_id=self.tank), tank_name="Rebound", level_sensor=replacement)
         self.assertEqual(self.registry.async_get(high).id, row_id)
         self.assertEqual(self.registry.async_get(high).translation_key, "high_level_alarm")
@@ -658,7 +681,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
                         tank_name="Storage", level_sensor=self.probe, refill_switch=output,
                         confirm_device_cutoff=True)
         await self.save(await self.scale(), scale_max_m=3)
-        await self.save(await self.thresholds(), **REFILL, alarm_lower_m=1, alarm_delay_seconds=3)
+        await self.save(await self.thresholds(), **REFILL, alarm_lower_m=1, alarm_delay_seconds=0)
         await self.save(await self.scale())
         owner = self.entry.runtime_data
         options = self.entry.options
@@ -714,7 +737,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         request, current = await self.settings()
         self.assertEqual(current["zones"][0]["tanks"][0]["scale_max_m"], 2.5)
         self.assertNotIn("display_scales_m", self.entry.data)
-        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25})
+        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25, "alarm_delay_seconds": 1})
         self.assertEqual(self.hass.states.get(level).attributes["uninus_water_display"], {
             "version": 1, "scale_max_m": 2.5,
             "refill": (REFILL["refill_lower_m"], REFILL["refill_upper_m"]),
@@ -726,7 +749,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.scale())
         self.assertIsNone((await self.settings())[1]["zones"][0]["tanks"][0]["scale_max_m"])
         self.assertNotIn("display_scales_m", self.entry.data)
-        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25})
+        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25, "alarm_delay_seconds": 1})
         self.assertFalse(self.calls)
 
     async def test_display_scale_and_unrelated_options_keep_native_stale_cas_and_reload(self):
@@ -791,10 +814,13 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_low_alarm_recovers_immediately_from_invalid_sample(self):
-        await self.save(await self.thresholds(), **ALARM)
-        self.assertEqual(self.effective_policy(), {"alarm_lower_m": 1.25})
+        await self.save(await self.thresholds(), **{**ALARM, "alarm_delay_seconds": 0})
+        self.assertEqual(self.effective_policy(), {"alarm_lower_m": 1.25, "alarm_delay_seconds": 0})
         self.assertIsNone(self.entity("sensor", "refill_preview"))
         entity = self.entity("binary_sensor", "low_level_alarm")
+        # Start strictly above the inclusive low threshold.
+        self.set_depth("1.3")
+        await self.hass.async_block_till_done()
         self.assert_state(entity, "off")
         self.set_depth("125", "%")
         self.set_depth("1249", "mm")  # No yield between invalid and restored samples.
@@ -821,7 +847,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             ({"alarm_lower_m": 1}, "alarm_delay_seconds", "threshold_pair_required"),
             ({"alarm_delay_seconds": 1}, "alarm_lower_m", "threshold_pair_required"),
             (ALARM | {"alarm_lower_m": float("inf")}, "alarm_lower_m", "finite_threshold_required"),
-            (ALARM | {"alarm_delay_seconds": 0}, "alarm_delay_seconds", "positive_whole_delay"),
+            (ALARM | {"alarm_delay_seconds": -1}, "alarm_delay_seconds", "negative_whole_delay"),
             (ALARM | {"alarm_delay_seconds": 1.5}, "alarm_delay_seconds", "positive_whole_delay"),
         )
         for values in [case[0] for case in cases] + [ALARM | {"alarm_delay_seconds": True},
@@ -837,12 +863,14 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.scale(), scale_max_m=0.5)
         self.set_depth("0.07", "cm")
         await self.save(await self.thresholds(), **{
-            **ALARM, "alarm_lower_m": 0.0007, "refill_lower_m": 0.0007, "refill_upper_m": 0.0009,
+            **ALARM, "alarm_delay_seconds": 0, "alarm_lower_m": 0.0007,
+            "refill_lower_m": 0.0007, "refill_upper_m": 0.0009,
         })
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
         self.assert_state(preview, "refill_threshold")
-        self.assert_state(alarm, "off")
+        # Inclusive bound: the exact low threshold already violates.
+        self.assert_state(alarm, "on")
         self.set_depth("0.06999999999999999", "cm")
         await self.hass.async_block_till_done()
         self.assert_state(alarm, "on")
@@ -853,6 +881,25 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.set_depth("0.9", "mm")
         await self.hass.async_block_till_done()
         self.assert_state(preview, "stop_threshold")
+
+    async def test_alarm_entities_qualify_after_their_delay_and_release_immediately(self):
+        await self.save(await self.thresholds(), **ALARM)
+        alarm = self.entity("binary_sensor", "low_level_alarm")
+        self.set_depth("1.2")
+        await self.hass.async_block_till_done()
+        # A fresh violation must persist for the configured delay first.
+        self.assert_state(alarm, "off")
+        await self.wait_for_state(alarm, "on")
+        # Recovery releases immediately, without waiting again.
+        self.set_depth("1.3")
+        await self.hass.async_block_till_done()
+        self.assert_state(alarm, "off")
+        # A short dip that recovers before the delay never turns the alarm on.
+        self.set_depth("1.2")
+        await self.hass.async_block_till_done()
+        self.set_depth("1.3")
+        await self.hass.async_block_till_done()
+        self.assert_state(alarm, "off")
 
     async def add_peer(self):
         peer_source = self.register_probe("peer", "peer_depth")
@@ -893,15 +940,15 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         # rebind. The passive alias takeover above still remained unavailable.
         self.assertEqual(self.entity("sensor", "refill_preview"), preview)
         self.assertEqual(self.entity("binary_sensor", "low_level_alarm"), alarm)
-        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25})
+        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25, "alarm_delay_seconds": 1})
         self.assertEqual({ident: self.registry.async_get(ident).id for ident in (preview, alarm)},
                          original_registry_ids)
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         preview = self.entity("sensor", "refill_preview")
         alarm = self.entity("binary_sensor", "low_level_alarm")
-        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25})
+        self.assertEqual(self.effective_policy(), REFILL | {"alarm_lower_m": 1.25, "alarm_delay_seconds": 1})
         self.assert_state(preview, "refill_threshold")
-        self.assert_state(alarm, "on")
+        await self.wait_for_state(alarm, "on")
         self.set_depth("1", entity_id=peer_source)
         await self.hass.async_block_till_done()
         self.assert_state(peer_preview, "refill_threshold")
@@ -930,7 +977,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(current, old)
         self.set_depth("1")
         await self.hass.async_block_till_done()
-        self.assert_state(alarm, "on")
+        await self.wait_for_state(alarm, "on")
         await self.save(await self.select("remove_tank", tank_id=self.tank), confirm=True)
         self.set_depth("2")
         await self.hass.async_block_till_done()
@@ -965,7 +1012,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             self.assertTrue(restored)
             self.assert_state(preview, "refill_threshold")
-            self.assert_state(alarm, "on")
+            await self.wait_for_state(alarm, "on")
         finally:
             remove()
 
@@ -1000,7 +1047,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["1.24", "unknown"])
         self.assert_state(self.probe, "1.24")
         self.assert_state(preview, "refill_threshold")
-        self.assert_state(alarm, "on")
+        await self.wait_for_state(alarm, "on")
         self.assertEqual(seen, ["1.24", "unknown"])  # No later source event repaired it.
         self.assertEqual(self.calls, [])
 
@@ -1017,7 +1064,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         alarm = self.entity("binary_sensor", "low_level_alarm")
         self.set_depth("1")
         await self.hass.async_block_till_done()
-        self.assert_state(alarm, "on")
+        await self.wait_for_state(alarm, "on")
         seen = []
         self.listen_depth(seen.append)
 
@@ -1026,7 +1073,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["1.24", "2.5"])
         self.assert_state(self.probe, "1.24")
         self.assert_state(preview, "refill_threshold")
-        self.assert_state(alarm, "on")
+        await self.wait_for_state(alarm, "on")
         self.assertEqual(self.calls, [])
 
     async def test_upstream_inline_latest_high_cannot_be_overwritten_by_an_older_low(self):
@@ -1073,7 +1120,7 @@ class NativeThresholdPreviewTest(unittest.IsolatedAsyncioTestCase):
         await self.save(await self.thresholds(), **(REFILL | ALARM))
         self.set_depth("1.24")
         await self.hass.async_block_till_done()
-        self.assert_state(self.entity("binary_sensor", "low_level_alarm"), "on")
+        await self.wait_for_state(self.entity("binary_sensor", "low_level_alarm"), "on")
         self.assertEqual(self.entry.options["manual"], manual)
         self.assertEqual([self.entity("button", f"{role}_start") for role in ("refill", "alarm")], buttons)
         for entity_id in switches.values():

@@ -17,12 +17,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
-from .alarm_group import SharedAlarmDemand, SharedAlarmOutput, alarm_active, alarm_thresholds
+from .alarm_group import SharedAlarmDemand, SharedAlarmOutput, alarm_active, alarm_side_delay, alarm_thresholds
 from .manual import (
     CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_bindings, output_conflicts, output_row,
     source_conflicts,
 )
-from .settings import BINDINGS, SettingsError
+from .settings import BINDINGS, REFILL_DELAY, SettingsError
 from .sensor import _threshold_level_metres
 from .topology_lifecycle import MAX_RUNTIME_SECONDS, manual_rows, witness
 from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
@@ -1086,6 +1086,7 @@ class _Lease:
         self._source_unsub = None
         self._source_id = None
         self._queued = None
+        self._qualify_state = {}
         self.armed = self.suspended = self.tripped = False
         manual = controller.manual
         for name, saved in zip(ROLES, rows[1:], strict=True):
@@ -1187,13 +1188,52 @@ class _Lease:
         source = self.source()
         level = _threshold_level_metres(self.hass.states.get(source.entity_id)) if source else None
         if name in self.blocked or tank is None or level is None or level < 0:
+            self._unqualify(name)
             return False
-        pair = self.policy_for(self.controller.settings.tank_view(tank), name)
+        policy = self.controller.settings.tank_view(tank)
         if name == 'alarm':
-            return alarm_active(level, pair)
-        if pair is None or level > Decimal(str(pair[1])):
+            limits = alarm_thresholds(policy)
+            if not alarm_active(level, limits):
+                self._unqualify(name)
+                return False
+            delay = alarm_side_delay(policy, level, limits)
+            return self._qualify(name, (limits, delay), delay) or requested
+        pair = policy.get('refill')
+        if pair is None or level >= Decimal(str(pair[1])):
+            self._unqualify(name)
             return False
-        return level < Decimal(str(pair[0])) or requested
+        if level > Decimal(str(pair[0])):
+            # Hysteresis band: a running role keeps running; nothing new starts.
+            self._unqualify(name)
+            return requested
+        delay = policy.get(REFILL_DELAY) or 0
+        return self._qualify(name, (pair, delay), delay) or requested
+
+    def _qualify(self, name, sig, delay):
+        """True when the violation persisted for delay seconds; 0 is immediate."""
+        now = self.hass.loop.time()
+        state = self._qualify_state.get(name)
+        if state is None or state['sig'] != sig:
+            if state is not None and state['timer'] is not None:
+                state['timer'].cancel()
+            state = self._qualify_state[name] = {'since': now, 'timer': None, 'sig': sig}
+        if delay <= 0 or now - state['since'] >= delay:
+            return True
+        if state['timer'] is None:
+            state['timer'] = self.hass.loop.call_later(delay - (now - state['since']), self._qualify_fire, name)
+        return False
+
+    def _unqualify(self, name):
+        state = self._qualify_state.pop(name, None)
+        if state is not None and state['timer'] is not None:
+            state['timer'].cancel()
+
+    @callback
+    def _qualify_fire(self, name):
+        state = self._qualify_state.get(name)
+        if state is not None:
+            state['timer'] = None
+        self._evaluate()
 
     def start_authorized(self, role):
         controller = self.controller
@@ -1298,6 +1338,8 @@ class _Lease:
         if self._queued:
             self._queued.cancel()
             self._queued = None
+        for name in tuple(self._qualify_state):
+            self._unqualify(name)
         for name in tuple(self.roles):
             self.release_role(name)
 
