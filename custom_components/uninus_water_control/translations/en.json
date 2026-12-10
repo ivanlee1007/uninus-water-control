@@ -163,7 +163,7 @@
       },
       "save_parameters": {
         "title": "Tank display scale",
-        "description": "Per-tank display scale; thresholds are shared at the zone level and are not configured per tank. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancel writes nothing.",
+        "description": "Per-tank display scale; thresholds are shared at the zone level and are not configured per tank. Saving thresholds does not enable automatic control: automatic output is enabled through the card's automatic switch. Save explicitly; cancel writes nothing.",
         "data": {
           "scale_enabled": "Set the tank display scale",
           "scale_max_m": "Tank display scale maximum (m)"
@@ -232,7 +232,7 @@
       },
       "zone_parameters": {
         "title": "Zone shared parameters",
-        "description": "Shared thresholds apply to every tank in this zone and every card showing them. Thresholds currently provide read-only previews, not automatic control. Save explicitly; cancel writes nothing.",
+        "description": "Shared thresholds apply to every tank in this zone and every card showing them. Saving thresholds does not enable automatic control: automatic output is enabled per tank through the card's automatic switch, and the zone device's Automatic control master switch pauses or resumes the whole zone. Save explicitly; cancel writes nothing.",
         "data": {
           "refill_enabled": "Set zone shared refill thresholds",
           "refill_lower_m": "Refill lower threshold (m)",
@@ -337,6 +337,9 @@
       },
       "high_level_alarm": {
         "name": "{tank} high-level alarm preview"
+      },
+      "fault": {
+        "name": "Fault"
       }
     },
     "button": {

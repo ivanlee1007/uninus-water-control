@@ -546,7 +546,9 @@ class TestCNativeTranslations(TestCase):
             self.assertEqual(set(clear_labels), {'low', 'high'})
             self.assertTrue(all(clear_labels.values()))
             self.assertTrue(options['error'].get('invalid_parameters'))
-            self.assertEqual(set(translations['entity']['binary_sensor']), {'low_level_alarm', 'high_level_alarm'})
+            self.assertEqual(set(translations['entity']['binary_sensor']),
+                             {'low_level_alarm', 'high_level_alarm', 'fault'})
+            self.assertEqual(set(translations['entity']['switch']), {'auto_master'})
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'owned':
