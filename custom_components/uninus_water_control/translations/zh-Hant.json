@@ -341,6 +341,23 @@
       },
       "unavailable_count": {
         "name": "來源失效桶數"
+      },
+      "tank_level_short": {
+        "name": "水位"
+      },
+      "refill_status_short": {
+        "name": "補水狀態"
+      },
+      "alarm_status_short": {
+        "name": "警報狀態"
+      },
+      "refill_preview_short": {
+        "name": "補水門檻預覽",
+        "state": {
+          "refill_threshold": "達補水門檻",
+          "between_thresholds": "門檻之間",
+          "stop_threshold": "達停止門檻"
+        }
       }
     },
     "binary_sensor": {
@@ -355,6 +372,12 @@
       },
       "zone_alarm_active": {
         "name": "區內有桶告警"
+      },
+      "low_level_alarm_short": {
+        "name": "低液位告警預覽"
+      },
+      "high_level_alarm_short": {
+        "name": "高液位告警預覽"
       }
     },
     "button": {

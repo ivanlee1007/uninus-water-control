@@ -341,6 +341,23 @@
       },
       "unavailable_count": {
         "name": "Sources unavailable"
+      },
+      "tank_level_short": {
+        "name": "water level"
+      },
+      "refill_status_short": {
+        "name": "refill status"
+      },
+      "alarm_status_short": {
+        "name": "alarm status"
+      },
+      "refill_preview_short": {
+        "name": "refill threshold preview",
+        "state": {
+          "refill_threshold": "Refill threshold reached",
+          "between_thresholds": "Between thresholds",
+          "stop_threshold": "Stop threshold reached"
+        }
       }
     },
     "binary_sensor": {
@@ -355,6 +372,12 @@
       },
       "zone_alarm_active": {
         "name": "Any tank alarming"
+      },
+      "low_level_alarm_short": {
+        "name": "low-level alarm preview"
+      },
+      "high_level_alarm_short": {
+        "name": "high-level alarm preview"
       }
     },
     "button": {

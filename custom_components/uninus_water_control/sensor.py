@@ -87,7 +87,10 @@ class ManualStatus(SensorEntity):
                                       else controller_device_info(role.owner.entry))
         self._attr_icon = "mdi:water-pump" if role.name == "refill" else "mdi:alarm-light"
         self._attr_unique_id = f"{role.tank_id}_{role.name}_status"
-        self._attr_translation_key = f"{role.name}_status"
+        # Tank-device placement (zone entries) drops the {tank} prefix — the
+        # device name already carries it.
+        self._attr_translation_key = (f"{role.name}_status_short" if is_zone_entry(role.owner.entry)
+                                      else f"{role.name}_status")
         self._attr_translation_placeholders = dict(role.owner.labels_for(role.tank_id))
 
     async def async_added_to_hass(self):
@@ -132,6 +135,9 @@ class TankLevel(SensorEntity):
     def __init__(self, entry: ConfigEntry, zone: Zone, tank: Tank, zone_index: int, tank_index: int) -> None:
         """Bind one stable tank identity to its configured source."""
         self._entry = entry
+        # Zone entries place the level on the tank device — the device name
+        # carries the tank, so the generated name drops the {tank} prefix.
+        self._attr_translation_key = "tank_level_short" if is_zone_entry(entry) else "tank_level"
         self._attr_device_info = (tank_device_info(entry, tank) if is_zone_entry(entry)
                                   else zone_device_info(entry, zone))
         self._attr_unique_id = tank["id"]
@@ -331,7 +337,9 @@ class ThresholdEntity(Entity):
         self._attached = False
         self._pending_publish: Handle | None = None
         self._attr_unique_id = f"{tank['id']}_{kind}"
-        self._attr_translation_key = kind
+        # Zone entries place these on the tank device — the device name
+        # carries the tank, so the generated name drops the {tank} prefix.
+        self._attr_translation_key = f"{kind}_short" if is_zone_entry(entry) else kind
         self._attr_translation_placeholders = {"zone": zone["name"], "tank": tank["name"]}
         self._metadata = {"version": 1, "zone_id": zone["id"], "tank_id": tank["id"], "kind": kind}
 
