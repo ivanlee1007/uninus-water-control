@@ -44,7 +44,10 @@ def _zone_parameter_fields(values, original):
         vol.Optional("refill_enabled", description={"suggested_value": values["refill_enabled"]}): BooleanSelector(),
     }
     for field in PAIRS["refill"]:
-        fields[vol.Optional(field, description={"suggested_value": values[field]})] = NumberSelector({"mode": "box"})
+        # Meter thresholds take decimals: the card sliders and the alarm
+        # slider both step 0.05; an unset step renders integer-only fields.
+        fields[vol.Optional(field, description={"suggested_value": values[field]})] = NumberSelector(
+            {"mode": "box", "step": 0.05})
     fields[vol.Optional("refill_delay_seconds", description={"suggested_value": values["refill_delay_seconds"]})] = (
         NumberSelector({"mode": "box", "min": 0, "step": 1}))
     for direction, field in _ZONE_ALARM_LEVELS.items():

@@ -35,6 +35,10 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
                                       'refill_delay_seconds', 'alarm_lower_m', 'high_alarm_upper_m',
                                       'alarm_delay_seconds', 'low_alarm_enabled', 'high_alarm_enabled',
                                       'clear_alarm_thresholds'})
+        for name in ('refill_lower_m', 'refill_upper_m'):
+            _, selector = fields[name]
+            # Decimal-capable meters: never the integer-default step.
+            self.assertEqual(selector['selector']['number'], {'mode': 'box', 'step': 0.05}, name)
         for name, config in (
             ('alarm_lower_m', {'min': 0, 'max': 5, 'step': 0.05, 'mode': 'slider', 'unit_of_measurement': 'm'}),
             ('high_alarm_upper_m', {'min': 0, 'max': 5, 'step': 0.05, 'mode': 'slider', 'unit_of_measurement': 'm'}),
@@ -94,6 +98,9 @@ class TestNativeCParameters(IsolatedAsyncioTestCase):
         reopened = await self.submit(await self.option(entry, 'tank_parameters'), tank_id=tank_id)
         fields = {str(key): key.description.get('suggested_value') for key in reopened['data_schema'].schema}
         self.assertEqual(fields['scale_max_m'], 4)
+        scale_selectors = {str(key): selector for key, selector in reopened['data_schema'].schema.items()}
+        self.assertEqual(scale_selectors['scale_max_m'].serialize()['selector']['number'],
+                         {'mode': 'box', 'step': 0.05})
         before = path.read_bytes()
         self.hass.config_entries.options.async_abort(reopened['flow_id'])
         self.assertEqual(path.read_bytes(), before)

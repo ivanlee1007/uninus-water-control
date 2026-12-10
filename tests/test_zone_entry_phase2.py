@@ -222,6 +222,12 @@ class ZoneEntryPhase2Test(unittest.IsolatedAsyncioTestCase):
         form = await manager.async_configure(menu["flow_id"], {"next_step_id": "zone_parameters"})
         self.assertEqual(form["type"], FlowResultType.FORM, form)
         self.assertEqual(form["step_id"], "zone_parameters")
+        # Decimal-capable refill meters: the form must serialize a fractional
+        # step (the integer default rejects values like 0.8 in the browser).
+        refill_selectors = {str(key): selector for key, selector in form["data_schema"].schema.items()}
+        for name in ("refill_lower_m", "refill_upper_m"):
+            self.assertEqual(refill_selectors[name].serialize()["selector"]["number"],
+                             {"mode": "box", "step": 0.05}, name)
         result = await manager.async_configure(form["flow_id"], {
             "refill_enabled": True, "refill_lower_m": 0.5, "refill_upper_m": 2.0})
         self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)

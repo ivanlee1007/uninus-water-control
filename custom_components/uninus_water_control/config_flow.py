@@ -717,7 +717,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         else:
             fields = {
                 vol.Optional("scale_enabled", description={"suggested_value": values["scale_enabled"]}): BooleanSelector(),
-                vol.Optional("scale_max_m", description={"suggested_value": values["scale_max_m"]}): NumberSelector({"mode": "box"}),
+                # Display-scale meters step 0.05 like the card sliders; an
+                # unset step would reject every decimal value.
+                vol.Optional("scale_max_m", description={"suggested_value": values["scale_max_m"]}): (
+                    NumberSelector({"mode": "box", "step": 0.05})),
             }
         return self.async_show_form(step_id=step_id, data_schema=vol.Schema(fields), errors=errors)
 
