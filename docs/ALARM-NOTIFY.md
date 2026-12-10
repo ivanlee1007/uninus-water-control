@@ -16,7 +16,7 @@
 | `sensor.dong_qu_bu_shui_gao_jing_tanks_refilling` | 補水中桶數 | 通知內文 |
 | `sensor.dong_qu_bu_shui_gao_jing_sources_unavailable` | 來源失效桶數 | 通知內文 |
 | `sensor.dong_qu_bu_shui_gao_jing_tank_count` | 水桶數 | 通知內文 |
-| `binary_sensor.dong_1tong_low_level_alarm`／`high_level_alarm` | 單桶低／高液位告警 | 單桶精準通知 |
+| `binary_sensor.dong_1tong_low_level_alarm_preview`／`high_level_alarm_preview` | 單桶低／高液位告警（設告警門檻後才延遲建立、解除告警即銷毀） | 單桶精準通知 |
 | `binary_sensor.dong_1tong_fault` | 故障（引擎故障態或液位來源失效；未 arm 也回報） | 故障通知 |
 | `sensor.dong_1tong_refill_threshold_preview` | 補水門檻預覽（between_thresholds／stop_threshold 等） | 進場參考，不作為通知觸發 |
 
@@ -26,7 +26,7 @@
 
 設定 → 自動化與場景 → 新增自動化 → 右上 ⋮ →「以 YAML 編輯」，貼入後儲存。
 
-注意（2026.12 實測）：UI 管理的安裝（storage 模式）不載入 automations.yaml，REST/檔案方式建立的自動化不會生效——一律用上面的 UI 編輯器路徑。另 `notification_id` 欄位已不被接受，範本未使用。
+注意（2026.12 實測）：`notification_id` 欄位已不被接受，範本未使用。單桶告警實體（`*_preview`）是延遲建立：設了告警門檻才出現、解除告警即銷毀，引用它們的自動化在實體建立後會自動開始作用。若安裝裡有舊版同名實體（legacy 殘留，例如沒有 `_preview` 後綴的 `*_low_level_alarm`——已不再更新），務必確認引用的是實際反映告警狀態的實體。
 
 ```yaml
 alias: 補水控制—東區告警通知
