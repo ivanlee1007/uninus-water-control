@@ -533,6 +533,12 @@ class TestCNativeTranslations(TestCase):
             params = options['step']['parameters']['menu_options']
             self.assertTrue(params.get('zone_parameters'))
             self.assertTrue(params.get('tank_parameters'))
+            # The frontend's add-subentry buttons localize these keys as plain
+            # strings; an object value there renders an icon-only button.
+            subentry = translations['config_subentries']['tank']
+            self.assertIsInstance(subentry['entry_type'], str)
+            for flow in ('user', 'reconfigure'):
+                self.assertIsInstance(subentry['initiate_flow'][flow], str, (locale, flow))
             for step_id, fields in [('zone_parameters', zone), ('save_parameters', tank)]:
                 self.assertEqual(set(options['step'].get(step_id, {}).get('data', {})), fields)
             self.assertTrue(options['step']['zone_parameters']['data_description']['clear_alarm_thresholds'])

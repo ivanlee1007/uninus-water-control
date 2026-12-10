@@ -374,14 +374,8 @@
     "tank": {
       "entry_type": "Tank",
       "initiate_flow": {
-        "user": {
-          "title": "Add tank",
-          "description": "Add one tank to this zone."
-        },
-        "reconfigure": {
-          "title": "Reconfigure tank",
-          "description": "Change this tank's name and bindings."
-        }
+        "user": "Add tank",
+        "reconfigure": "Reconfigure tank"
       },
       "step": {
         "user": {

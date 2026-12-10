@@ -374,14 +374,8 @@
     "tank": {
       "entry_type": "水桶",
       "initiate_flow": {
-        "user": {
-          "title": "新增水桶",
-          "description": "將一個水桶加入這個區域。"
-        },
-        "reconfigure": {
-          "title": "重新設定水桶",
-          "description": "修改這個水桶的名稱與綁定。"
-        }
+        "user": "新增水桶",
+        "reconfigure": "重新設定水桶"
       },
       "step": {
         "user": {
