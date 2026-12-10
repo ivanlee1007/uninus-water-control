@@ -1111,6 +1111,15 @@ class UninusWaterDashboard extends HTMLElement {
     return autoFrom(this.#hass?.states?.[entity]?.attributes?.[AUTO]);
   }
 
+  // Operation targets resolve their entry through zone metadata: a zone
+  // entry's zone ID is its entry ID. Unscoped, so hidden zones still resolve.
+  #zoneIdForTank(tankId) {
+    for (const zone of zonesFrom(this.#hass?.states ?? {})) {
+      if (zone.tanks.some((tank) => tank.id === tankId)) return zone.id;
+    }
+    return null;
+  }
+
   #autoBlocksManual({ tankId, role }, entity) {
     const owner = this.#autoOwner;
     const saved = owner?.rows?.get(tankId);
@@ -1158,9 +1167,19 @@ class UninusWaterDashboard extends HTMLElement {
     // Keep an uncertain write interlocked until the explicit read succeeds.
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
+      const rows = await loadedEntryRows(callWS, this.#config.entry_id ?? null);
       if (!current()) return;
-      if ((id || group) && entry !== owner.entry) throw settingsError("scope_changed");
+      // A write targets the entry that owns its tank (a group action uses the
+      // acting member, or the first member). The entry must have been seen by
+      // the last full read, or the scope drifted under the card.
+      const targetTankId = id ?? tankId ?? (group ? Object.keys(group.members)[0] : null);
+      let entry;
+      if (targetTankId) {
+        const zoneId = this.#zoneIdForTank(targetTankId);
+        if (!zoneId) throw settingsError("entry_not_loaded");
+        entry = entryForZoneId(rows, zoneId);
+        if (!owner.entries?.has(entry)) throw settingsError("scope_changed");
+      }
       const projected = this.#groupProjections;
       if (id) {
         const { tanks: result } = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled }));
@@ -1173,14 +1192,20 @@ class UninusWaterDashboard extends HTMLElement {
         if (!current()) return;
         if (!groupWriteConfirmed(result.groups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
       }
-      const { tanks: rows, groups } = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: entry }));
-      if (!current()) return;
-      if (id && (rows.get(id)?.enabled !== enabled || rows.get(id)?.mode_confirmed === false)) throw settingsError("readback_required");
-      if (group && !groupWriteConfirmed(groups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
-      owner.rows = rows;
-      owner.groups = groups;
-      owner.groupOverrides = new Map([...groups].map(([id, value]) => [id, { value, baseline: projected.get(id) }]));
-      owner.entry = entry;
+      const mergedTanks = new Map();
+      const mergedGroups = new Map();
+      for (const row of rows) {
+        const dto = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: row.entry_id }));
+        if (!current()) return;
+        for (const [key, value] of dto.tanks) mergedTanks.set(key, value);
+        for (const [key, value] of dto.groups) if (!mergedGroups.has(key)) mergedGroups.set(key, value);
+      }
+      if (id && (mergedTanks.get(id)?.enabled !== enabled || mergedTanks.get(id)?.mode_confirmed === false)) throw settingsError("readback_required");
+      if (group && !groupWriteConfirmed(mergedGroups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
+      owner.rows = mergedTanks;
+      owner.groups = mergedGroups;
+      owner.entries = new Set(rows.map((row) => row.entry_id));
+      owner.groupOverrides = new Map([...mergedGroups].map(([gid, value]) => [gid, { value, baseline: projected.get(gid) }]));
       owner.error = undefined;
       if (!id && !group) {
         owner.errors.clear();
@@ -1541,7 +1566,9 @@ class UninusWaterDashboard extends HTMLElement {
     this.#renderZoneThresholdsControls(state);
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
+      const rows = await loadedEntryRows(callWS, this.#config.entry_id ?? null);
+      if (!current()) return;
+      const entry = entryForZoneId(rows, state.zoneId);
       if (!current()) return;
       const dto = await getSettings(callWS, entry);
       if (!current()) return;
@@ -1595,7 +1622,9 @@ class UninusWaterDashboard extends HTMLElement {
     this.#renderZoneThresholdsControls(state);
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
+      const rows = await loadedEntryRows(callWS, this.#config.entry_id ?? null);
+      if (!current()) return;
+      const entry = entryForZoneId(rows, state.zoneId);
       if (!current()) return;
       if (entry !== saved.entry) throw settingsError("scope_changed");
       const readback = await applySettings(callWS, entry, saved, { zones: [{ id: state.zoneId, ...changes }] }, current);
@@ -2017,9 +2046,13 @@ class UninusWaterDashboard extends HTMLElement {
     owner.groupLabels = new Map();
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const { zones } = await getSettings(callWS, owner.entry);
-      if (this.#autoOwner !== owner) return;
-      owner.groupLabels = new Map(zones.flatMap(({ tanks }) => tanks.map(({ id, name }) => [id, name])));
+      for (const entry of owner.entries ?? []) {
+        const { zones } = await getSettings(callWS, entry);
+        if (this.#autoOwner !== owner) return;
+        for (const { tanks } of zones) {
+          for (const { id, name } of tanks) owner.groupLabels.set(id, name);
+        }
+      }
       this.#render();
     } catch { /* Keep the stable ID fallback; label lookup must not gate equipment. */ }
   }
@@ -2174,7 +2207,7 @@ class UninusWaterDashboard extends HTMLElement {
         members: { ...group.members, ...Object.fromEntries(missing.map((tankId) => [tankId, "source_unavailable"])) } });
     }
     const owner = this.#autoOwner;
-    if (owner?.entry && !owner.groupLabels && [...groups.values()].some(({ members }) =>
+    if (owner?.entries?.size && !owner.groupLabels && [...groups.values()].some(({ members }) =>
       Object.keys(members).some((id) => !labels.has(id)))) void this.#loadGroupLabels(owner);
     for (const [id, name] of owner?.groupLabels ?? []) if (!labels.has(id)) labels.set(id, name);
     this.#updateGroupPanels(groups, labels);
@@ -2459,6 +2492,29 @@ async function discoverSettingsEntry(callWS, preferred) {
   }
   if (rows.length > 1) throw settingsError("ambiguous_entry");
   if (!rows.length || rows[0].state !== "loaded") throw settingsError("entry_not_loaded");
+  return rows[0].entry_id;
+}
+
+// Every operation resolves its entry from the loaded-entry rows once: a
+// scoped card keeps its own entry, an unscoped card sees every loaded entry.
+async function loadedEntryRows(callWS, scopedEntryId) {
+  const rows = await callWS({ type: "config_entries/get", domain: DOMAIN });
+  if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
+    throw settingsError("entry_not_loaded");
+  }
+  const loaded = rows.filter((row) => row.state === "loaded" &&
+    (!scopedEntryId || row.entry_id === scopedEntryId));
+  if (!loaded.length) throw settingsError("entry_not_loaded");
+  return loaded;
+}
+
+// A zone entry's zone ID IS its entry ID. Legacy-format zone IDs are not
+// entry IDs and fall back to single-entry discovery; an install with more
+// than one legacy entry stays ambiguous instead of guessing a target.
+function entryForZoneId(rows, zoneId) {
+  const direct = rows.find((row) => row.entry_id === zoneId);
+  if (direct) return direct.entry_id;
+  if (rows.length > 1) throw settingsError("ambiguous_entry");
   return rows[0].entry_id;
 }
 

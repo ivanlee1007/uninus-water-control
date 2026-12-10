@@ -532,3 +532,165 @@ def test_running_water_decorations_stop_under_reduced_motion(browser_page):
     page.emulate_media(reduced_motion='no-preference')
     flow, *rings = animations()
     assert flow != 'none' and all(ring != 'none' for ring in rings), animations()
+
+
+SETUP_MULTI_AUTO = """() => {
+    const type = 'custom:uninus-water-dashboard';
+    const east = '01K00A0000000000000000000E';
+    const west = '01K00A0000000000000000000F';
+    window.east = east;
+    window.west = west;
+    window.autoRows = {
+        [east]: [{id: id(41), enabled: false, refill_status: 'off', alarm_status: 'off'}],
+        [west]: [{id: id(42), enabled: true, refill_status: 'off', alarm_status: 'off'}],
+    };
+    window.wire = [];
+    window.entries = [
+        {domain: 'uninus_water_control', state: 'loaded', entry_id: east},
+        {domain: 'uninus_water_control', state: 'loaded', entry_id: west},
+    ];
+    window.ws = async msg => {
+        wire.push(structuredClone(msg));
+        if (msg.type === 'config_entries/get') return structuredClone(entries);
+        if (msg.type.endsWith('/auto/get')) return {tanks: structuredClone(autoRows[msg.entry_id] ?? [])};
+        if (msg.type.endsWith('/auto/set')) {
+            const row = autoRows[msg.entry_id].find(r => r.id === msg.tank_id);
+            row.enabled = msg.enabled;
+            return {tanks: structuredClone(autoRows[msg.entry_id])};
+        }
+        throw new Error('unexpected route ' + msg.type);
+    };
+    window.states = {};
+    const level = (entity, zoneId, zoneName, tankId, tankName, auto) => {
+        states[entity] = {
+            state: '1.0',
+            attributes: {
+                unit_of_measurement: 'm', friendly_name: 'DO NOT USE RAW NAME',
+                uninus_water_dashboard: {version: 1,
+                    zone: {id: zoneId, name: zoneName, index: 0},
+                    tank: {id: tankId, name: tankName, index: 0}},
+                uninus_water_auto: {enabled: auto.enabled, refill_status: 'off', alarm_status: 'off'},
+            },
+        };
+    };
+    level('sensor.dong_1', east, '東區補水/告警', id(41), '東1桶', autoRows[east][0]);
+    level('sensor.xi_1', west, '西區補水/告警', id(42), '西1桶', autoRows[west][0]);
+    window.hass = {user: {id: 'admin', is_admin: true}, connected: true,
+        connection: {connected: true}, callWS: ws, states};
+    window.card = (() => {
+        const c = normalCard();
+        c.setConfig({type});
+        c.hass = hass;
+        document.querySelector('#area').append(c);
+        return c;
+    })();
+}"""
+
+
+def test_auto_toggle_resolves_each_tank_own_entry_on_multi_entry_install(browser_page):
+    """Every tank's auto write targets the entry that owns its zone.
+
+    Regression: the auto layer demanded one unambiguous entry, so a multi-entry
+    install could neither read merged auto rows nor toggle any tank.
+    """
+    page = browser_page
+    page.evaluate(SETUP_MULTI_AUTO)
+    east_switch = page.get_by_role('switch', name='東1桶 · DIP 自動控制', exact=True)
+    expect(east_switch).to_be_enabled()
+    east_switch.click()
+    page.wait_for_function("wire.some(m => m.type.endsWith('/auto/set'))")
+    sets = page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))")
+    assert len(sets) == 1
+    assert sets[0]['entry_id'] == '01K00A0000000000000000000E'
+    assert sets[0]['tank_id'] == '0' * 30 + '29'
+    gets = page.evaluate("wire.filter(m => m.type.endsWith('/auto/get'))")
+    # Initial merged read (2 entries) + post-set refresh (2 entries).
+    assert len(gets) == 4
+    assert {m['entry_id'] for m in gets[2:]} == {
+        '01K00A0000000000000000000E', '01K00A0000000000000000000F'}
+    expect(east_switch).to_be_checked()
+
+
+SETUP_MULTI_PANEL = """() => {
+    const type = 'custom:uninus-water-dashboard';
+    const east = '01K00A0000000000000000000E';
+    const west = '01K00A0000000000000000000F';
+    window.servers = {
+        [east]: {version: 1, entry_id: east, revision: 'a'.repeat(64), source_snapshot: 'b'.repeat(64),
+            zones: [{id: east, name: '東區補水/告警', refill: [0.5, 1.5], alarm: [0.2, 1.0],
+                tanks: [{id: id(51), name: '東1桶', scale_max_m: null}]}]},
+        [west]: {version: 1, entry_id: west, revision: 'c'.repeat(64), source_snapshot: 'd'.repeat(64),
+            zones: [{id: west, name: '西區補水/告警', refill: [0.5, 1.5], alarm: null,
+                tanks: [{id: id(52), name: '西1桶', scale_max_m: null}]}]},
+    };
+    window.wire = [];
+    window.entries = [
+        {domain: 'uninus_water_control', state: 'loaded', entry_id: east},
+        {domain: 'uninus_water_control', state: 'loaded', entry_id: west},
+    ];
+    window.ws = async msg => {
+        wire.push(structuredClone(msg));
+        if (msg.type === 'config_entries/get') return structuredClone(entries);
+        if (msg.type.endsWith('/config_get')) return structuredClone(servers[msg.entry_id]);
+        if (msg.type.endsWith('/config_save')) {
+            const server = servers[msg.entry_id];
+            for (const row of msg.changes.zones ?? []) {
+                const zone = server.zones.find(z => z.id === row.id);
+                if ('refill' in row) zone.refill = row.refill;
+                const low = 'alarm_lower_m' in row ? row.alarm_lower_m : zone.alarm?.[0] ?? null;
+                const high = 'high_alarm_upper_m' in row ? row.high_alarm_upper_m : zone.high_alarm?.[0] ?? null;
+                const oldLow = zone.alarm, oldHigh = zone.high_alarm;
+                const oldLowEnabled = zone.low_alarm_enabled ?? !!oldLow;
+                const oldHighEnabled = zone.high_alarm_enabled ?? !!oldHigh;
+                zone.alarm = low === null ? null : [low, oldLow?.[1] ?? 0];
+                if (high === null) delete zone.high_alarm;
+                else zone.high_alarm = [high, oldHigh?.[1] ?? 0];
+                zone.low_alarm_enabled = row.low_alarm_enabled ?? (low !== null && (!oldLow || oldLowEnabled));
+                zone.high_alarm_enabled = row.high_alarm_enabled ?? (high !== null && (!oldHigh || oldHighEnabled));
+            }
+            server.revision = (server.revision[0] === 'a' ? 'c' : 'a').repeat(64);
+            return structuredClone(server);
+        }
+        throw new Error('unexpected route ' + msg.type);
+    };
+    window.states = {};
+    const level = (entity, zoneId, zoneName, tankId, tankName) => {
+        states[entity] = {state: '1.0', attributes: {
+            unit_of_measurement: 'm', friendly_name: 'DO NOT USE RAW NAME',
+            uninus_water_dashboard: {version: 1,
+                zone: {id: zoneId, name: zoneName, index: 0},
+                tank: {id: tankId, name: tankName, index: 0}}}};
+    };
+    level('sensor.dong_2', east, '東區補水/告警', id(51), '東1桶');
+    level('sensor.xi_2', west, '西區補水/告警', id(52), '西1桶');
+    window.hass = {user: {id: 'admin', is_admin: true}, connected: true,
+        connection: {connected: true}, callWS: ws, states};
+    window.card = (() => {
+        const c = normalCard();
+        c.setConfig({type});
+        c.hass = hass;
+        document.querySelector('#area').append(c);
+        return c;
+    })();
+}"""
+
+
+def test_zone_threshold_panel_loads_and_saves_its_own_entry_on_multi_entry(browser_page):
+    """Each zone's shared-threshold panel reads and writes its own entry."""
+    page = browser_page
+    page.evaluate(SETUP_MULTI_PANEL)
+    page.locator('.zone-thresholds summary').first.click()
+    low = page.get_by_role('checkbox', name='東區補水/告警 · 啟用低液位告警', exact=True)
+    expect(low).to_be_enabled()
+    gets = page.evaluate("wire.filter(m => m.type.endsWith('/config_get'))")
+    assert [m['entry_id'] for m in gets] == ['01K00A0000000000000000000E']
+    low.uncheck()
+    page.get_by_role('button', name='儲存共用門檻', exact=True).click()
+    page.get_by_text('已儲存並重新讀回確認。', exact=True).wait_for()
+    saves = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
+    assert len(saves) == 1
+    assert saves[0]['entry_id'] == '01K00A0000000000000000000E'
+    assert saves[0]['if_revision'] == 'a' * 64
+    assert saves[0]['changes']['zones'][0]['id'] == '01K00A0000000000000000000E'
+    assert saves[0]['changes']['zones'][0]['low_alarm_enabled'] is False
+    assert page.evaluate("servers['01K00A0000000000000000000E'].zones[0].low_alarm_enabled") is False
