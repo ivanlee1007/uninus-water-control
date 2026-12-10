@@ -932,6 +932,73 @@ class UninusWaterDashboard extends HTMLElement {
     return state;
   }
 
+  #createZoneHistory(zone, section, grid) {
+    const details = element("details", "zone-history");
+    const summary = element("summary");
+    summary.setAttribute("aria-label", "操作履歷，展開或收折");
+    const summaryLabel = element("span", "summary-label");
+    text(summaryLabel, "操作履歷");
+    const caret = element("span", "caret");
+    caret.setAttribute("aria-hidden", "true");
+    text(caret, "▾");
+    summary.append(summaryLabel, caret);
+    const panel = element("div", "zone-history-panel");
+    const toolbar = element("div", "zone-history-toolbar");
+    const list = element("div", "zone-history-list");
+    const notice = element("p", "zone-history-notice");
+    notice.setAttribute("role", "status");
+    const state = {
+      zoneId: zone.id, zone, details, list, notice,
+      records: null, filter: "all", loaded: false, loading: false,
+    };
+    const buttons = [];
+    for (const [key, label] of HISTORY_FILTERS) {
+      const button = element("button", "zone-history-filter");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(key === "all"));
+      text(button, label);
+      button.addEventListener("click", () => {
+        state.filter = key;
+        for (const [other, otherButton] of buttons) otherButton.setAttribute("aria-pressed", String(other === key));
+        renderHistoryList(state);
+      });
+      buttons.push([key, button]);
+      toolbar.append(button);
+    }
+    const refresh = element("button", "zone-history-refresh");
+    refresh.type = "button";
+    text(refresh, "重新整理");
+    refresh.addEventListener("click", () => void this.#loadZoneHistory(state));
+    toolbar.append(refresh);
+    panel.append(toolbar, list, notice);
+    details.append(summary, panel);
+    section.insertBefore(details, grid);
+    details.addEventListener("toggle", () => {
+      if (details.open && !state.loaded && !state.loading) void this.#loadZoneHistory(state);
+    });
+    return state;
+  }
+
+  async #loadZoneHistory(state) {
+    if (state.loading) return;
+    state.loading = true;
+    state.loaded = false;
+    state.records = null;
+    text(state.notice, "");
+    renderHistoryList(state);
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const dto = await callWS({ type: `${DOMAIN}/history_get`, entry_id: state.zoneId, limit: HISTORY_LIMIT });
+      state.records = Array.isArray(dto?.records) ? dto.records : [];
+      state.loaded = true;
+    } catch (error) {
+      text(state.notice, settingsMessage(error, "無法載入操作履歷；請重試。"));
+    } finally {
+      state.loading = false;
+      renderHistoryList(state);
+    }
+  }
+
   #newPanel(tankId, role, slot) {
     const host = element("div", "action-slot");
     host.dataset.manualRole = role;
@@ -1350,6 +1417,7 @@ class UninusWaterDashboard extends HTMLElement {
         section.append(head, grid);
         current = { section, heading, count, pill, grid, tiles: new Map() };
         current.thresholds = this.#createZoneThresholds(zone, section, grid);
+        current.history = this.#createZoneHistory(zone, section, grid);
       }
       const zoneKey = zoneInventoryKey(zone);
       if (current.thresholds.inventory !== zoneKey) {
@@ -1363,6 +1431,7 @@ class UninusWaterDashboard extends HTMLElement {
       for (const { checkbox, caption } of current.thresholds.alarms) checkbox.setAttribute("aria-label", `${zone.name} · ${caption.textContent}`);
       text(current.heading, zone.name);
       text(current.count, `${zone.tanks.length} 桶 · 水位單位 m`);
+      if (current.history) current.history.zone = zone;
       const nextTiles = new Map();
       const reports = [];
       const zoneGroups = new Set();

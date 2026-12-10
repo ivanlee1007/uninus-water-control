@@ -71,3 +71,23 @@ const scaleText = (max) => `水位量程：0–${max} m`;
 const NO_SCALE = "未設定水位量程";
 const UNAVAILABLE = "液位讀值不可用";
 
+
+// 操作履歷（路線圖項目 4 v2）：history_get 軌跡的顯示標籤與篩選分類。
+const OPERATION_LABEL = {
+  manual_start: "手動開始", manual_stop: "手動停止",
+  auto_arm: "自動開啟", auto_disarm: "自動關閉",
+  engine_start: "引擎啟動", engine_stop: "引擎停止",
+  fault: "故障", fault_cleared: "故障解除",
+  source_unavailable: "來源失效", source_recovered: "來源恢復",
+};
+const OPERATION_CATEGORY = {
+  manual_start: "manual", manual_stop: "manual",
+  auto_arm: "auto", auto_disarm: "auto", engine_start: "auto", engine_stop: "auto",
+  fault: "fault", fault_cleared: "fault",
+  source_unavailable: "source", source_recovered: "source",
+};
+const HISTORY_FILTERS = [["all", "全部"], ["manual", "手動"], ["auto", "自動"], ["fault", "故障"], ["source", "來源"]];
+const RESULT_LABEL = { ok: "成功", error: "失敗" };
+// 記錄的 reason 可能是故障碼（FAULT_TEXT）或 WS 錯誤碼。
+const HISTORY_REASON = { auto_not_configured: "自動輸出未設定", ...FAULT_TEXT };
+const HISTORY_LIMIT = 50;
