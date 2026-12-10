@@ -245,11 +245,18 @@ async def run(args) -> int:
             subs = await client.settle(lambda: two_subentries(client, entry_id))
             report.check("subentry 清單＝2", bool(subs) and len(subs) == 2, f"實際 {len(subs or [])}")
             tank_ids = {s["title"]: s["subentry_id"] for s in subs}
-            for s in subs:
-                data = s.get("data") or {}
-                if not data.get("level_sensor") or not data.get("level_sensor_registry_id"):
-                    report.check(f"subentry {s['title']} 資料完整", False, str(data))
-            report.check("subentry data 含來源綁定", True)
+            tank_sensors = {tank_names[0]: sensor_a, tank_names[1]: sensor_b}
+            # 2026.12's subentries/list omits data; validate the persisted
+            # bindings through the integration's own read-only projection.
+            topo_check = await client.ws({"type": f"{DOMAIN}/topology_get", "version": 1, "entry_id": entry_id})
+            topo_dto, _ = dto_of(topo_check)
+            tanks = ((topo_dto or {}).get("zones") or [{}])[0].get("tanks") or []
+            bound_ok = len(tanks) == 2 and all(
+                (t.get("level_sensor") or {}).get("entity_id") == tank_sensors.get(t.get("name"))
+                and (t.get("level_sensor") or {}).get("registry_id")
+                for t in tanks)
+            report.check("subentry 綁定落地（topology 投影）", bound_ok,
+                         str([(t.get("name"), t.get("level_sensor")) for t in tanks])[:220])
 
             # 6. 實體投影（state diff）＋ per-桶裝置綁定
             states_after = await client.settle(lambda: grown_states(client, states_before))
@@ -313,15 +320,17 @@ async def run(args) -> int:
             groups = await client.rest("POST", "/config/config_entries/options/flow", {"handler": entry_id})
             groups = await client.rest("POST", f"/config/config_entries/options/flow/{groups['flow_id']}",
                                        {"next_step_id": "manage_alarm_groups"})
-            report.check("群組管理表單可達", groups.get("type") == "form", str(groups.get("result") or ""))
+            report.check("群組管理選單可達", groups.get("type") == "menu"
+                         and "add_alarm_group" in (groups.get("menu_options") or [])
+                         and "back_to_main" in (groups.get("menu_options") or []),
+                         str(groups.get("menu_options") or groups.get("reason") or ""))
 
             # 9. Reconfigure fence 冒煙：原值重提交應成功且綁定不變
             reconfig = await client.rest("POST", "/config/config_entries/subentries/flow",
                                          {"handler": [entry_id, SUBENTRY_TYPE], "subentry_id": tank_id})
             report.check("reconfigure 表單", reconfig.get("type") == "form")
-            data = next(s for s in subs if s["subentry_id"] == tank_id).get("data") or {}
             again = await client.rest("POST", f"/config/config_entries/subentries/flow/{reconfig['flow_id']}",
-                                      {"tank_name": tank_names[0], "level_sensor": data.get("level_sensor")})
+                                      {"tank_name": tank_names[0], "level_sensor": tank_sensors[tank_names[0]]})
             report.check("reconfigure 原值重提交", again.get("type") == "abort"
                          and again.get("reason") == "reconfigure_successful", str(again.get("reason")))
 
