@@ -15,8 +15,8 @@
     "sensor"
   ],
   "documentation": "https://github.com/ivanlee1007/uninus-water-control",
-  "integration_type": "hub",
+  "integration_type": "device",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/ivanlee1007/uninus-water-control/issues",
-  "version": "0.17.0"
+  "version": "0.17.1"
 }
