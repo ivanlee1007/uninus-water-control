@@ -325,6 +325,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryError(message, translation_domain=DOMAIN, translation_key=str(err)) from None
     _async_prune_levels(hass, entry, settings)
     runtime = ManualController(hass, entry, settings)
+    from .history import OperationHistory
+    runtime.history = OperationHistory(hass, entry)
+    try:
+        await runtime.history.async_load()
+    except Exception:  # noqa: BLE001 - corrupt history must not block setup
+        _LOGGER.exception("operation history restore failed; starting empty")
     runtime.auto = AutoController(hass, entry, settings, runtime)
     await runtime.auto.async_initialize()
     entry.runtime_data = runtime

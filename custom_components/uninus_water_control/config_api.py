@@ -159,6 +159,15 @@ async def _dispatch_auto(hass, connection, msg):
             if "enabled" in msg:
                 await runtime.auto.async_set(msg["tank_id"], msg["enabled"], authorize_owner,
                                              cutoff_confirmed=msg.get("cutoff_confirmed", False))
+                history = getattr(runtime, "history", None)
+                if history is not None:
+                    history.record(
+                        "auto_arm" if msg["enabled"] else "auto_disarm",
+                        zone_id=msg["entry_id"] if is_zone_entry(entry) else None,
+                        tank_id=msg["tank_id"],
+                        actor=connection.user.id if connection.user else None,
+                        result="ok",
+                    )
             else:
                 await runtime.auto.async_verify_mode()
             await authorize_owner()
@@ -174,6 +183,19 @@ async def _dispatch_auto(hass, connection, msg):
     except Unauthorized:
         connection.send_error(msg["id"], "unauthorized", "Unauthorized")
     except SettingsError as err:
+        if "enabled" in msg:
+            ent = hass.config_entries.async_get_entry(msg["entry_id"])
+            rt = getattr(ent, "runtime_data", None) if ent is not None else None
+            history = getattr(rt, "history", None) if rt is not None else None
+            if history is not None:
+                history.record(
+                    "auto_arm" if msg.get("enabled") else "auto_disarm",
+                    zone_id=msg["entry_id"] if ent is not None and is_zone_entry(ent) else None,
+                    tank_id=msg["tank_id"],
+                    actor=connection.user.id if connection.user else None,
+                    result="error",
+                    reason=str(err),
+                )
         connection.send_error(msg["id"], str(err), str(err))
     except HomeAssistantError:
         connection.send_error(msg["id"], "auto_mode_failed", "Could not change automatic mode")
@@ -253,6 +275,28 @@ async def set_alarm_group(hass, connection, msg):
         connection.send_error(msg['id'], 'alarm_group_failed', 'Could not change shared alarm state')
 
 
+@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/history_get",
+                       vol.Required("entry_id"): _pattern(ENTRY),
+                       vol.Optional("limit"): vol.All(vol.Coerce(int), vol.Range(min=1, max=200))})
+@ws.require_admin
+@ws.async_response
+async def get_history(hass, connection, msg):
+    """Read the persisted operation history of one entry, newest first."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    runtime = getattr(entry, "runtime_data", None) if entry is not None else None
+    if entry is None or entry.state is not ConfigEntryState.LOADED or runtime is None:
+        connection.send_error(msg["id"], "entry_not_loaded", "entry_not_loaded")
+        return
+    history = getattr(runtime, "history", None)
+    if history is None:
+        connection.send_error(msg["id"], "history_unavailable", "history_unavailable")
+        return
+    connection.send_result(msg["id"], {
+        "entry_id": msg["entry_id"],
+        "records": history.recent(msg.get("limit", 50)),
+    })
+
+
 @callback
 def register(hass):
     if KEY not in hass.data:
@@ -263,4 +307,5 @@ def register(hass):
         ws.async_register_command(hass, get_auto)
         ws.async_register_command(hass, set_auto)
         ws.async_register_command(hass, set_alarm_group)
+        ws.async_register_command(hass, get_history)
         hass.data[KEY] = True

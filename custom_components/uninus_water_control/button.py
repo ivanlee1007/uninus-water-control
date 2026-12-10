@@ -63,18 +63,44 @@ class ManualButton(ButtonEntity):
         """Manual controls require an authenticated principal, not a system call."""
         context = self._context
         await self._async_authorize(context)
-        if self._action == "start":
-            settings = self._role.owner.settings
-            if settings.topology is None:
-                self._role.start(context)
-                return
-            try:
-                await settings.async_start_manual(self._role, context, self._async_authorize)
-            except SettingsError:
-                raise HomeAssistantError("Owned water topology unavailable; use the independent cutoff and recovery instructions",
-                                         translation_domain="uninus_water_control",
-                                         translation_key="topology_recovery_required") from None
-        elif self._action == "stop":
-            self._role.stop(context=context)
-        else:
-            self._role.reset()
+        failure = None
+        try:
+            if self._action == "start":
+                settings = self._role.owner.settings
+                if settings.topology is None:
+                    self._role.start(context)
+                    return
+                try:
+                    await settings.async_start_manual(self._role, context, self._async_authorize)
+                except SettingsError:
+                    raise HomeAssistantError("Owned water topology unavailable; use the independent cutoff and recovery instructions",
+                                             translation_domain="uninus_water_control",
+                                             translation_key="topology_recovery_required") from None
+            elif self._action == "stop":
+                self._role.stop(context=context)
+            else:
+                self._role.reset()
+        except Exception as err:
+            failure = str(err)
+            raise
+        finally:
+            if self._action in ("start", "stop"):
+                self._record_operation(f"manual_{self._action}", context, failure)
+
+    def _record_operation(self, operation: str, context, failure: str | None) -> None:
+        """Append the user command to the entry's operation history."""
+        history = getattr(self._role.owner, "history", None)
+        if history is None:
+            return
+        zone = self._role.owner.zone_for(self._role.tank_id)
+        row = self._role.output()
+        history.record(
+            operation,
+            zone_id=zone["id"] if zone else None,
+            tank_id=self._role.tank_id,
+            role=self._role.name,
+            output=row.entity_id if row is not None else None,
+            actor=context.user_id if context is not None else None,
+            result="error" if failure else "ok",
+            reason=failure,
+        )

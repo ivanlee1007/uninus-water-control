@@ -244,7 +244,7 @@ class ManualRole:
         self.requested = False
         self.closing = False
         self.running_seen = False
-        self.fault: str | None = None
+        self._fault: str | None = None
         self.on_task = None
         self.off_task = None
         self.settled = asyncio.Event()
@@ -263,6 +263,49 @@ class ManualRole:
         self._missing_at_activation = False
         self._isolated = False
         self._shared_alarm_feedback = getattr(owner, 'shared_alarm_feedback', False)
+
+    @property
+    def fault(self) -> str | None:
+        return self._fault
+
+    @fault.setter
+    def fault(self, value: str | None) -> None:
+        previous = self._fault
+        self._fault = value
+        if previous == value:
+            return
+        history = getattr(self.owner, "history", None)
+        if history is None:
+            return
+        zone = self.owner.zone_for(self.tank_id)
+        row = self.output()
+        history.record(
+            "fault" if value else "fault_cleared",
+            zone_id=zone["id"] if zone else None,
+            tank_id=self.tank_id,
+            role=self.name,
+            output=row.entity_id if row is not None else None,
+            actor=None,  # fault states are engine-observed, never user-authored
+            reason=value or previous,
+        )
+
+    def _record_engine(self, operation: str, reason: str | None = None) -> None:
+        """Record an engine-driven actuation; the actor is always the system."""
+        history = getattr(self.owner, "history", None)
+        if history is None:
+            return
+        zone = self.owner.zone_for(self.tank_id)
+        row = self.output()
+        history.record(
+            operation,
+            zone_id=zone["id"] if zone else None,
+            tank_id=self.tank_id,
+            role=self.name,
+            output=row.entity_id if row is not None else None,
+            actor=None,
+            result="ok",
+            reason=reason,
+        )
 
     def output(self):
         if self._isolated:
@@ -551,6 +594,8 @@ class ManualRole:
         self._feedback_timer = async_call_later(self.hass, FEEDBACK_SECONDS, self._feedback_expired)
         self._send(STATE_ON)
         self._publish()
+        if auto is not None:
+            self._record_engine("engine_start")
 
     @callback
     def reset(self):
@@ -578,6 +623,7 @@ class ManualRole:
             self._publish()
             return
         was_open = require_report or not self.closed
+        engine_stop = context is None and self.auto_owner is not None and (was_open or self.requested)
         self._idle_feedback_loss = None
         if context is not None:
             self._context_id = context.id
@@ -598,6 +644,8 @@ class ManualRole:
                 self._arm_off()
             self._settle_off()
         self._publish()
+        if engine_stop:
+            self._record_engine("engine_stop", reason=fault)
 
     @callback
     def _arm_off(self):

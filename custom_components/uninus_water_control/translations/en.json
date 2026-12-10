@@ -342,6 +342,9 @@
       "unavailable_count": {
         "name": "Sources unavailable"
       },
+      "operation_history": {
+        "name": "Operation history"
+      },
       "tank_level_short": {
         "name": "water level"
       },

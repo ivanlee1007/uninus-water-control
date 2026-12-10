@@ -178,6 +178,26 @@ class TankFault(BinarySensorEntity):
 
     @callback
     def _source_changed(self, event) -> None:
+        runtime = getattr(self._entry, "runtime_data", None)
+        history = getattr(runtime, "history", None) if runtime is not None else None
+        if history is not None:
+            old = event.data.get("old_state")
+            new = event.data.get("new_state")
+
+            def _dead(state):
+                return state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+            zone = next((z for z in runtime.settings.zones
+                         for t in z["tanks"] if t["id"] == self._tank_id), None)
+            zone_id = zone["id"] if zone else None
+            # Only clear transitions are recorded; boundaries without a prior
+            # state (old None on subscribe, new None on removal) stay silent.
+            if _dead(new) and not _dead(old):
+                history.record("source_unavailable", zone_id=zone_id, tank_id=self._tank_id,
+                               actor=None, reason=new.state if new is not None else "gone")
+            elif old is not None and _dead(old) and not _dead(new):
+                history.record("source_recovered", zone_id=zone_id, tank_id=self._tank_id,
+                               actor=None)
         self.async_write_ha_state()
 
     @callback

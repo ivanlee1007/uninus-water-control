@@ -342,6 +342,9 @@
       "unavailable_count": {
         "name": "來源失效桶數"
       },
+      "operation_history": {
+        "name": "操作履歷"
+      },
       "tank_level_short": {
         "name": "水位"
       },

@@ -20,6 +20,7 @@ from .inventory import (
     DOMAIN, Tank, Zone, controller_device_info, inventory, is_zone_entry, level_source, tank_device_info,
     zone_device_info,
 )
+from .history import SENSOR_RECENT
 from .settings import ENTRY, IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
 from .zone_view import (ZoneAggregateTracker, alarm_count, refilling_count, unavailable_count,
                         zone_tanks)
@@ -66,7 +67,7 @@ async def async_setup_entry(
         async_add_entities([kind(entry, zone)
                             for zone in inventory(entry)
                             for kind in (ZoneTankCount, ZoneRefillingCount, ZoneAlarmCount,
-                                         ZoneUnavailableCount)])
+                                         ZoneUnavailableCount, OperationHistorySensor)])
     else:
         async_add_entities([entity for entity, _ in previews])
 
@@ -628,3 +629,49 @@ class ZoneUnavailableCount(ZoneCountSensor):
 
     def _count(self):
         return unavailable_count(self.hass, zone_tanks(self._entry, self._zone_id))
+
+
+class OperationHistorySensor(SensorEntity):
+    """Zone operation history: the latest recorded operation and recent trail.
+
+    Read-only audit surface on the zone device; refreshed by the entry's
+    OperationHistory listeners — no polling. State is the newest operation
+    label (``idle`` before anything is recorded); the ``recent`` attribute
+    carries the newest trail for cards and automations.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:history"
+    _attr_translation_key = "operation_history"
+
+    def __init__(self, entry, zone):
+        self._entry = entry
+        self._zone = zone
+        self._zone_id = zone["id"]
+        self._attr_device_info = zone_device_info(entry, zone)
+        self._attr_unique_id = f"{zone['id']}_operation_history"
+        self._history = None
+
+    @property
+    def native_value(self):
+        last = self._history.last() if self._history is not None else None
+        return last["operation"] if last else "idle"
+
+    @property
+    def extra_state_attributes(self):
+        if self._history is None:
+            return {}
+        last = self._history.last()
+        return {
+            "recent": self._history.recent(SENSOR_RECENT),
+            "last_timestamp": last["timestamp"] if last else None,
+        }
+
+    async def async_added_to_hass(self):
+        runtime = getattr(self._entry, "runtime_data", None)
+        self._history = getattr(runtime, "history", None)
+        if self._history is not None:
+            self._history.on_record(self.async_write_ha_state)
+            self.async_on_remove(
+                lambda: self._history.off_record(self.async_write_ha_state))
