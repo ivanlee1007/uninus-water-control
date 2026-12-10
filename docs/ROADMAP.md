@@ -1,5 +1,17 @@
 # UNiNUS Water Control｜目前範圍與後續驗收
 
+## v0.18 路線圖（2026-12-10 定案，三批全收）
+
+> 詳細計劃見本地工作文件 `.hermes/plans/2026-12-10_v018-roadmap.md`。背景：對照外部架構建議後，確認 v0.17 zone-entry 重構（一區＝一個 Config Entry、一桶＝該區一個 tank Subentry）與建議核心架構同構；以下三批只補缺口。下方「現行產品契約」等章節為 v0.11–v0.16 時期紀錄，架構敘述以 v0.17 已發布模型為準。
+
+| 批次 | 版本 | 內容 |
+|---|---|---|
+| 1 | v0.17.2 | zone 改名（reconfigure flow）；對話框門控文字校準（第一版） |
+| 2 | v0.18.0 | .223 zone 自動觸發實機驗證；zone 級自動主閘門（zone AND 桶綁定閘）；桶 fault binary_sensor；文字終校 |
+| 3 | v0.18.x | zone 聚合 entities：tank／refilling／alarm／unavailable 計數＋「區內有桶告警」binary_sensor（掛 zone 裝置） |
+
+明確不取用（理由見計劃文件）：新 domain 改名、cm zone 單位、桶級門檻 number、跨組門檻硬驗證、移桶遷移、自訂面板、乾轉偵測（擱置）。
+
 ## 現行產品契約：C 方案
 
 以 [C-ARCHITECTURE.md](C-ARCHITECTURE.md) 為本輪現行契約。P1–P4 是分段開發紀錄，不因名稱或階段完成而宣稱完整補水產品已驗收。舊階段要求的「卡片完全唯讀／全部使用 Tile」及後來的「卡片編輯器寫入共享設定」，都由核准的 C 方案取代。
