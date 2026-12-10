@@ -22,7 +22,23 @@ from .topology_lifecycle import MARK, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER]
+
+
+def _entry_platforms(entry, roles):
+    """Platforms this entry type actually populates.
+
+    BUTTON serves manual roles; SWITCH serves the zone-entry master switch.
+    Forwarding SWITCH for legacy entries would needlessly load the switch
+    component, whose generic switch.turn_on/turn_off entity services would
+    then own those service calls for every entry of this integration.
+    """
+    platforms = [*PLATFORMS]
+    if roles:
+        platforms.append(Platform.BUTTON)
+    if is_zone_entry(entry):
+        platforms.append(Platform.SWITCH)
+    return platforms
 URL_BASE = f"/{DOMAIN}"
 DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
 _RESOURCE_LOCK = f"{DOMAIN}.dashboard_resource_lock"
@@ -331,7 +347,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     **tank_device_info(entry, _tank),
                     sw_version=_zone_version,
                 )
-    platforms = [*PLATFORMS, Platform.BUTTON] if runtime.roles else PLATFORMS
+    platforms = _entry_platforms(entry, runtime.roles)
     try:
         await hass.config_entries.async_forward_entry_setups(entry, platforms)
     except BaseException:
@@ -389,7 +405,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.require_restart()
         return False
     async with runtime.settings.lock:
-        platforms = [*PLATFORMS, Platform.BUTTON] if runtime.roles else PLATFORMS
+        platforms = _entry_platforms(entry, runtime.roles)
         if not await hass.config_entries.async_unload_platforms(entry, platforms):
             runtime.require_restart()
             return False

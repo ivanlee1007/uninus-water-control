@@ -39,7 +39,11 @@ class MasterProjectionTest(unittest.TestCase):
 
     def test_master_defaults_on(self):
         rows = _zone_rows([self._row()], stored=True)
-        self.assertIs(_zone_pairs(rows[self.IDENT])["auto_master"], True)
+        pairs = _zone_pairs(rows[self.IDENT])
+        # Absence means ON: readers gate with ``.get("auto_master", True)``,
+        # and rows that never committed a master keep the v0.17.3 schema.
+        self.assertNotIn("auto_master", pairs)
+        self.assertIs(pairs.get("auto_master", True), True)
 
     def test_rows_reject_non_bool_master(self):
         with self.assertRaises(SettingsError):

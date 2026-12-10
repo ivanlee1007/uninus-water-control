@@ -332,8 +332,10 @@ def _zone_pairs(row):
     for kind, flag in ALARM_ENABLE_FIELDS.items():
         pairs[flag] = row.get(flag, pairs.get(kind) is not None)
     pairs[REFILL_DELAY] = row.get(REFILL_DELAY, 0)
-    # Zone-wide automatic-control master; default ON preserves prior behaviour.
-    pairs["auto_master"] = row.get("auto_master", True)
+    # Zone-wide automatic-control master; only the zone writer commits it, so
+    # legacy rows keep their exact v0.17.3 schema. Absence means ON.
+    if "auto_master" in row:
+        pairs["auto_master"] = row["auto_master"]
     return pairs
 
 
@@ -362,10 +364,11 @@ def _merge_zone_pairs(current, edit):
         merged[kind] = pair
         merged[flag] = enabled
     merged[REFILL_DELAY] = edit.get(REFILL_DELAY, current.get(REFILL_DELAY, 0))
-    master = edit.get("auto_master", current.get("auto_master", True))
-    if type(master) is not bool:
-        _invalid()
-    merged["auto_master"] = master
+    master = edit.get("auto_master", current.get("auto_master"))
+    if master is not None:
+        if type(master) is not bool:
+            _invalid()
+        merged["auto_master"] = master
     return _zone_pairs(merged)
 
 
