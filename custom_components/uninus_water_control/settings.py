@@ -957,7 +957,7 @@ class Settings:
                 scales = [self.tank_view(tank)["scale_max_m"]
                           for zone in self.zones for tank in zone["tanks"]]
                 if not scales or any(scale is None or refill[1] > scale for scale in scales):
-                    _invalid()
+                    _invalid(detail="refill_band_exceeds_tank_scale")
             owner = getattr(self.entry, "runtime_data", None)
             if owner is None or owner.settings is not self or owner.retiring:
                 raise SettingsError("entry_not_loaded")
@@ -1003,7 +1003,7 @@ class Settings:
                 # Same band rule as the CAS path and the native writer: the
                 # refill band must fit the final effective scale of every tank.
                 if not scales or any(scale is None or refill[1] > scale for scale in scales.values()):
-                    _invalid()
+                    _invalid(detail="refill_band_exceeds_tank_scale")
             else:
                 for ident, edit in tank_edits.items():
                     if "scale_max_m" not in edit:

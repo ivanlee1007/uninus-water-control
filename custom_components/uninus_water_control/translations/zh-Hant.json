@@ -7,6 +7,13 @@
         "data": {
           "zone_name": "區域名稱"
         }
+      },
+      "reconfigure": {
+        "title": "重新命名區域",
+        "description": "變更區域名稱；水桶、門檻與綁定不受影響。",
+        "data": {
+          "zone_name": "區域名稱"
+        }
       }
     },
     "error": {
@@ -17,10 +24,12 @@
       "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。",
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
       "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
-      "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。"
+      "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。",
+      "invalid_scale": "液位圖量程須大於零。"
     },
     "abort": {
-      "already_configured": "水位控制器已設定。請使用「設定」管理區域與水箱。"
+      "already_configured": "水位控制器已設定。請使用「設定」管理區域與水箱。",
+      "reconfigure_successful": "區域已更名。"
     }
   },
   "options": {
@@ -263,7 +272,8 @@
       "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
       "whole_seconds_required": "請輸入整數秒數。",
-      "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。"
+      "level_source_changed": "此表單開啟後，使用該實體 ID 的感測器已變更。請確認選取的感測器。若要使用原實體 ID 的替代感測器，請重新開啟此表單並選取該感測器。",
+      "refill_band_exceeds_tank_scale": "補水上限不得超過區內任何水桶的液位圖量程；請先為每顆水桶設定量程（水桶表單或卡片）。"
     },
     "abort": {
       "entry_not_loaded": "控制器未載入。載入後請重新開啟「設定」。",
@@ -383,6 +393,7 @@
           "description": "開關綁定僅供記錄；此整合不會操作開關。",
           "data": {
             "tank_name": "水箱名稱",
+            "scale_max_m": "液位圖量程上限（公尺，選填）",
             "level_sensor": "液位感測器",
             "refill_switch": "補水開關（選填）",
             "alarm_switch": "警報開關（選填）"
@@ -395,6 +406,7 @@
           "title": "重新設定水桶",
           "data": {
             "tank_name": "水箱名稱",
+            "scale_max_m": "液位圖量程上限（公尺，選填）",
             "level_sensor": "液位感測器",
             "refill_switch": "補水開關（選填）",
             "alarm_switch": "警報開關（選填）"

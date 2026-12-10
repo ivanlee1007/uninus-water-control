@@ -11,7 +11,7 @@ from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID, KEY_H
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlowWithReload
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.http import current_request
 from homeassistant.helpers.selector import BooleanSelector, NumberSelector, SelectSelector, TextSelector
 
@@ -64,6 +64,35 @@ class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(title=zone_name, data={"model": ZONE_ENTRY_MODEL})
         return self.async_show_form(step_id="user", data_schema=schema)
 
+    async def async_step_reconfigure(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Rename the zone; tanks keep their bindings in their own flow."""
+        entry = self._get_reconfigure_entry()
+        if not is_zone_entry(entry):
+            return self.async_abort(reason="invalid_target")
+        errors = {}
+        if user_input is not None:
+            name = (user_input.get("zone_name") or "").strip()
+            if not name:
+                errors = {"zone_name": "blank_name"}
+            else:
+                # Re-resolve: the entry may have changed while the form was open.
+                entry = self._get_reconfigure_entry()
+                if not is_zone_entry(entry):
+                    return self.async_abort(reason="invalid_target")
+                renamed = name != (entry.title or "")
+                if renamed:
+                    registry = dr.async_get(self.hass)
+                    device = registry.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+                    if device is not None and device.name != name:
+                        registry.async_update_device(device.id, name=name)
+                return self.async_update_reload_and_abort(
+                    entry, title=name, reload_even_if_entry_is_unchanged=renamed)
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(_text_field("zone_name", {"zone_name": entry.title or ""})),
+            errors=errors,
+        )
+
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict:
@@ -88,6 +117,7 @@ class TankSubentryFlowHandler(ConfigSubentryFlow):
         data = subentry.data or {}
         return {
             "tank_name": data.get("name") or subentry.title,
+            "scale_max_m": data.get("scale_max_m"),
             "level_sensor": data.get("level_sensor"),
             "refill_switch": data.get("refill_switch"),
             "alarm_switch": data.get("alarm_switch"),
@@ -100,6 +130,9 @@ class TankSubentryFlowHandler(ConfigSubentryFlow):
             "refill_switch": values.get("refill_switch"),
             "alarm_switch": values.get("alarm_switch"),
         }
+        scale = values.get("scale_max_m")
+        if scale is not None:
+            data["scale_max_m"] = float(scale)
         registry = er.async_get(self.hass)
         for field in ("level_sensor", "refill_switch", "alarm_switch"):
             ident = data.get(field)
@@ -512,9 +545,12 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 except SettingsError as err:
                     reason = str(err)
                     if reason == "invalid_format":
-                        field = next((f"{side}_alarm_enabled" for side in _ZONE_ALARM_LEVELS
-                                      if err.detail == f"{side}_alarm_enabled_requires_threshold"), "base")
-                        errors = {field: err.detail or "invalid_parameters"}
+                        if err.detail == "refill_band_exceeds_tank_scale":
+                            errors = {"refill_upper_m": "refill_band_exceeds_tank_scale"}
+                        else:
+                            field = next((f"{side}_alarm_enabled" for side in _ZONE_ALARM_LEVELS
+                                          if err.detail == f"{side}_alarm_enabled_requires_threshold"), "base")
+                            errors = {field: err.detail or "invalid_parameters"}
                     else:
                         raise AbortFlow("configuration_changed" if reason in ("stale_revision", "stale_source")
                                         else reason if reason in ("entry_not_loaded", "readback_required")

@@ -120,6 +120,12 @@ def _text_field(field: str, values: dict) -> dict:
 
 def _tank_fields(values: dict) -> dict:
     fields = _text_field("tank_name", values)
+    scale = values.get("scale_max_m")
+    # Native scale input: the card stays the primary surface, but a tank must
+    # be able to carry a display scale without ever touching the card.
+    fields[vol.Optional("scale_max_m",
+                        description={"suggested_value": scale} if scale is not None else None)] = (
+        NumberSelector({"mode": "box", "min": 0, "step": 0.05}))
     for field, domain in ENTITY_FIELDS.items():
         marker = vol.Required if field == LEVEL_SENSOR else vol.Optional
         fields[marker(field, description={"suggested_value": values.get(field)})] = EntitySelector(
@@ -132,6 +138,14 @@ def _field_errors(hass: HomeAssistant, values: dict) -> dict[str, str]:
     errors = {
         field: "blank_name" for field in ("zone_name", "tank_name") if field in values and not values[field].strip()
     }
+    scale = values.get("scale_max_m")
+    if scale is not None:
+        try:
+            positive = float(scale) > 0
+        except (TypeError, ValueError):
+            positive = False
+        if not positive:
+            errors["scale_max_m"] = "invalid_scale"
     # The EntitySelector's filter is UI metadata and its validator accepts UUIDs.
     for field, domain in ENTITY_FIELDS.items():
         if field not in values:
