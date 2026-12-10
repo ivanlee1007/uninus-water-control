@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
-from .inventory import DOMAIN
+from .inventory import DOMAIN, is_zone_entry
 from .settings import ENTRY, IDENT, KEY, TOKEN, SettingsError, matches
 from .topology_lifecycle import MARK, enrollment_fence, valid_witness, witness
 
@@ -62,15 +62,19 @@ async def _dispatch(hass, connection, msg):
         entry = hass.config_entries.async_get_entry(msg["entry_id"])
         runtime = getattr(entry, "runtime_data", None) if entry and entry.domain == DOMAIN else None
         if entry and entry.domain == DOMAIN and topology:
-            if MARK not in entry.data:
-                raise SettingsError("topology_not_enrolled")
-            marked = witness(entry)
-            if not valid_witness(marked):
-                raise SettingsError("topology_recovery_required")
-            if reason := enrollment_fence(hass, entry):
-                raise SettingsError(reason)
-            if marked["phase"] == "requested":
-                raise SettingsError("topology_restart_required")
+            if not (is_zone_entry(entry) and topology_get):
+                # A zone entry has no CAS ownership; only the read-only
+                # topology_get projection is admitted, inventory edits stay
+                # on the native subentry surface.
+                if MARK not in entry.data:
+                    raise SettingsError("topology_not_enrolled")
+                marked = witness(entry)
+                if not valid_witness(marked):
+                    raise SettingsError("topology_recovery_required")
+                if reason := enrollment_fence(hass, entry):
+                    raise SettingsError(reason)
+                if marked["phase"] == "requested":
+                    raise SettingsError("topology_restart_required")
             busy = runtime and runtime.settings.topology_busy and not (topology_get and runtime.settings.indeterminate_topology)
             if busy or (runtime is None and entry.state is ConfigEntryState.SETUP_ERROR):
                 raise SettingsError("topology_recovery_required")

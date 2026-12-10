@@ -173,8 +173,19 @@ function manualFrom(states) {
   return byTank;
 }
 
+// Zone-entry installs carry ULID entry/subentry IDs; legacy installs carry
+// 32-hex. Both are stable registry identities for zone/tank slots.
+const INVENTORY_ID = /^(?:[0-9a-f]{32}|[0-9A-HJKMNP-TV-Z]{26})$/;
+
 function validInventoryId(id) {
-  return typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
+  return typeof id === "string" && INVENTORY_ID.test(id);
+}
+
+// One card shows one zone entry on a multi-entry install: the zone entry's
+// zone ID IS its entry ID, so the configured entry_id scopes every list.
+function scopedZones(states, config) {
+  const zones = zonesFrom(states);
+  return config?.entry_id ? zones.filter((zone) => zone.id === config.entry_id) : zones;
 }
 
 const previewKey = (zone, tank) => `${zone}:${tank}`;

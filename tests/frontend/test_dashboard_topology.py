@@ -51,7 +51,7 @@ def test_no_public_topology_mutator_or_binding_picker(browser_page, surface):
 
 @pytest.mark.parametrize('code,status', [
     ('settings_unavailable', '無法安全讀取整合設定'),
-    ('entry_not_loaded', '找不到唯一且已載入的補水整合'),
+    ('entry_not_loaded', '找不到已載入的補水整合'),
     ('unauthorized', '只有整合管理員可以讀取及套用設定'),
     (None, '無法驗證整合回傳的設定'),
 ], ids=['unavailable', 'entry-not-loaded', 'unauthorized', 'wrong-entry-readback'])

@@ -1318,7 +1318,8 @@ def test_editor_display_mode_segmented_emits_card_config(browser_page):
         window.editor.setConfig({type: 'custom:uninus-water-dashboard', display_mode: 'thin'});
     }""")
     page.evaluate("document.getElementById('area').remove(); editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")
-    assert page.evaluate("events[0]") == {"type": "custom:uninus-water-dashboard", "display_mode": "dense",
+    assert page.evaluate("events[0]") == {"type": "custom:uninus-water-dashboard", "entry_id": None,
+        "display_mode": "dense",
         "show_details": False, "zone_ids": [], "tank_ids": [], "tank_order": []}
     # Re-selecting the current mode emits nothing.
     page.evaluate("editor.shadowRoot.querySelector('.segmented [data-value=\"dense\"]').click()")

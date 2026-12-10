@@ -268,7 +268,7 @@ class UninusWaterDashboard extends HTMLElement {
     // Keep an uncertain write interlocked until the explicit read succeeds.
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS);
+      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
       if (!current()) return;
       if ((id || group) && entry !== owner.entry) throw settingsError("scope_changed");
       const projected = this.#groupProjections;
@@ -651,7 +651,7 @@ class UninusWaterDashboard extends HTMLElement {
     this.#renderZoneThresholdsControls(state);
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS);
+      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
       if (!current()) return;
       const dto = await getSettings(callWS, entry);
       if (!current()) return;
@@ -705,7 +705,7 @@ class UninusWaterDashboard extends HTMLElement {
     this.#renderZoneThresholdsControls(state);
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const entry = await discoverSettingsEntry(callWS);
+      const entry = await discoverSettingsEntry(callWS, this.#config.entry_id ?? null);
       if (!current()) return;
       if (entry !== saved.entry) throw settingsError("scope_changed");
       const readback = await applySettings(callWS, entry, saved, { zones: [{ id: state.zoneId, ...changes }] }, current);
@@ -1115,7 +1115,7 @@ class UninusWaterDashboard extends HTMLElement {
 
   #displayZones(states) {
     const config = this.#config;
-    return zonesFrom(states).filter(zone => !config.zone_ids.length || config.zone_ids.includes(zone.id)).map(zone => ({
+    return scopedZones(states, config).filter(zone => !config.zone_ids.length || config.zone_ids.includes(zone.id)).map(zone => ({
       ...zone,
       tanks: sortedByOrder(zone.tanks.filter(tank => !config.tank_ids.length || config.tank_ids.includes(tank.id)), config.tank_order),
     })).filter(zone => zone.tanks.length);
@@ -1236,7 +1236,7 @@ class UninusWaterDashboard extends HTMLElement {
     if (!this.isConnected || !this.#configured) return;
     const states = this.#hass?.states;
     this.#shell.toggleAttribute("data-dark", this.#hass?.themes?.darkMode === true);
-    const allZones = zonesFrom(states ?? {});
+    const allZones = scopedZones(states ?? {}, this.#config);
     const zones = this.#displayZones(states ?? {});
     const allTanks = allZones.flatMap((zone) => zone.tanks);
     const visibleTanks = zones.flatMap((zone) => zone.tanks);
@@ -1495,8 +1495,11 @@ class UninusWaterDashboard extends HTMLElement {
 }
 
 const EDITOR_TAG = `${TAG}-editor`;
-const ENTRY_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const SETTINGS_ID = /^[0-9a-f]{32}$/;
+// Entry IDs are ULIDs on current Core and 32-hex on older installs; zone and
+// tank slots follow the same dual form (a zone entry's IDs are its entry and
+// subentry IDs). Client-side validation only — the backend stays the gate.
+const ENTRY_ID = /^(?:[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{32})$/;
+const SETTINGS_ID = ENTRY_ID;
 const REVISION = /^[0-9a-f]{64}$/;
 const matchesId = (value, pattern) => typeof value === "string" && pattern.test(value) && value.trim() === value;
 const validScale = (value) => value === null || (Number.isFinite(value) && value > 0);
@@ -1552,10 +1555,17 @@ const stableConfigKey = (config) => JSON.stringify({ ...config, zone_ids: scopeK
 const scopeKey = (config) => [config.zone_ids.slice().sort(), config.tank_ids.slice().sort()];
 const zoneInventoryKey = (zone) => JSON.stringify(zone.tanks.map(({ id, entity }) => [id, entity]).sort());
 
-async function discoverSettingsEntry(callWS) {
+async function discoverSettingsEntry(callWS, preferred) {
   const rows = await callWS({ type: "config_entries/get", domain: DOMAIN });
   if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
     throw settingsError("entry_not_loaded");
+  }
+  if (preferred) {
+    // A scoped card names its zone entry; a missing or unloaded pick is an
+    // error the settings panel surfaces, never a silent fall back.
+    const row = rows.find((item) => item.entry_id === preferred);
+    if (!row || row.state !== "loaded") throw settingsError("entry_not_loaded");
+    return row.entry_id;
   }
   if (rows.length > 1) throw settingsError("ambiguous_entry");
   if (!rows.length || rows[0].state !== "loaded") throw settingsError("entry_not_loaded");
@@ -1591,6 +1601,7 @@ const EDITOR_CSS = `
   .editor-tabs button[aria-selected=true] { border-bottom-color:var(--primary-color,#075f92); color:var(--primary-text-color,#143047); }
   .editor-tabs button:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:-2px; border-radius:4px; }
   .scale-zone { border:1px solid var(--divider-color,#cddce7); border-radius:10px; padding:2px 12px 8px; margin-bottom:9px; min-width:0; }
+  .entry-select { width:100%; padding:7px 8px; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#143047); font:inherit; }
   .scale-zone legend { font-size:12px; font-weight:700; color:var(--secondary-text-color,#5b7286); letter-spacing:.02em; padding:0 4px; }
   .scale-row { display:flex; align-items:center; gap:8px; padding:5px 0; }
   .scale-row .name { flex:1; min-width:0; overflow-wrap:anywhere; font-size:13px; }
@@ -1674,8 +1685,8 @@ const EDITOR_CSS = `
 `;
 
 const SETTINGS_MESSAGES = {
-  ambiguous_entry: "找到多筆補水整合，無法安全選定設定範圍。",
-  entry_not_loaded: "找不到唯一且已載入的補水整合。",
+  ambiguous_entry: "找到多筆補水整合，請在卡片設定的「顯示範圍」選擇要顯示的區域。",
+  entry_not_loaded: "找不到已載入的補水整合；若已選擇區域，請確認該區域整合已載入。",
   scope_changed: "補水整合範圍已變更，請重新讀取設定。",
   unauthorized: "只有整合管理員可以讀取及套用設定。",
   stale_revision: "設定已被變更；請重新讀取並核對後再修改。本次草稿未套用。",
@@ -1768,10 +1779,14 @@ function displayConfig(config) {
       throw new Error(`Invalid ${key}`);
     }
   }
+  if (config.entry_id !== undefined && config.entry_id !== null && !matchesId(config.entry_id, ENTRY_ID)) {
+    throw new Error("Invalid entry_id");
+  }
   for (const key of ["show_details", ...REFILL_MARKERS.map(({ key }) => key)]) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`Invalid ${key}`);
   }
-  return { ...config, zone_ids: [...new Set(config.zone_ids ?? [])], tank_ids: [...new Set(config.tank_ids ?? [])],
+  return { ...config, entry_id: config.entry_id ?? null,
+    zone_ids: [...new Set(config.zone_ids ?? [])], tank_ids: [...new Set(config.tank_ids ?? [])],
     tank_order: [...new Set(config.tank_order ?? [])],
     show_details: config.show_details ?? false,
     display_mode: config.display_mode === "dense" ? "dense" : "thin" };

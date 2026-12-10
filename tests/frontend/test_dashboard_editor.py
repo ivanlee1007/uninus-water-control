@@ -227,3 +227,47 @@ def test_preview_and_incomplete_host_flags_block_action_methods(browser_page):
         assert action.is_visible() and action.is_disabled()
         action.dispatch_event("click")
     assert page.evaluate("calls") == []
+
+
+def test_entry_picker_selects_zone_entry_and_scopes_rendering(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("""() => {
+      window.entry2 = '01K00A00000000000000000002';
+      // The client-side entry cache drives the picker without any WS read.
+      hass.config = {entries: {
+        [entry]: {domain: 'uninus_water_control', title: '東區'},
+        [entry2]: {domain: 'uninus_water_control', title: '西區'}}};
+      const west = projection(4);
+      west.entity_id = 'sensor.p4';
+      west.attributes.uninus_water_dashboard.zone = {id: entry2, name: '西區', index: 1};
+      west.attributes.uninus_water_dashboard.tank = {id: id(5), name: '西桶', index: 0};
+      hass.states['sensor.p4'] = west;
+      window.events = [];
+      const cls = customElements.get('uninus-water-dashboard');
+      editor = cls.getConfigElement();
+      editor.hass = hass;
+      editor.addEventListener('config-changed', (e) => events.push(e.detail.config));
+      editor.setConfig({type: 'custom:uninus-water-dashboard'});
+      document.querySelector('#area').append(editor);
+    }""")
+    page.get_by_role('tab', name='顯示範圍', exact=True).click()
+    select = page.locator('select.entry-select')
+    expect(select).to_be_visible()
+    expect(select.locator('option')).to_have_count(3)
+    select.select_option('01K00A00000000000000000002')
+    page.wait_for_function("window.events.some(e => e.entry_id === '01K00A00000000000000000002')")
+    # The display editor stays free of private reads: the picker never calls WS.
+    assert page.evaluate('wire') == []
+    # The picked entry scopes the card: only its zone renders.
+    page.evaluate("""() => {
+      card.remove();
+      card = normalCard();
+      card.setConfig({type: 'custom:uninus-water-dashboard', entry_id: entry2});
+      card.hass = hass;
+      document.querySelector('#area').append(card);
+    }""")
+    expect(page.locator('.tank')).to_have_count(1)
+    card_view = page.locator('uninus-water-dashboard')
+    expect(card_view.get_by_text('西桶')).to_be_visible()
+    expect(card_view.get_by_text('試驗桶')).to_have_count(0)

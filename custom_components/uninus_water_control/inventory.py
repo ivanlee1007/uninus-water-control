@@ -16,6 +16,10 @@ DEVICE_MANUFACTURER = "UNiNUS"
 DEVICE_MODEL = "Water control"
 SUBENTRY_TYPE_TANK = "tank"
 ZONE_ENTRY_MODEL = "zone"
+# Subentry data fields the reconciler applies in place. A change confined to
+# them (the card's scale writeback, per-tank threshold rows) must not tear
+# down the platforms; everything else is structural and reloads.
+LIVE_SUBENTRY_DATA = ("scale_max_m", "thresholds")
 
 
 def integration_version() -> str:
@@ -80,16 +84,20 @@ def is_zone_entry(entry: ConfigEntry) -> bool:
 
 
 def tank_subentry_snapshot(entry: ConfigEntry) -> dict:
-    """Fingerprint of the entry title and tank subentries, for reconcile.
+    """Structural fingerprint of the entry title and tank subentries.
 
     The zone-entry update listener compares this against the loaded runtime
     copy: a change means the inventory or labels moved and platforms must
-    rebuild; an unchanged snapshot with new Options needs no reload.
+    rebuild. Projection-only data (scale, per-tank thresholds) is excluded —
+    the reconciler applies those in place — and Options-only edits carry the
+    same snapshot: entities read the zone policy live.
     """
     return {
         "title": entry.title,
         "tanks": {
-            ident: [subentry.subentry_type, subentry.title, dict(subentry.data or {})]
+            ident: [subentry.subentry_type, subentry.title,
+                    {key: value for key, value in (subentry.data or {}).items()
+                     if key not in LIVE_SUBENTRY_DATA}]
             for ident, subentry in entry.subentries.items()
         },
     }

@@ -61,6 +61,19 @@ def matches(pattern, value):
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
+def _hex_ident(value):
+    return matches(IDENT, value)
+
+
+def _card_ident(value):
+    """Card-edit identifiers: legacy hex rows or zone-entry ULIDs.
+
+    A zone entry's zone ID IS its entry ID and a tank ID IS its subentry
+    ID; both are ULIDs on current Core, while legacy installs carry 32-hex.
+    """
+    return matches(IDENT, value) or matches(ENTRY, value)
+
+
 def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -133,7 +146,7 @@ def _pair(kind, value, *, stored=False):
     _invalid()
 
 
-def _zone_rows(edit_zones, stored):
+def _zone_rows(edit_zones, stored, ident_ok=_hex_ident):
     """Validate one per-zone threshold edit list (from a card/native flow edit)."""
     if type(edit_zones) is not list:
         _invalid()
@@ -144,7 +157,7 @@ def _zone_rows(edit_zones, stored):
     for row in edit_zones:
         _fields(row, fields, ("id", *LEGACY_PAIRS) if stored else ("id",))
         ident = row["id"]
-        if not matches(IDENT, ident) or ident in result:
+        if not ident_ok(ident) or ident in result:
             _invalid()
         target = result[ident] = {"id": ident}
         for kind in PAIRS:
@@ -170,7 +183,7 @@ def _zone_rows(edit_zones, stored):
     return result
 
 
-def _tank_rows(edit_tanks, stored):
+def _tank_rows(edit_tanks, stored, ident_ok=_hex_ident):
     """Validate one per-tank scale edit list (id + scale_max_m only)."""
     if type(edit_tanks) is not list:
         _invalid()
@@ -179,7 +192,7 @@ def _tank_rows(edit_tanks, stored):
     for row in edit_tanks:
         _fields(row, fields, fields if stored else ("id",))
         ident = row["id"]
-        if not matches(IDENT, ident) or ident in result:
+        if not ident_ok(ident) or ident in result:
             _invalid()
         target = result[ident] = {"id": ident}
         if stored:
@@ -194,11 +207,11 @@ def _tank_rows(edit_tanks, stored):
     return result
 
 
-def _validate(edit, *, stored=False):
+def _validate(edit, *, stored=False, ident_ok=_hex_ident):
     fields = ("zones", "tanks")
     _fields(edit, fields, fields if stored else ())
-    zones = _zone_rows(edit.get("zones", []), stored)
-    tanks = _tank_rows(edit.get("tanks", []), stored)
+    zones = _zone_rows(edit.get("zones", []), stored, ident_ok)
+    tanks = _tank_rows(edit.get("tanks", []), stored, ident_ok)
     return zones, tanks
 
 
@@ -957,6 +970,71 @@ class Settings:
 
             await async_reconcile_settings(self.hass, self.entry, self)
 
+    async def _async_commit_zone_card_changes(self, changes):
+        """Commit one card settings edit to native Options and subentry data.
+
+        Zone entries have no CAS Store: zone thresholds merge into the
+        Options policy with the same band rules the CAS candidate enforces,
+        and tank scales land in the subentry data. The card readback then
+        consumes this projected view; its revision moves with the Options
+        commit while the source snapshot stays binding-stable.
+        """
+        zone_edits, tank_edits = _validate(changes, ident_ok=_card_ident)
+        live_zones = {z["id"]: z for z in self.zones}
+        live_tanks = {t["id"]: t for z in live_zones.values() for t in z["tanks"]}
+        if set(zone_edits) - set(live_zones) or set(tank_edits) - set(live_tanks):
+            _invalid()
+        owner = getattr(self.entry, "runtime_data", None)
+        if owner is None or owner.settings is not self or owner.retiring:
+            raise SettingsError("entry_not_loaded")
+        # Final scales carry the tank edits, so the band rules see the same
+        # projected image the CAS candidate would validate.
+        scales = {ident: self.tank_view(tank)["scale_max_m"] for ident, tank in live_tanks.items()}
+        for ident, edit in tank_edits.items():
+            if "scale_max_m" in edit:
+                scales[ident] = edit["scale_max_m"]
+        current = _options_zone_policy(self.entry.options.get(ZONE_POLICY)) or _zone_pairs({})
+        merged = current
+        for edit in zone_edits.values():
+            merged = _merge_zone_pairs(merged, edit)
+        refill = merged["refill"]
+        if refill is not None:
+            if refill != current["refill"]:
+                # Same band rule as the CAS path and the native writer: the
+                # refill band must fit the final effective scale of every tank.
+                if not scales or any(scale is None or refill[1] > scale for scale in scales.values()):
+                    _invalid()
+            else:
+                for ident, edit in tank_edits.items():
+                    if "scale_max_m" not in edit:
+                        continue
+                    old_scale = live_tanks[ident].get("scale_max_m")
+                    new_scale = edit["scale_max_m"]
+                    # A shrink may not newly cut through a band that fit old_scale.
+                    if (old_scale is not None and new_scale is not None
+                            and _number(old_scale, stored=True) and new_scale < refill[1] <= old_scale):
+                        _invalid()
+        options = dict(self.entry.options)
+        options[ZONE_POLICY] = merged
+        self.hass.config_entries.async_update_entry(self.entry, options=options)
+        for ident, edit in tank_edits.items():
+            if "scale_max_m" not in edit:
+                continue
+            subentry = self.entry.subentries[ident]
+            data = dict(subentry.data or {})
+            scale = edit["scale_max_m"]
+            if scale is None:
+                data.pop("scale_max_m", None)
+            else:
+                data["scale_max_m"] = scale
+            self.hass.config_entries.async_update_subentry(self.entry, subentry, data=data)
+        owner.options = owner.auto.options = self.entry.options
+        owner.zones = self.zones
+        from .sensor import async_reconcile_settings
+
+        await async_reconcile_settings(self.hass, self.entry, self)
+        return self.view()
+
     async def async_edit_zone_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, authorize):
         """Save one zone alarm group into native Options; members stay inside this zone.
 
@@ -1239,7 +1317,11 @@ class Settings:
                 from . import card_topology
 
                 if self.topology is None:
-                    raise SettingsError("topology_not_enrolled")
+                    # A zone entry projects its subentry inventory read-only;
+                    # inventory edits stay on the native subentry surface.
+                    if not (is_zone_entry(self.entry) and topology_get):
+                        raise SettingsError("topology_not_enrolled")
+                    return card_topology.view(self)
             if "changes" not in msg:
                 return card_topology.view(self) if topology else self.view()
             revision, source = self.tokens()
@@ -1258,6 +1340,8 @@ class Settings:
                 if self.tokens()[1] != next_source:
                     raise SettingsError("readback_required")
                 return card_topology.view(self)
+            if is_zone_entry(self.entry):
+                return await self._async_commit_zone_card_changes(msg["changes"])
             candidate = self.candidate(msg["changes"])
             try:
                 await self.store.async_save(candidate)

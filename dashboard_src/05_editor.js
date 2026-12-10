@@ -130,7 +130,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     const h = this.#hass;
     const authority = [h?.user?.id, h?.user?.is_admin, h?.user?.is_active];
     const transport = [h?.connection, h?.connection?.connected, this.#scaleHassReady && h?.connected, h?.callWS];
-    const inventory = JSON.stringify(zonesFrom(h?.states ?? {}).map((z) => [z.id, zoneInventoryKey(z)]).sort());
+    const inventory = JSON.stringify(scopedZones(h?.states ?? {}, this.#config).map((z) => [z.id, zoneInventoryKey(z)]).sort());
     return { authority, transport, key: [...authority, ...transport, this.#configKey, inventory] };
   }
 
@@ -289,7 +289,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     text(this.#scaleNotice, "正在套用量程並重新讀回…");
     this.#syncScaleControls();
     try {
-      const entry = await discoverSettingsEntry(flight.callWS);
+      const entry = await discoverSettingsEntry(flight.callWS, this.#config.entry_id ?? null);
       if (!current()) return;
       if (entry !== baseline.entry) throw settingsError("scope_changed");
       const readback = await applySettings(flight.callWS, entry, baseline, { tanks }, current);
@@ -323,16 +323,29 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #render() {
     if (!this.#config) return;
     const states = this.#hass?.states ?? {};
-    const zones = zonesFrom(states);
+    const zones = scopedZones(states, this.#config);
     // The scope list and inventory follow the same configured tank order as the card.
     for (const zone of zones) zone.tanks = sortedByOrder(zone.tanks, this.#config.tank_order);
     const manual = manualFrom(states);
     const inventoryState = zones.flatMap((zone) => zone.tanks.map((tank) => !!depthFrom(states[tank.entity])));
+    const entries = this.#entryRows();
     const signature = JSON.stringify([zones, [...manual].map(([id, roles]) => [id, [...roles].map(([role, actions]) =>
-      [role, !!actions.get("status")])]), inventoryState, this.#configKey, this.#hass?.user?.is_admin]);
+      [role, !!actions.get("status")])]), inventoryState, this.#configKey, this.#hass?.user?.is_admin,
+    entries === null ? null : entries.map((row) => row.entry_id)]);
     if (signature === this.#signature) return;
     this.#signature = signature;
     this.#renderDisplay(zones, states, manual);
+  }
+
+  #entryRows() {
+    // The picker reads the frontend's client-side entry cache, never the WS
+    // transport: the display editor stays free of private reads by contract.
+    // A host without the cache (or a single-entry install) hides the picker.
+    const entries = this.#hass?.config?.entries;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) return null;
+    return Object.entries(entries)
+      .filter(([, row]) => row?.domain === DOMAIN)
+      .map(([entry_id, row]) => ({ entry_id, title: typeof row?.title === "string" ? row.title : "" }));
   }
 
   #initDisplayOptions() {
@@ -471,7 +484,8 @@ class UninusWaterDashboardEditor extends HTMLElement {
     rangeCard.append(reset);
     const inventoryCard = this.#renderInventory(zones, states, manual);
 
-    this.#panes.get("scope").replaceChildren(rangeCard);
+    const picker = this.#renderEntryPicker(this.#entryRows());
+    this.#panes.get("scope").replaceChildren(...(picker ? [picker] : []), rangeCard);
     this.#panes.get("inventory").replaceChildren(inventoryCard);
     if (focusKey) {
       const replacement = [...this.#panes.get(this.#selected).querySelectorAll("[data-editor-focus]")]
@@ -492,10 +506,38 @@ class UninusWaterDashboardEditor extends HTMLElement {
     return btn;
   }
 
+  #renderEntryPicker(rows) {
+    // Only a multi-entry install needs an explicit pick; a single entry stays
+    // on auto-discovery and a host without the entry cache hides the picker.
+    if (!Array.isArray(rows) || rows.length < 2) return null;
+    const card = element("section", "editor-section");
+    const label = element("p", "lbl");
+    text(label, "顯示區域");
+    const hint = element("p", "hint");
+    text(hint, "多區安裝：每張卡片顯示一個區域；共用門檻與量程的讀取及套用也只影響所選區域。");
+    const select = element("select", "entry-select");
+    const placeholder = element("option");
+    placeholder.value = "";
+    text(placeholder, "請選擇區域…");
+    select.append(placeholder);
+    for (const row of rows) {
+      const option = element("option");
+      option.value = row.entry_id;
+      text(option, typeof row.title === "string" && row.title.trim() ? row.title : row.entry_id);
+      if (row.entry_id === this.#config.entry_id) option.selected = true;
+      select.append(option);
+    }
+    select.setAttribute("aria-label", "顯示區域");
+    select.dataset.editorFocus = "entry:select";
+    select.addEventListener("change", () => this.#change("entry_id", select.value || null));
+    card.append(label, hint, select);
+    return card;
+  }
+
   // Canonical rebuild: the order list is each zone's tanks concatenated in display
   // order. A move swaps inside one zone's segment only, so tanks never cross zones.
   #moveTank(zoneId, tankId, delta) {
-    const zones = zonesFrom(this.#hass?.states ?? {});
+    const zones = scopedZones(this.#hass?.states ?? {}, this.#config);
     const order = this.#config.tank_order;
     const idsOf = (zone) => sortedByOrder(zone.tanks, order).map((tank) => tank.id);
     const target = zones.find((zone) => zone.id === zoneId);
