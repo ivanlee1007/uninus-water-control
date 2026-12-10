@@ -1685,7 +1685,7 @@ const EDITOR_CSS = `
 `;
 
 const SETTINGS_MESSAGES = {
-  ambiguous_entry: "找到多筆補水整合，請在卡片設定的「顯示範圍」選擇要顯示的區域。",
+  ambiguous_entry: "找到多筆補水整合；此操作請先在「設備清單」選擇一個區域。每桶量程可直接跨區設定，不受影響。",
   entry_not_loaded: "找不到已載入的補水整合；若已選擇區域，請確認該區域整合已載入。",
   scope_changed: "補水整合範圍已變更，請重新讀取設定。",
   unauthorized: "只有整合管理員可以讀取及套用設定。",

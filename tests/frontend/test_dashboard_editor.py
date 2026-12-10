@@ -111,6 +111,93 @@ def test_scale_tab_loads_settings_and_drafts_then_saves(browser_page):
     assert scale.input_value() == '2.75'
 
 
+SETUP_MULTI = """() => {
+    const type = 'custom:uninus-water-dashboard';
+    const east = '01K00A0000000000000000000E';
+    const west = '01K00A0000000000000000000F';
+    window.wire = [];
+    window.servers = {
+        [east]: {version:1, entry_id:east, revision:'a'.repeat(64), source_snapshot:'b'.repeat(64),
+            zones:[{id:east, name:'東區補水/告警', refill:null, alarm:null,
+                tanks:[{id:id(31), name:'東1桶', scale_max_m:null}]}]},
+        [west]: {version:1, entry_id:west, revision:'c'.repeat(64), source_snapshot:'d'.repeat(64),
+            zones:[{id:west, name:'西區補水/告警', refill:null, alarm:null,
+                tanks:[{id:id(32), name:'西1桶', scale_max_m:null}]}]},
+    };
+    window.entries = [
+        {domain:'uninus_water_control', state:'loaded', entry_id:east},
+        {domain:'uninus_water_control', state:'loaded', entry_id:west},
+    ];
+    window.ws = async msg => {
+        wire.push(structuredClone(msg));
+        if (msg.type === 'config_entries/get') return structuredClone(entries);
+        if (msg.type.endsWith('/config_get')) return structuredClone(servers[msg.entry_id]);
+        if (msg.type.endsWith('/config_save')) {
+            const server = servers[msg.entry_id];
+            for (const row of msg.changes.tanks ?? []) {
+                for (const zone of server.zones) {
+                    for (const tank of zone.tanks) {
+                        if (tank.id === row.id && 'scale_max_m' in row) tank.scale_max_m = row.scale_max_m;
+                    }
+                }
+            }
+            // source_snapshot identifies the topology source and stays stable
+            // across saves; only the settings revision advances.
+            server.revision = server.revision[0] === 'a' ? 'c'.repeat(64) : 'a'.repeat(64);
+            return structuredClone(server);
+        }
+        throw new Error('unexpected route');
+    };
+    window.hass = {user:{id:'admin',is_admin:true}, connected:true, connection:{connected:true},
+        callWS:ws, states:{}};
+    window.mount = () => {
+        const card = normalCard();
+        card.setConfig({type});
+        card.hass = hass;
+        document.querySelector('#area').append(card);
+        return card;
+    };
+    window.card = mount();
+}"""
+
+
+def test_scale_tab_edits_every_loaded_entry_when_unscoped(browser_page):
+    """An unscoped card on a multi-entry install edits scales for every entry.
+
+    Regression: the scale tab demanded a single unambiguous entry and showed
+    an error instead of rows whenever two zone entries were loaded.
+    """
+    page = browser_page
+    page.evaluate(SETUP_MULTI)
+    page.evaluate(MOUNT_EDITOR)
+    page.get_by_role('tab', name='每桶量程', exact=True).click()
+    legends = page.locator('.scale-zone legend')
+    expect(legends).to_have_count(2)
+    assert legends.all_text_contents() == ['東區補水/告警', '西區補水/告警']
+    rows = page.locator('input[data-tank-id]')
+    expect(rows).to_have_count(2)
+    rows.nth(0).fill('2.5')
+    rows.nth(1).fill('3.0')
+    save = page.get_by_role('button', name='套用量程', exact=True)
+    assert save.is_enabled()
+    save.click()
+    page.get_by_text('已套用並重新讀回確認。', exact=True).wait_for()
+    writes = page.evaluate("wire.filter(x => x.type.endsWith('_save'))")
+    assert len(writes) == 2
+    east_write, west_write = writes
+    assert east_write['entry_id'] == '01K00A0000000000000000000E'
+    assert east_write['changes'] == {'tanks': [{'id': '0' * 30 + '1f', 'scale_max_m': 2.5}]}
+    assert east_write['if_revision'] == 'a' * 64
+    assert west_write['entry_id'] == '01K00A0000000000000000000F'
+    assert west_write['changes'] == {'tanks': [{'id': '0' * 30 + '20', 'scale_max_m': 3.0}]}
+    assert west_write['if_revision'] == 'c' * 64
+    assert page.evaluate("servers['01K00A0000000000000000000E'].zones[0].tanks[0].scale_max_m") == 2.5
+    assert page.evaluate("servers['01K00A0000000000000000000F'].zones[0].tanks[0].scale_max_m") == 3.0
+    # 讀回後列顯示新值、輸入保持可編輯（未誤鎖）。
+    assert float(rows.nth(0).input_value()) == 2.5
+    assert float(rows.nth(1).input_value()) == 3.0
+
+
 def test_zone_thresholds_save_requires_admin_and_operates_only_configured_mode(browser_page):
     page = browser_page
     page.evaluate(SETUP)

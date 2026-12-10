@@ -179,11 +179,11 @@ class UninusWaterDashboardEditor extends HTMLElement {
 
   #scaleChanges() {
     const changes = [];
-    for (const [id, { input, value }] of this.#scaleRows) {
+    for (const [id, { input, value, entry }] of this.#scaleRows) {
       const next = input.value === "" && !input.validity.badInput ? null : input.valueAsNumber;
       if (next === value) continue;
       if (next !== null && (!validScale(next) || !writableNumber(next))) return null;
-      changes.push({ id, scale_max_m: next });
+      changes.push({ id, scale_max_m: next, entry });
     }
     return changes;
   }
@@ -203,54 +203,56 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
   }
 
-  #showScaleRows(dto, entry) {
-    this.#scaleBaseline = { ...dto, entry };
+  #showScaleRows(loaded) {
+    this.#scaleBaseline = new Map(loaded.map(({ entry, dto }) => [entry, { ...dto }]));
     this.#scaleBlocked = false;
     this.#scaleRows.clear();
     const sections = [];
-    for (const zone of dto.zones) {
-      const group = element("fieldset", "scale-zone");
-      group.dataset.zoneId = zone.id;
-      const legend = element("legend");
-      text(legend, zone.name);
-      group.append(legend);
-      for (const tank of zone.tanks) {
-        const row = element("label", "scale-row");
-        const name = element("span", "name");
-        text(name, tank.name);
-        const input = element("input");
-        input.type = "number";
-        input.step = "any";
-        input.min = "0";
-        input.autocomplete = "off";
-        input.placeholder = "未設定";
-        input.dataset.tankId = tank.id;
-        input.setAttribute("aria-label", `${zone.name} · ${tank.name} 水位顯示量程上限（m）`);
-        input.value = tank.scale_max_m === null ? "" : String(tank.scale_max_m);
-        input.addEventListener("input", () => {
-          if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
-          this.#syncScaleControls();
-          text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
-        });
-        const clear = button();
-        clear.type = "button";
-        clear.className = "clear-btn";
-        clear.hidden = tank.scale_max_m === null;
-        clear.setAttribute("aria-label", `清除 ${tank.name} 量程`);
-        text(clear, "×");
-        clear.addEventListener("click", () => {
-          if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
-          input.value = "";
-          this.#syncScaleControls();
-          text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
-        });
-        const unit = element("span", "scale-unit");
-        text(unit, "m");
-        row.append(name, input, clear, unit);
-        group.append(row);
-        this.#scaleRows.set(tank.id, { input, clear, value: tank.scale_max_m });
+    for (const { entry, dto } of loaded) {
+      for (const zone of dto.zones) {
+        const group = element("fieldset", "scale-zone");
+        group.dataset.zoneId = zone.id;
+        const legend = element("legend");
+        text(legend, zone.name);
+        group.append(legend);
+        for (const tank of zone.tanks) {
+          const row = element("label", "scale-row");
+          const name = element("span", "name");
+          text(name, tank.name);
+          const input = element("input");
+          input.type = "number";
+          input.step = "any";
+          input.min = "0";
+          input.autocomplete = "off";
+          input.placeholder = "未設定";
+          input.dataset.tankId = tank.id;
+          input.setAttribute("aria-label", `${zone.name} · ${tank.name} 水位顯示量程上限（m）`);
+          input.value = tank.scale_max_m === null ? "" : String(tank.scale_max_m);
+          input.addEventListener("input", () => {
+            if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
+            this.#syncScaleControls();
+            text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
+          });
+          const clear = button();
+          clear.type = "button";
+          clear.className = "clear-btn";
+          clear.hidden = tank.scale_max_m === null;
+          clear.setAttribute("aria-label", `清除 ${tank.name} 量程`);
+          text(clear, "×");
+          clear.addEventListener("click", () => {
+            if (this.#scaleRows.get(tank.id)?.input !== input || input.disabled) return;
+            input.value = "";
+            this.#syncScaleControls();
+            text(this.#scaleNotice, this.#scaleChanges() === null ? "請輸入大於 0 的有效量程，或留空。" : "");
+          });
+          const unit = element("span", "scale-unit");
+          text(unit, "m");
+          row.append(name, input, clear, unit);
+          group.append(row);
+          this.#scaleRows.set(tank.id, { input, clear, value: tank.scale_max_m, entry });
+        }
+        sections.push(group);
       }
-      sections.push(group);
     }
     this.#scaleList.replaceChildren(...sections);
     this.#syncScaleControls();
@@ -265,11 +267,9 @@ class UninusWaterDashboardEditor extends HTMLElement {
     text(this.#scaleNotice, "正在讀取量程…");
     this.#syncScaleControls();
     try {
-      const entry = await discoverSettingsEntry(flight.callWS);
-      if (!this.#scaleCurrent(flight)) return;
-      const dto = await getSettings(flight.callWS, entry);
-      if (!this.#scaleCurrent(flight)) return;
-      this.#showScaleRows(dto, entry);
+      const loaded = await this.#collectScaleEntries(flight);
+      if (!loaded || !this.#scaleCurrent(flight)) return;
+      this.#showScaleRows(loaded);
       text(this.#scaleNotice, this.#scaleRows.size ? "" : "沒有可設定量程的水桶。");
     } catch (error) {
       if (this.#scaleCurrent(flight)) text(this.#scaleNotice, settingsMessage(error, "無法讀取量程；請重新讀取。"));
@@ -278,35 +278,80 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
   }
 
+  // The scale tab follows the card's scope: a scoped card edits its own zone
+  // entry; an unscoped card that shows every zone edits every loaded entry.
+  async #collectScaleEntries(flight) {
+    const rows = await flight.callWS({ type: "config_entries/get", domain: DOMAIN });
+    if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
+      throw settingsError("entry_not_loaded");
+    }
+    const scoped = this.#config.entry_id ?? null;
+    const wanted = scoped
+      ? rows.filter((row) => row.entry_id === scoped && row.state === "loaded")
+      : rows.filter((row) => row.state === "loaded");
+    if (!wanted.length) throw settingsError("entry_not_loaded");
+    const loaded = [];
+    for (const row of wanted) {
+      const dto = await getSettings(flight.callWS, row.entry_id);
+      if (!this.#scaleCurrent(flight)) return undefined;
+      loaded.push({ entry: row.entry_id, dto });
+    }
+    return loaded;
+  }
+
   async #saveScales() {
     this.#refreshScaleOwner();
-    const baseline = this.#scaleBaseline;
     const tanks = this.#scaleChanges();
-    if (!baseline || this.#scaleBlocked || !tanks?.length) return;
+    if (!this.#scaleBaseline || this.#scaleBlocked || !tanks?.length) return;
     const flight = this.#startScaleFlight();
     if (!flight) return;
     const current = () => this.#scaleCurrent(flight);
     text(this.#scaleNotice, "正在套用量程並重新讀回…");
     this.#syncScaleControls();
+    const applied = [];
     try {
-      const entry = await discoverSettingsEntry(flight.callWS, this.#config.entry_id ?? null);
+      // Validate every target entry before the first write: a scope change
+      // held at discovery must abort with nothing applied, and an entry
+      // unloaded since load must fail closed instead of half-writing.
+      const rows = await flight.callWS({ type: "config_entries/get", domain: DOMAIN });
       if (!current()) return;
-      if (entry !== baseline.entry) throw settingsError("scope_changed");
-      const readback = await applySettings(flight.callWS, entry, baseline, { tanks }, current);
-      if (!current()) return;
-      const expected = new Map(tanks.map((row) => [row.id, row.scale_max_m]));
-      const zones = baseline.zones.map((zone) => ({ ...zone, tanks: zone.tanks.map((row) =>
-        expected.has(row.id) ? { ...row, scale_max_m: expected.get(row.id) } : row) }));
-      if (!sameJson(zones, readback.zones) || readback.source_snapshot !== baseline.source_snapshot) {
-        throw settingsError("readback_required");
+      if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
+        throw settingsError("entry_not_loaded");
       }
-      this.#showScaleRows(readback, entry);
+      for (const row of tanks) {
+        const match = rows.find((item) => item.entry_id === row.entry);
+        if (!match || match.state !== "loaded") throw settingsError("entry_not_loaded");
+      }
+      const byEntry = new Map();
+      for (const row of tanks) {
+        if (!this.#scaleBaseline.has(row.entry)) throw settingsError("scope_changed");
+        const list = byEntry.get(row.entry) ?? [];
+        list.push(row);
+        byEntry.set(row.entry, list);
+      }
+      for (const [entry, entryChanges] of byEntry) {
+        const baseline = this.#scaleBaseline.get(entry);
+        const payload = { tanks: entryChanges.map(({ id, scale_max_m }) => ({ id, scale_max_m })) };
+        const readback = await applySettings(flight.callWS, entry, baseline, payload, current);
+        if (!current()) return;
+        const expected = new Map(entryChanges.map((row) => [row.id, row.scale_max_m]));
+        const zones = baseline.zones.map((zone) => ({ ...zone, tanks: zone.tanks.map((row) =>
+          expected.has(row.id) ? { ...row, scale_max_m: expected.get(row.id) } : row) }));
+        if (!sameJson(zones, readback.zones) || readback.source_snapshot !== baseline.source_snapshot) {
+          throw settingsError("readback_required");
+        }
+        applied.push(entry);
+      }
+      const loaded = await this.#collectScaleEntries(flight);
+      if (!loaded || !current()) return;
+      this.#showScaleRows(loaded);
       text(this.#scaleNotice, "已套用並重新讀回確認。");
     } catch (error) {
       if (!current()) return;
       if (["scope_changed", "entry_not_loaded", "ambiguous_entry"].includes(error?.code)) this.#purgeScales();
       this.#scaleBlocked = true;
-      text(this.#scaleNotice, settingsMessage(error, "無法確認量程是否已套用；請重新讀取並核對。"));
+      text(this.#scaleNotice, (applied.length ? "部分量程已套用；" : "") +
+        settingsMessage(error, "無法確認量程是否已套用；請重新讀取並核對。"));
     } finally {
       this.#finishScaleFlight(flight);
     }
