@@ -8,7 +8,7 @@ from homeassistant import auth
 from homeassistant.components.websocket_api.connection import ActiveConnection
 
 
-async def settings_client(hass, entry, group="system-admin"):
+async def settings_client(hass, entry, group="system-admin", prefix="config_"):
     if not getattr(hass, "auth", None):
         hass.auth = await auth.auth_manager_from_config(hass, [], [])
         await hass.auth.async_create_user("Separate test owner")
@@ -19,7 +19,7 @@ async def settings_client(hass, entry, group="system-admin"):
 
     async def request(command, **message):
         connection.async_handle({
-            "id": connection.last_id + 1, "type": f"uninus_water_control/config_{command}", "version": 1,
+            "id": connection.last_id + 1, "type": f"uninus_water_control/{prefix}{command}", "version": 1,
             "entry_id": entry.entry_id, **message,
         })
         reply = await asyncio.wait_for(queue.get(), 4)
