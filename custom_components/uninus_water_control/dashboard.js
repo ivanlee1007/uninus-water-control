@@ -645,11 +645,15 @@ function zonesFrom(states) {
     group.tanks.push(item);
     tanks.push(item);
   }
-  // Missing indices are normal for a permission-filtered state map; collisions are not.
+  // Missing indices are normal for a permission-filtered state map. The
+  // index is an ordering hint, not an identity: one zone entry means one
+  // zone, so every entry's zone carries index 0 — equal indices across
+  // different zone ids are legitimate, and excluding them would blank out
+  // every multi-entry dashboard. Real identity conflicts stay covered by
+  // `conflicted` (same zone id, different slot) and the tank checks below.
   const groups = [...zones.values()].filter((zone) => !zone.conflicted);
-  const duplicateZoneSlots = duplicates(groups, "index");
   const duplicateTankIds = duplicates(tanks, "id");
-  return groups.filter((zone) => !duplicateZoneSlots.has(zone.index)).filter((zone) => {
+  return groups.filter((zone) => {
     const duplicateTankSlots = duplicates(zone.tanks, "index");
     zone.tanks = zone.tanks.filter((tank) =>
       !duplicateTankIds.has(tank.id) && !duplicateTankSlots.has(tank.index)).sort(byIndex);

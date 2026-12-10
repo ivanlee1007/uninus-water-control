@@ -689,6 +689,47 @@ def test_live_inventory_keeps_native_nodes_and_keyboard_focus(browser_page):
     assert page.locator("img").count() == 0
 
 
+def test_multiple_zone_entries_with_equal_zone_indices_all_render(browser_page):
+    """Every zone entry carries zone index 0 — cross-zone index collisions are
+    legitimate (the zone id is the identity), and all zones must render.
+
+    Regression for the multi-entry dashboard blank-out: the legacy-era
+    "duplicate zone slot" exclusion treated the shared index 0 as a collision
+    and dropped every zone, so the card showed 沒有可顯示的水桶 while the
+    backend had live zone-entry tanks.
+    """
+    page = browser_page
+    page.evaluate("""() => {
+        window.card = normalCard();
+        if (card.setConfig) card.setConfig({type: 'custom:uninus-water-dashboard'});
+        const meta = (zoneId, tankId, zoneName, tankName, value) => ({
+            state: value,
+            attributes: {
+                unit_of_measurement: 'm', friendly_name: 'DO NOT USE RAW NAME',
+                uninus_water_dashboard: {
+                    version: 1,
+                    zone: {id: zoneId, name: zoneName, index: 0},
+                    tank: {id: tankId, name: tankName, index: 0},
+                },
+            },
+        });
+        window.states = {
+            'sensor.dong_1tong_dong_1tong_water_level': meta(
+                '01M9FA9XFEPRBG9XVJ8KV62GHP', '01M9FDGZ4ZTJWN6WXSVC4NW45T',
+                '東區補水/告警', '東1桶', '1.4'),
+            'sensor.xi_1tong_xi_1tong_water_level': meta(
+                '01M9FAAQMBG5SHXNNQT2WWGZJZ', '01M9FDJ6WHXW6QSM71SPZ28BQE',
+                '西區補水/告警', '西1桶', '1.8'),
+        };
+        card.hass = snapshot(states);
+        document.querySelector('#area').append(card);
+    }""")
+    page.get_by_role("button", name="東1桶 · 1.40 m").wait_for()
+    assert page.locator(".zone-head h2").all_text_contents() == ["東區補水/告警", "西區補水/告警"]
+    assert page.locator(".level").count() == 2
+    assert page.evaluate("card.shadowRoot.querySelector('.notice').hidden") is True
+
+
 def test_disconnected_card_reads_latest_snapshot_without_ha_helpers(browser_page):
     page = browser_page
     page.evaluate("""() => {
@@ -780,8 +821,9 @@ def test_malformed_or_conflicting_projections_cannot_create_tiles(browser_page):
         add('sensor.duplicate_id_second', 10, 4, 0, 7);
         add('sensor.duplicate_slot_first', 11, 5, 0, 8);
         add('sensor.duplicate_slot_second', 12, 5, 0, 8);
-        add('sensor.duplicate_zone_slot_first', 13, 6, 0, 9);
-        add('sensor.duplicate_zone_slot_second', 14, 7, 0, 9);
+        // Equal zone indices across DIFFERENT zone ids are legitimate — every
+        // zone entry carries index 0 — and those zones render; see
+        // test_multiple_zone_entries_with_equal_zone_indices_all_render.
         states['sensor.friendly_only'] = {state: '25', attributes: {friendly_name: 'Water zone Tank 1'}};
         window.card = normalCard();
         card.setConfig(card.constructor.getStubConfig());
