@@ -7,7 +7,7 @@
 | 批次 | 版本 | 內容 |
 |---|---|---|
 | 1 | v0.17.2 | ✅ 已實作（2026-12-10）：zone 改名（reconfigure flow）、水桶原生量程欄位、補水帶規則明確錯誤（探針驅動的追加項目） |
-| 2 | v0.18.0 | zone entry 自動控制接入（前置探針證實未接入：arm 路徑僅 legacy 存在且依賴 CAS 影像）＋zone 級主閘門；桶 fault binary_sensor；文字終校 |
+| 2 | v0.18.0 | zone 級主閘門（卡片 arm 已於 v0.17.3 修復可用）＋原生 Options arm 流程；桶 fault binary_sensor；文字終校 |
 | 3 | v0.18.x | zone 聚合 entities：tank／refilling／alarm／unavailable 計數＋「區內有桶告警」binary_sensor（掛 zone 裝置） |
 
 明確不取用（理由見計劃文件）：新 domain 改名、cm zone 單位、桶級門檻 number、跨組門檻硬驗證、移桶遷移、自訂面板、乾轉偵測（擱置）。
