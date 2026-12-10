@@ -408,6 +408,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
     async def async_step_topology_status(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Show only lifecycle status, not settings or actuator state."""
         entry = self._require_fresh()
+        if is_zone_entry(entry):
+            # A zone entry is natively owned by HA's entry system: it has no
+            # CAS topology whose lifecycle could be reported.
+            return self.async_abort(reason="invalid_target")
         step = "topology_not_requested"
         if self._owned:
             try:
@@ -432,6 +436,11 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
     async def async_step_enroll_topology(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Arm an explicit, cutoff-confirmed handoff without writing topology."""
         entry = self._require_fresh()
+        if is_zone_entry(entry):
+            # Zone entries are natively owned: there is no CAS topology to
+            # enroll or hand off. Stamping MARK would also fence the Options
+            # flow behind the required restart once the entry reloads.
+            return self.async_abort(reason="invalid_target")
         if self._owned:
             return self.async_abort(reason="topology_writer_unavailable")
         runtime = getattr(entry, "runtime_data", None)
