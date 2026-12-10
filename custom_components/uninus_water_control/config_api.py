@@ -10,7 +10,7 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from .inventory import DOMAIN, is_zone_entry
-from .settings import ENTRY, IDENT, KEY, TOKEN, SettingsError, matches
+from .settings import ENTRY, IDENT, KEY, TOKEN, SettingsError, _card_ident, matches
 from .topology_lifecycle import MARK, enrollment_fence, valid_witness, witness
 
 
@@ -35,6 +35,17 @@ def _pattern(pattern):
             raise vol.Invalid("Invalid settings identifier")
         return value
     return validate
+
+
+def _tank_ident(value):
+    """Tank ids are 32-hex on legacy entries and subentry ULIDs on zone entries.
+
+    The engine membership checks stay authoritative; this only keeps the
+    transport schema from rejecting the ULID form the card DTOs carry.
+    """
+    if not _card_ident(value):
+        raise vol.Invalid("Invalid settings identifier")
+    return value
 
 
 async def _dispatch(hass, connection, msg):
@@ -179,7 +190,7 @@ async def get_auto(hass, connection, msg):
 
 
 @ws.websocket_command({vol.Required("type"): f"{DOMAIN}/auto/set", **_AUTO_BASE,
-                       vol.Required("tank_id"): _pattern(IDENT), vol.Required("enabled"): bool,
+                       vol.Required("tank_id"): _tank_ident, vol.Required("enabled"): bool,
                        vol.Optional("cutoff_confirmed"): bool})
 @ws.require_admin
 @ws.async_response
@@ -191,7 +202,7 @@ async def set_auto(hass, connection, msg):
                        vol.Required('group_id'): _pattern(IDENT),
                        vol.Required('binding_version'): _pattern(IDENT),
                        vol.Required('action'): vol.In(('arm', 'disarm', 'reset', 'rearm_member')),
-                       vol.Optional('tank_id'): _pattern(IDENT)})
+                       vol.Optional('tank_id'): _tank_ident})
 @ws.require_admin
 @ws.async_response
 async def set_alarm_group(hass, connection, msg):
