@@ -24,8 +24,8 @@ from .manual import (
 )
 from .settings import BINDINGS, REFILL_DELAY, SettingsError
 from .sensor import _threshold_level_metres
-from .topology_lifecycle import MAX_RUNTIME_SECONDS, manual_rows, witness
-from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
+from .topology_lifecycle import ALARM_GROUPS, MAX_RUNTIME_SECONDS, manual_rows, witness
+from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, is_zone_entry, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
 _UNREAD = object()
@@ -348,7 +348,9 @@ class AutoController:
         return getattr(self.settings, 'topology', None) or {}
 
     def _configured_groups(self):
-        return {group['id']: group for group in self._topology().get('alarm_groups', ())}
+        # Zone entries source their groups from native Options; legacy entries
+        # keep the CAS topology image. Both arrive through one validated read.
+        return {group['id']: group for group in self.settings.alarm_groups}
 
     def _member_group(self, ident):
         return next((g for g in self._configured_groups().values() if ident in g['members']), None)
@@ -374,7 +376,31 @@ class AutoController:
         return any((peer := getattr(getattr(entry, 'runtime_data', None), 'auto', None)) is not None
                    and peer._local_group_claims(output, entity_id) for entry in self._other_entries())
 
+    def _peer_group_claims(self, output):
+        """True when another loaded entry already claims this output row.
+
+        A legacy installation admits exactly one group owner, so any peer
+        entry blocks; a zone entry coexists with peer zones and is blocked
+        only by a peer that actually claims this exact output.
+        """
+        row = self.registry.async_get(output)
+        entity_id = row.entity_id if row else None
+        return any((peer := getattr(getattr(entry, 'runtime_data', None), 'auto', None)) is not None
+                   and peer._local_group_claims(output, entity_id) for entry in self._other_entries())
+
     def _alarm_member_eligible(self, ident):
+        if is_zone_entry(self.entry):
+            # Zone entries carry no automatic leases: a member qualifies
+            # through its own subentry binding, and the group's physical
+            # safety stays in SharedAlarmOutput's commissioned role plus the
+            # binding checks in _alarm_authorized.
+            tank = _tanks(self.settings.zones).get(ident)
+            return bool(self._available and not self.retiring and not self.manual.restart_required
+                        and self.options is self.entry.options and tank
+                        and tank.get('level_sensor_registry_id')
+                        and (source := self.registry.async_get(tank['level_sensor_registry_id'])) is not None
+                        and source.domain == 'sensor' and not source.disabled_by
+                        and self.policy(ident)['alarm'])
         lease = self._leases.get(ident)
         tank = _tanks(self.settings.zones).get(ident)
         return bool(self._available and not self.retiring and not self.manual.restart_required
@@ -427,7 +453,9 @@ class AutoController:
     def _alarm_authorized(self, group):
         current = self._configured_groups().get(group['id'])
         if (self.retiring or not self._available or not current or self.manual.restart_required
-                or not self.hass.is_running or self.settings.topology_busy or self._other_entries()
+                or not self.hass.is_running or self.settings.topology_busy
+                or (self._other_entries() if not is_zone_entry(self.entry)
+                    else self._peer_group_claims(group['output_registry_id']))
                 or witness(self.entry) != self.settings.enrollment
                 or self.options is not self.entry.options or self._alarm_signature(current) != self._alarm_signature(group)
                 or self._alarm_member_bindings[group['id']] != self._member_bindings(current, self.settings.zones)
@@ -469,7 +497,11 @@ class AutoController:
                          'max_runtime_seconds': record['seconds']}
             self._attach_alarm_group(group, recovering=True)
         for ident, group in current.items():
-            if ident in self._alarm_groups or self._other_entries():
+            if ident in self._alarm_groups:
+                continue
+            if not is_zone_entry(self.entry) and self._other_entries():
+                # A legacy installation admits exactly one group owner; a zone
+                # entry owns its own groups and peer outputs stay conflict-checked.
                 continue
             # A verified group never delegates its switch to a tank role.
             # Do not create a second physical owner for an inconsistent image.
@@ -501,6 +533,39 @@ class AutoController:
         owner.activate()
         if recovering:
             owner.recover()
+
+    @callback
+    def guard_zone_group_change(self, previous, proposed):
+        """Refuse live edits or removals exactly like the CAS protection gate.
+
+        An unchanged group (same output, identity, runtime and members) may
+        be re-saved while armed; a changed or removed group must first be
+        disarmed, which also drops its retained ON-authorization intent.
+        """
+        ident = (proposed or previous or {}).get('id')
+        if ident is None:
+            return
+        if (previous is not None and proposed is not None
+                and self._alarm_signature(previous) == self._alarm_signature(proposed)):
+            return
+        runtime = self._alarm_groups.get(ident)
+        if ident in self._alarm_intents or runtime is not None and (runtime[2].armed or not runtime[2].can_release):
+            raise SettingsError('auto_enabled')
+
+    @callback
+    def refresh_zone_group_owners(self, current):
+        """Re-anchor unchanged runtime owners at freshly committed Options.
+
+        A zone Options commit replaces the entry options image; owners whose
+        group configuration did not change keep their armed state, while
+        changed or removed groups are handled by the following reconcile.
+        """
+        current = {group['id']: group for group in current}
+        for ident, (group, _demand, owner) in tuple(self._alarm_groups.items()):
+            updated = current.get(ident)
+            if (updated is not None and self._alarm_signature(updated) == self._alarm_signature(group)
+                    and self._alarm_member_bindings[ident] == self._member_bindings(updated, self.settings.zones)):
+                owner.options = self.entry.options
 
     def alarm_groups_view(self):
         groups = {ident: runtime[0] for ident, runtime in self._alarm_groups.items()
@@ -710,7 +775,8 @@ class AutoController:
         groups = self.alarm_groups_view()
         return {'tanks': [{'id': ident, **self.snapshot(ident, _groups=groups)} for ident in _tanks(self.settings.zones)],
                 **({'alarm_groups': groups}
-                   if 'alarm_groups' in self._topology() or self._alarm_intents else {})}
+                   if ('alarm_groups' in self._topology() or self._alarm_intents
+                       or (is_zone_entry(self.entry) and ALARM_GROUPS in self.entry.options)) else {})}
 
     def protect_alarm_groups(self, proposed_topology):
         """Guard membership and exact relay handoffs under the Settings writer lock."""

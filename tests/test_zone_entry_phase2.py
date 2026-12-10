@@ -218,7 +218,7 @@ class ZoneEntryPhase2Test(unittest.IsolatedAsyncioTestCase):
         manager = self.hass.config_entries.options
         menu = await manager.async_init(entry.entry_id)
         self.assertEqual(menu["type"], FlowResultType.MENU, menu)
-        self.assertEqual(menu["menu_options"], ["zone_parameters"])
+        self.assertEqual(menu["menu_options"], ["zone_parameters", "manage_alarm_groups"])
         form = await manager.async_configure(menu["flow_id"], {"next_step_id": "zone_parameters"})
         self.assertEqual(form["type"], FlowResultType.FORM, form)
         self.assertEqual(form["step_id"], "zone_parameters")

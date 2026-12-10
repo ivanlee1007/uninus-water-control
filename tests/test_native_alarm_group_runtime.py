@@ -32,10 +32,18 @@ async def runtime(tmp_path):
     group = {'id': 'g', 'name': 'Siren', 'members': list(sources), 'output': siren.entity_id,
              'output_registry_id': siren.id, 'output_identity': registry_identity(siren), 'max_runtime_seconds': 60}
     zones = [{'id': 'z', 'name': 'Zone', 'tanks': tanks}]
-    settings = SimpleNamespace(zones=zones, enrollment=None, topology_busy=False, manual={},
-                               topology={'zones': zones, 'manual': {}, 'alarm_groups': [group]},
-                               tank_view=lambda _: {'alarm': [1, 0], 'high_alarm': [3, 0]},
-                               require_live=lambda: None)
+
+    class _Settings(SimpleNamespace):
+        """Mirror the real Settings read path: legacy groups live on the topology image."""
+
+        @property
+        def alarm_groups(self):
+            return (self.topology or {}).get('alarm_groups', [])
+
+    settings = _Settings(zones=zones, enrollment=None, topology_busy=False, manual={},
+                         topology={'zones': zones, 'manual': {}, 'alarm_groups': [group]},
+                         tank_view=lambda _: {'alarm': [1, 0], 'high_alarm': [3, 0]},
+                         require_live=lambda: None)
     entry = SimpleNamespace(entry_id='group-runtime', options={}, data={},
                             async_create_task=lambda hass, *a, **kw: hass.async_create_task(*a, **kw),
                             async_create_background_task=lambda hass, *a, **kw: hass.async_create_background_task(*a, **kw))

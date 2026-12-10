@@ -282,6 +282,11 @@ async def _async_zone_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> 
         return
     snapshot = tank_subentry_snapshot(entry)
     if snapshot == runtime.tank_snapshot:
+        # Options-only change: entities read the zone policy live and the
+        # group writer reconciles its own projections; still converge the
+        # runtime with any externally committed Options image (a corrupted
+        # or hand-edited row must not leave a stale group attached).
+        runtime.auto.reconcile()
         return
     runtime.tank_snapshot = snapshot
     hass.config_entries.async_schedule_reload(entry.entry_id)

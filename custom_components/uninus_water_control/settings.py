@@ -12,14 +12,14 @@ from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF
-from homeassistant.core import CoreState
+from homeassistant.core import CoreState, valid_entity_id
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .inventory import DISPLAY_SCALES, DOMAIN, inventory, is_zone_entry, registry_identity
 from .topology_lifecycle import (
-    ALARM_GROUPS, MARK, enrollment_fence, fence_enrollment, fenced, labels_only, legacy_topology, mark_owned,
-    validate_topology, valid_witness, witness,
+    ALARM_GROUPS, MARK, MAX_RUNTIME_SECONDS, _valid_output_identity, enrollment_fence, fence_enrollment, fenced,
+    labels_only, legacy_topology, mark_owned, validate_topology, valid_witness, witness,
 )
 
 KEY = f"{DOMAIN}.settings"
@@ -342,6 +342,49 @@ def _merge_zone_pairs(current, edit):
     return _zone_pairs(merged)
 
 
+def _validate_zone_alarm_groups(groups, tanks):
+    """Validate zone-entry alarm group rows; ``tanks=None`` checks format only.
+
+    Zone-entry twin of the CAS group validation: a member ID is a tank
+    subentry ID (ULID) or a legacy-format hex ID. The Options reader passes
+    ``None`` so a deleted tank subentry cannot fail the whole row closed —
+    member existence and the alarm-switch exclusion stay with the writer,
+    which validates against the live inventory.
+    """
+    if type(groups) is not list:
+        _invalid()
+    ids, members, outputs, names = set(), set(), set(), set()
+    tank_outputs = ([(tank[field], tank.get(f'{field}_registry_id'))
+                     for tank in tanks.values() for field in ('refill_switch', 'alarm_switch') if tank[field]]
+                    if tanks is not None else [])
+    fields = ('id', 'name', 'members', 'output', 'output_registry_id', 'output_identity', 'max_runtime_seconds')
+    for group in groups:
+        _fields(group, fields, fields)
+        ident, name = group['id'], group['name']
+        output, row = group['output'], group['output_registry_id']
+        proof, seconds = group['output_identity'], group['max_runtime_seconds']
+        if (not matches(IDENT, ident) or ident in ids or type(name) is not str or not name.strip()
+                or len(name) > 128 or type(output) is not str or not valid_entity_id(output)
+                or not output.startswith('switch.') or not matches(IDENT, row) or row in outputs
+                or output in names
+                or (proof is not None and not _valid_output_identity(proof, row))
+                or type(seconds) is not int or not 1 <= seconds <= MAX_RUNTIME_SECONDS['alarm']):
+            _invalid()
+        if any(other == row or (other is None and saved == output) for saved, other in tank_outputs):
+            _invalid()
+        ids.add(ident)
+        outputs.add(row)
+        names.add(output)
+        if type(group['members']) is not list or not group['members']:
+            _invalid()
+        for member in group['members']:
+            if not (matches(IDENT, member) or matches(ENTRY, member)) or member in members:
+                _invalid()
+            if tanks is not None and (member not in tanks or tanks[member]['alarm_switch'] is not None):
+                _invalid()
+            members.add(member)
+
+
 def _binding(tank, field):
     if row := tank.get(f"{field}_registry_id"):
         return ("row", row)
@@ -374,7 +417,42 @@ class Settings:
 
     @property
     def alarm_groups(self):
+        if is_zone_entry(self.entry):
+            # Zone entries keep shared alarm groups in native Options. A
+            # malformed row (hand-edited storage) fails closed to no groups
+            # instead of poisoning the runtime; the writer only ever commits
+            # the validated shape. Member existence is not checked here: a
+            # deleted tank subentry must not fail the whole row closed, and
+            # the demand watcher already drops members without a source.
+            row = self.entry.options.get(ALARM_GROUPS)
+            if row is None:
+                return []
+            try:
+                _validate_zone_alarm_groups(row, None)
+            except SettingsError:
+                _LOGGER.error("Invalid %s options rows; shared alarm groups are disabled", ALARM_GROUPS)
+                return []
+            return row
         return (self.topology or {}).get(ALARM_GROUPS, [])
+
+    def _zone_group_output_taken(self, output, *, except_group=None):
+        """True when another live owner already claims this exact output row.
+
+        Covers this entry's retained arm intents and every peer entry's
+        configured groups, so two zones can never commission one relay.
+        """
+        owner = getattr(self.entry, "runtime_data", None)
+        auto = getattr(owner, "auto", None) if owner is not None else None
+        if auto is not None and any(record["row"][0] == output
+                                    for ident, record in auto._alarm_intents.items() if ident != except_group):
+            return True
+        for other in self.hass.config_entries.async_entries(DOMAIN):
+            if other.entry_id == self.entry.entry_id:
+                continue
+            for row in other.options.get(ALARM_GROUPS) or []:
+                if type(row) is dict and row.get("output_registry_id") == output:
+                    return True
+        return False
 
     def _check_alarm_reservations(self, topology):
         """Reserve registry rows and unresolved saved names across all output roles."""
@@ -878,6 +956,76 @@ class Settings:
             from .sensor import async_reconcile_settings
 
             await async_reconcile_settings(self.hass, self.entry, self)
+
+    async def async_edit_zone_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, authorize):
+        """Save one zone alarm group into native Options; members stay inside this zone.
+
+        The zone twin of the CAS-gated group writer: no Store read, generation
+        or integrity gate (Options are the store), but every physical safety
+        check stays — exact output identity, confirmed OFF for a new or
+        changed binding, members bound to this zone's tanks without a
+        dedicated alarm switch, and no relay reuse inside or across entries.
+        """
+        from .manual import output_row
+
+        async with self.lock:
+            self.require_live()
+            await authorize()
+            owner = getattr(self.entry, "runtime_data", None)
+            if owner is None or owner.settings is not self or owner.retiring:
+                raise SettingsError("entry_not_loaded")
+            auto = owner.auto
+            groups = {row["id"]: row for row in self.alarm_groups}
+            if group_id is not None and group_id not in groups:
+                raise SettingsError("configuration_changed")
+            previous = groups.get(group_id, {})
+            if draft is None:
+                if group_id is None:
+                    _invalid()
+                auto.guard_zone_group_change(previous or None, None)
+                del groups[group_id]
+            else:
+                fields = ("name", "members", "output_registry_id", "max_runtime_seconds")
+                _fields(draft, fields, fields)
+                if not matches(IDENT, draft["output_registry_id"]):
+                    _invalid()
+                registry = er.async_get(self.hass)
+                row = output_row(registry, draft["output_registry_id"])
+                if row is None or registry_identity(row) != expected_identity:
+                    raise SettingsError("configuration_changed")
+                proof = previous.get("output_identity")
+                if proof != expected_identity:
+                    proof = None
+                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
+                    if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
+                        raise SettingsError("manual_output_not_off")
+                if confirm_cutoff is True:
+                    proof = registry_identity(row)
+                ident = group_id or uuid4().hex
+                candidate = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
+                tanks = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
+                _validate_zone_alarm_groups([row for key, row in groups.items() if key != ident] + [candidate],
+                                            tanks)
+                if self._zone_group_output_taken(draft["output_registry_id"], except_group=group_id):
+                    raise SettingsError("binding_conflict")
+                auto.guard_zone_group_change(previous or None, candidate)
+                groups[ident] = candidate
+            options = dict(self.entry.options)
+            if groups:
+                options[ALARM_GROUPS] = list(groups.values())
+            else:
+                options.pop(ALARM_GROUPS, None)
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+            owner.options = auto.options = self.entry.options
+            owner.zones = self.zones
+            # Unchanged groups keep their armed state across this Options
+            # commit; the runtime then attaches, detaches or re-signs itself.
+            auto.refresh_zone_group_owners(groups.values())
+            auto.reconcile()
+            if draft is not None:
+                observed = output_row(er.async_get(self.hass), draft["output_registry_id"])
+                if observed is None or registry_identity(observed) != expected_identity:
+                    raise SettingsError("readback_required")
 
     async def async_edit_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, generation, authorize):
         """Save one group under the owned topology gate; never accept proof from a form."""

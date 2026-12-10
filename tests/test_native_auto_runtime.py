@@ -50,7 +50,8 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.policy = {'refill': [1, 2], 'alarm': None, 'high_alarm': None}
         self.settings = SimpleNamespace(zones=[{'id': 'z', 'name': 'Zone', 'tanks': [self.tank]}], enrollment=None,
-                                        topology_busy=False, tank_view=lambda _: self.policy, manual={})
+                                        topology_busy=False, tank_view=lambda _: self.policy, manual={},
+                                        alarm_groups=[])
 
     async def initialize(self, activate=True):
         self.manual = ManualController(self.hass, self.entry, self.settings)

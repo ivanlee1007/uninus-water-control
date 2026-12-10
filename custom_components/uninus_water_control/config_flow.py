@@ -184,13 +184,16 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             self._base_settings_generation = settings.generation if settings else None
             self._zones = deepcopy(inventory(entry))
             self._original_zones = deepcopy(self._zones)
-            if is_zone_entry(entry):
-                # A zone entry owns its tanks as native subentries: inventory
-                # management, enrollment and automation stay on their native
-                # surfaces, and Options exposes the zone policy only. The entry
-                # update listener owns reloading, so never auto-reload here.
-                self.automatic_reload = False
-                return self.async_show_menu(step_id="init", menu_options=["zone_parameters"])
+        if is_zone_entry(self._entry):
+            # A zone entry owns its tanks as native subentries: inventory
+            # management and enrollment stay on their native surfaces, and
+            # Options exposes the zone policy plus this zone's shared alarm
+            # groups. The entry update listener owns reloading, so never
+            # auto-reload here. Re-checked on every re-entry: a group menu's
+            # back navigation must land on the zone root, not the legacy menu.
+            self.automatic_reload = False
+            return self.async_show_menu(step_id="init",
+                                        menu_options=["zone_parameters", "manage_alarm_groups"])
         self._require_fresh()
         # Categories keep the flat operation list scannable. The menu admits
         # native operations for both inventory owners; the owned writer
@@ -221,6 +224,10 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
     async def async_step_manage_inventory(self, user_input: dict | None = None) -> ConfigFlowResult:
         """List operations, each addition ahead of the removals below it."""
         self._require_fresh()
+        if is_zone_entry(self._entry):
+            # A zone entry manages its tanks through native subentries; the
+            # legacy merged-form inventory writer must never touch it.
+            return self.async_abort(reason="invalid_target")
         return self.async_show_menu(step_id="manage_inventory", menu_options=[
             "add_zone", "edit_zone", "remove_zone",
             "add_tank", "edit_tank", "remove_tank",
@@ -229,15 +236,18 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     def _alarm_settings(self):
         entry = self._require_fresh()
-        if not self._owned:
+        if not self._owned and not is_zone_entry(entry):
             raise AbortFlow("topology_writer_unavailable")
         return entry.runtime_data.settings
 
     async def async_step_manage_alarm_groups(self, user_input=None):
         settings = self._alarm_settings()
+        # A zone entry has no legacy inventory menu behind this step; its
+        # back navigation returns to the zone Options root.
+        back = "manage_inventory" if not is_zone_entry(self._entry) else "back_to_main"
         return self.async_show_menu(step_id="manage_alarm_groups", menu_options=[
             "add_alarm_group", *(["edit_alarm_group", "remove_alarm_group"] if settings.alarm_groups else []),
-            "manage_inventory",
+            back,
         ])
 
     async def async_step_add_alarm_group(self, user_input=None):
@@ -341,9 +351,16 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     async def _save_alarm_group(self, settings, draft, expected_identity=None, confirm=False):
         try:
-            await asyncio.shield(self.hass.async_create_task(settings.async_edit_alarm_group(
-                self._alarm_group_id, draft, expected_identity, confirm, self._base_settings_generation,
-                self._authorize_parameters), "water shared alarm group edit"))
+            if is_zone_entry(self._entry):
+                # Zone entries persist groups in native Options; the writer
+                # carries the same physical safety checks without the CAS gate.
+                await asyncio.shield(self.hass.async_create_task(settings.async_edit_zone_alarm_group(
+                    self._alarm_group_id, draft, expected_identity, confirm, self._authorize_parameters),
+                    "water shared alarm group edit"))
+            else:
+                await asyncio.shield(self.hass.async_create_task(settings.async_edit_alarm_group(
+                    self._alarm_group_id, draft, expected_identity, confirm, self._base_settings_generation,
+                    self._authorize_parameters), "water shared alarm group edit"))
         except SettingsError as err:
             reason = str(err)
             if draft is not None and reason in ("binding_conflict", "manual_output_not_off"):
