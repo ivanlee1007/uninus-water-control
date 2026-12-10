@@ -21,6 +21,8 @@ from .inventory import (
     zone_device_info,
 )
 from .settings import ENTRY, IDENT, LEGACY_PAIRS, PAIRS, _binding, matches
+from .zone_view import (ZoneAggregateTracker, alarm_count, refilling_count, unavailable_count,
+                        zone_tanks)
 
 LEVEL_UNITS = (UnitOfLength.METERS, UnitOfLength.CENTIMETERS, UnitOfLength.MILLIMETERS)
 _METRE_SHIFTS = {
@@ -59,6 +61,12 @@ async def async_setup_entry(
     if zone_entry:
         for entity, tank_id in previews:
             async_add_entities([entity], config_subentry_id=tank_id)
+        # Zone-level aggregates live on the zone device (entry-bound, no
+        # subentry), one batch for the whole zone.
+        async_add_entities([kind(entry, zone)
+                            for zone in inventory(entry)
+                            for kind in (ZoneTankCount, ZoneRefillingCount, ZoneAlarmCount,
+                                         ZoneUnavailableCount)])
     else:
         async_add_entities([entity for entity, _ in previews])
 
@@ -533,3 +541,82 @@ async def async_reconcile_settings(hass, entry, settings):
     from .number import reconcile_number_entities
     await reconcile_number_entities(hass, entry, settings)
     entry.runtime_data.auto.reconcile()
+
+
+class ZoneCountSensor(SensorEntity):
+    """One zone-level count, derived live from settings and entity states.
+
+    Read-only aggregate on the zone device; refreshed event-driven by
+    :class:`~.zone_view.ZoneAggregateTracker` — sources, outputs, alarm
+    entities, and registry changes. No polling, no cached value.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    KIND = ""
+    ICON = ""
+
+    def __init__(self, entry, zone):
+        self._entry = entry
+        self._zone = zone
+        self._zone_id = zone["id"]
+        self._attr_device_info = zone_device_info(entry, zone)
+        self._attr_unique_id = f"{zone['id']}_{self.KIND}"
+        self._attr_translation_key = self.KIND
+        self._attr_icon = self.ICON
+        self._tracker = None
+
+    @property
+    def native_value(self):
+        return self._count()
+
+    def _count(self):
+        raise NotImplementedError
+
+    async def async_added_to_hass(self):
+        self._tracker = ZoneAggregateTracker(self.hass, self._entry, self._zone_id,
+                                             self.async_write_ha_state)
+        self._tracker.start()
+        self.async_on_remove(self._tracker.stop)
+
+
+class ZoneTankCount(ZoneCountSensor):
+    """How many tanks the zone currently has."""
+
+    KIND = "tank_count"
+    ICON = "mdi:counter"
+
+    def _count(self):
+        return len(zone_tanks(self._entry, self._zone_id))
+
+
+class ZoneRefillingCount(ZoneCountSensor):
+    """Tanks whose refill output currently reports on (auto or manual)."""
+
+    KIND = "refilling_count"
+    ICON = "mdi:water-pump"
+
+    def _count(self):
+        return refilling_count(self.hass, zone_tanks(self._entry, self._zone_id))
+
+
+class ZoneAlarmCount(ZoneCountSensor):
+    """Tanks whose level alarm currently reports on."""
+
+    KIND = "alarm_count"
+    ICON = "mdi:alarm-light"
+
+    def _count(self):
+        return alarm_count(self.hass, zone_tanks(self._entry, self._zone_id))
+
+
+class ZoneUnavailableCount(ZoneCountSensor):
+    """Tanks whose bound level source is missing, unavailable, or unknown."""
+
+    KIND = "unavailable_count"
+    ICON = "mdi:wifi-off"
+
+    def _count(self):
+        return unavailable_count(self.hass, zone_tanks(self._entry, self._zone_id))

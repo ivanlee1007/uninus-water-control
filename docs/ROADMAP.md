@@ -8,7 +8,7 @@
 |---|---|---|
 | 1 | v0.17.2 | ✅ 已實作（2026-12-10）：zone 改名（reconfigure flow）、水桶原生量程欄位、補水帶規則明確錯誤（探針驅動的追加項目） |
 | 2 | v0.18.0 | ✅ A 主閘門＋C fault＋D 文字終校已實作（12c8abb/8719748）；❌ B「原生 Options arm 流程」砍掉（前提瑕疵：Options 從來只管理 flags、arm 一律卡片路徑；提問逾時套用預設，可低成本加回） |
-| 3 | v0.18.x | zone 聚合 entities：tank／refilling／alarm／unavailable 計數＋「區內有桶告警」binary_sensor（掛 zone 裝置） |
+| 3 | v0.19.0 | ✅ 已實作（2026-12-10）：zone 聚合 entities——水桶數／補水中／告警中／來源失效計數 sensor＋「區內有桶告警」binary_sensor（zone 裝置、事件驅動零輪詢） |
 
 明確不取用（理由見計劃文件）：新 domain 改名、cm zone 單位、桶級門檻 number、跨組門檻硬驗證、移桶遷移、自訂面板、乾轉偵測（擱置）。
 

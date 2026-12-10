@@ -11,9 +11,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback, async_get_current_platform
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .inventory import Tank, Zone, inventory, is_zone_entry, tank_device_info
+from .inventory import Tank, Zone, inventory, is_zone_entry, tank_device_info, zone_device_info
 from .sensor import ThresholdEntity
 from .settings import ALARM_DELAY, ALARM_ENTITY_KINDS, ALARM_THRESHOLDS, HIGH_ALARM_DELAY
+from .zone_view import ZoneAggregateTracker, alarm_count, zone_tanks
 
 
 async def async_setup_entry(
@@ -37,6 +38,7 @@ async def async_setup_entry(
         for zone in inventory(entry):
             for tank in zone["tanks"]:
                 async_add_entities([TankFault(entry, zone, tank)], config_subentry_id=tank["id"])
+        async_add_entities([ZoneAlarmActive(entry, zone) for zone in inventory(entry)])
     else:
         async_add_entities([entity for entity, _ in alarms])
 
@@ -195,3 +197,35 @@ class TankFault(BinarySensorEntity):
         if self._source_unsub is not None:
             self._source_unsub()
             self._source_unsub = None
+
+
+class ZoneAlarmActive(BinarySensorEntity):
+    """ON while any tank of the zone reports an active level alarm.
+
+    Zone-level summary on the zone device; event-driven through the shared
+    :class:`~.zone_view.ZoneAggregateTracker` — no polling.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_translation_key = "zone_alarm_active"
+    _attr_icon = "mdi:alarm-light"
+
+    def __init__(self, entry: ConfigEntry, zone: Zone) -> None:
+        self._entry = entry
+        self._zone = zone
+        self._zone_id = zone["id"]
+        self._attr_unique_id = f"{zone['id']}_zone_alarm_active"
+        self._attr_device_info = zone_device_info(entry, zone)
+        self._tracker = None
+
+    @property
+    def is_on(self) -> bool:
+        return alarm_count(self.hass, zone_tanks(self._entry, self._zone_id)) > 0
+
+    async def async_added_to_hass(self) -> None:
+        self._tracker = ZoneAggregateTracker(self.hass, self._entry, self._zone_id,
+                                             self.async_write_ha_state)
+        self._tracker.start()
+        self.async_on_remove(self._tracker.stop)

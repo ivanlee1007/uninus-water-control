@@ -329,6 +329,18 @@
           "between_thresholds": "門檻之間",
           "stop_threshold": "達停止門檻"
         }
+      },
+      "tank_count": {
+        "name": "水桶數"
+      },
+      "refilling_count": {
+        "name": "補水中桶數"
+      },
+      "alarm_count": {
+        "name": "告警中桶數"
+      },
+      "unavailable_count": {
+        "name": "來源失效桶數"
       }
     },
     "binary_sensor": {
@@ -340,6 +352,9 @@
       },
       "fault": {
         "name": "故障"
+      },
+      "zone_alarm_active": {
+        "name": "區內有桶告警"
       }
     },
     "button": {

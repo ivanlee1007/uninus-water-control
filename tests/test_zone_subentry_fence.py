@@ -108,9 +108,12 @@ class ZoneSubentryFenceTest(unittest.IsolatedAsyncioTestCase):
         await self.hass.config_entries.subentries.async_finish_flow(flow, created)
         await self.settle()
         tank_id, = entry.subentries
-        # The zone entry also owns the automatic-control master switch now;
-        # the tank's projection is the sensor row.
-        projection, = (row for row in self.owned_entities(entry) if row.domain == "sensor")
+        # The zone entry also owns the master switch, zone aggregates, and
+        # per-tank fault/alarm rows; the tank's level projection is the
+        # subentry-bound sensor row (no roles or thresholds here, so it is
+        # the only one).
+        projection, = (row for row in self.owned_entities(entry)
+                       if row.domain == "sensor" and row.config_subentry_id is not None)
         self.assert_level(projection.entity_id, 1.5)
 
         reconfigure = self.tank_flow(

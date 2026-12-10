@@ -329,6 +329,18 @@
           "between_thresholds": "Between thresholds",
           "stop_threshold": "Stop threshold reached"
         }
+      },
+      "tank_count": {
+        "name": "Tank count"
+      },
+      "refilling_count": {
+        "name": "Tanks refilling"
+      },
+      "alarm_count": {
+        "name": "Tanks alarming"
+      },
+      "unavailable_count": {
+        "name": "Sources unavailable"
       }
     },
     "binary_sensor": {
@@ -340,6 +352,9 @@
       },
       "fault": {
         "name": "Fault"
+      },
+      "zone_alarm_active": {
+        "name": "Any tank alarming"
       }
     },
     "button": {
