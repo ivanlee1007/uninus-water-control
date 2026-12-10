@@ -378,6 +378,11 @@
       "alarm_delay": {
         "name": "告警延遲"
       }
+    },
+    "switch": {
+      "auto_master": {
+        "name": "自動控制總開關"
+      }
     }
   },
   "config_subentries": {

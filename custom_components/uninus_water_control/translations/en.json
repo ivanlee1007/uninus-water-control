@@ -378,6 +378,11 @@
       "alarm_delay": {
         "name": "alarm delay"
       }
+    },
+    "switch": {
+      "auto_master": {
+        "name": "Automatic control master"
+      }
     }
   },
   "config_subentries": {

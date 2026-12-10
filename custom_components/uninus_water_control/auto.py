@@ -567,6 +567,18 @@ class AutoController:
                     and self._alarm_member_bindings[ident] == self._member_bindings(updated, self.settings.zones)):
                 owner.options = self.entry.options
 
+    @callback
+    def refresh_zone_policy_owners(self):
+        """Re-anchor tank leases at freshly committed Options (zone entries).
+
+        The tank twin of :meth:`refresh_zone_group_owners`: a zone Options
+        commit replaces the options image, while bindings and leases live in
+        subentry data and memory, so every lease keeps its armed state and
+        the following reconcile re-evaluates demand against the new policy.
+        """
+        for lease in (*self._leases.values(), *self._closing.values()):
+            lease.options = self.entry.options
+
     def alarm_groups_view(self):
         groups = {ident: runtime[0] for ident, runtime in self._alarm_groups.items()
                   if ident in self._alarm_intents} | self._configured_groups()
@@ -1257,6 +1269,11 @@ class _Lease:
             self._unqualify(name)
             return False
         policy = self.controller.settings.tank_view(tank)
+        if not policy.get('auto_master', True):
+            # The zone master gate zeroes every demand while it is off;
+            # turning it back on resumes ordinary hysteresis semantics.
+            self._unqualify(name)
+            return False
         if name == 'alarm':
             limits = alarm_thresholds(policy)
             if not alarm_active(level, limits):

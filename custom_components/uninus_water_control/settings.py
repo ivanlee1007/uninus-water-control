@@ -153,6 +153,10 @@ def _zone_rows(edit_zones, stored, ident_ok=_hex_ident):
     fields = ("id", *PAIRS, *ALARM_ENABLE_FIELDS.values(), REFILL_DELAY)
     if not stored:
         fields = (*fields, *ALARM_THRESHOLDS.values(), ALARM_DELAY)
+    else:
+        # The master gate is committed by the native writer only; card edits
+        # never carry it.
+        fields = (*fields, "auto_master")
     result = {}
     for row in edit_zones:
         _fields(row, fields, ("id", *LEGACY_PAIRS) if stored else ("id",))
@@ -180,6 +184,10 @@ def _zone_rows(edit_zones, stored, ident_ok=_hex_ident):
             target[REFILL_DELAY] = _delay(row[REFILL_DELAY])
         if ALARM_DELAY in row:
             target[ALARM_DELAY] = _delay(row[ALARM_DELAY])
+        if "auto_master" in row:
+            if type(row["auto_master"]) is not bool:
+                _invalid()
+            target["auto_master"] = row["auto_master"]
     return result
 
 
@@ -324,6 +332,8 @@ def _zone_pairs(row):
     for kind, flag in ALARM_ENABLE_FIELDS.items():
         pairs[flag] = row.get(flag, pairs.get(kind) is not None)
     pairs[REFILL_DELAY] = row.get(REFILL_DELAY, 0)
+    # Zone-wide automatic-control master; default ON preserves prior behaviour.
+    pairs["auto_master"] = row.get("auto_master", True)
     return pairs
 
 
@@ -352,6 +362,10 @@ def _merge_zone_pairs(current, edit):
         merged[kind] = pair
         merged[flag] = enabled
     merged[REFILL_DELAY] = edit.get(REFILL_DELAY, current.get(REFILL_DELAY, 0))
+    master = edit.get("auto_master", current.get("auto_master", True))
+    if type(master) is not bool:
+        _invalid()
+    merged["auto_master"] = master
     return _zone_pairs(merged)
 
 
@@ -966,6 +980,12 @@ class Settings:
             self.hass.config_entries.async_update_entry(self.entry, options=options)
             owner.options = owner.auto.options = self.entry.options
             owner.zones = self.zones
+            # Policy edits must re-evaluate demand at once — a master-OFF
+            # pause has to stop running roles without waiting for the next
+            # source change. The leases keep their armed state across this
+            # Options commit (tank twin of refresh_zone_group_owners).
+            owner.auto.refresh_zone_policy_owners()
+            owner.auto.reconcile()
             from .sensor import async_reconcile_settings
 
             await async_reconcile_settings(self.hass, self.entry, self)

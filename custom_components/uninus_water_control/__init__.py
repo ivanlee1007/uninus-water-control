@@ -22,7 +22,7 @@ from .topology_lifecycle import MARK, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SWITCH]
 URL_BASE = f"/{DOMAIN}"
 DASHBOARD_RESOURCE = f"{URL_BASE}/dashboard.js"
 _RESOURCE_LOCK = f"{DOMAIN}.dashboard_resource_lock"
