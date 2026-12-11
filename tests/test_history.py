@@ -121,7 +121,10 @@ class OperationHistoryTest(_HistoryTestCase):
         history.on_record(broken)
         history.on_record(third)
         history.record("engine_start")
-        self.assertEqual(seen, ["first", "third"])
+        # Listeners fan out over a set of functions: invocation order follows
+        # hash order, not registration order. The guarantee is that every
+        # healthy listener still runs when one raises — never a sequence.
+        self.assertEqual(sorted(seen), ["first", "third"])
         history.off_record(broken)
         history.off_record(first)
         history.off_record(third)
