@@ -21,6 +21,18 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #scaleApply;
   #scaleReload;
   #openZones = new Map();
+  #historyEntries = [];
+  #historyEntryId = null;
+  #historyRecords = null;
+  #historyTanks = [];
+  #historyFilter = "all";
+  #historyLoading = false;
+  #historyEpoch = 0;
+  #historyFilterButtons = [];
+  #historySelect;
+  #historySelectWrap;
+  #historyList;
+  #historyNotice;
 
   constructor() {
     super();
@@ -33,7 +45,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     tablist.setAttribute("role", "tablist");
     tablist.setAttribute("aria-label", "補水控制卡片設定");
     shell.append(tablist);
-    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"]];
+    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"], ["history", "操作履歷"]];
     for (const [id, caption] of tabs) {
       const tab = button();
       text(tab, caption);
@@ -62,6 +74,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       shell.append(pane);
     }
     this.#initScalePane();
+    this.#initHistoryPane();
     this.#selectTab("display");
     root.append(css, shell);
   }
@@ -104,6 +117,119 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
     if (old === "scales" && id !== old) this.#purgeScales();
     if (id === "scales" && old !== id) void this.#loadScales();
+    if (old === "history" && id !== old) this.#purgeHistory();
+    if (id === "history" && old !== id) void this.#loadHistory();
+  }
+
+  #initHistoryPane() {
+    const pane = this.#panes.get("history");
+    const description = element("p", "note");
+    description.append("該區最新 50 筆操作記錄：手動指令、自動開關、引擎啟停、故障與來源變化。唯讀查詢，不影響任何設定。");
+    this.#historySelectWrap = element("div", "editor-section");
+    this.#historySelect = element("select", "history-select");
+    this.#historySelect.setAttribute("aria-label", "選擇區域");
+    this.#historySelectWrap.append(this.#historySelect);
+    this.#historySelectWrap.hidden = true;
+    this.#historySelect.addEventListener("change", () => {
+      this.#historyEntryId = this.#historySelect.value || null;
+      void this.#loadHistory();
+    });
+    const toolbar = element("div", "history-toolbar");
+    for (const [key, label] of HISTORY_FILTERS) {
+      const button = element("button", "history-filter");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(key === "all"));
+      text(button, label);
+      button.addEventListener("click", () => {
+        this.#historyFilter = key;
+        for (const [other, otherButton] of this.#historyFilterButtons) {
+          otherButton.setAttribute("aria-pressed", String(other === key));
+        }
+        this.#renderHistory();
+      });
+      this.#historyFilterButtons.push([key, button]);
+      toolbar.append(button);
+    }
+    const refresh = element("button", "history-refresh");
+    refresh.type = "button";
+    text(refresh, "重新整理");
+    refresh.addEventListener("click", () => void this.#loadHistory());
+    toolbar.append(refresh);
+    this.#historyList = element("div", "zone-history-list");
+    this.#historyNotice = element("p", "history-notice");
+    this.#historyNotice.setAttribute("role", "status");
+    pane.append(description, this.#historySelectWrap, toolbar, this.#historyList, this.#historyNotice);
+  }
+
+  #purgeHistory() {
+    this.#historyEpoch += 1;
+    this.#historyEntries = [];
+    this.#historyEntryId = null;
+    this.#historyRecords = null;
+    this.#historyTanks = [];
+    this.#historyFilter = "all";
+    this.#historyLoading = false;
+    this.#historySelect.replaceChildren();
+    this.#historySelectWrap.hidden = true;
+    text(this.#historyNotice, "");
+    for (const [key, button] of this.#historyFilterButtons) button.setAttribute("aria-pressed", String(key === "all"));
+    this.#historyList.replaceChildren();
+  }
+
+  // The history tab follows the card's scope, like the scale tab: a scoped
+  // card shows its own entry; an unscoped card picks among loaded entries.
+  // Fetch is driven by tab activation and refresh, never by the hass/config
+  // setters — those re-fire on every state change and rebuilding inside them
+  // would drop focus and discard in-flight inspection state.
+  async #loadHistory() {
+    if (this.#historyLoading) return;
+    this.#historyLoading = true;
+    const epoch = ++this.#historyEpoch;
+    const current = () => epoch === this.#historyEpoch;
+    text(this.#historyNotice, "");
+    this.#historyRecords = null;
+    this.#renderHistory();
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const rows = await loadedEntryRows(callWS, this.#config?.entry_id ?? null);
+      if (!current()) return;
+      this.#historyEntries = rows;
+      this.#historySelect.replaceChildren();
+      for (const row of rows) {
+        const option = document.createElement("option");
+        option.value = row.entry_id;
+        option.textContent = row.title || row.entry_id;
+        this.#historySelect.append(option);
+      }
+      this.#historySelectWrap.hidden = rows.length <= 1;
+      if (!rows.some((row) => row.entry_id === this.#historyEntryId)) this.#historyEntryId = rows[0].entry_id;
+      this.#historySelect.value = this.#historyEntryId;
+      const [dto, hist] = await Promise.all([
+        getSettings(callWS, this.#historyEntryId),
+        callWS({ type: `${DOMAIN}/history_get`, entry_id: this.#historyEntryId, limit: HISTORY_LIMIT }),
+      ]);
+      if (!current()) return;
+      this.#historyTanks = (dto?.zones ?? []).flatMap((zone) => zone.tanks ?? []);
+      this.#historyRecords = Array.isArray(hist?.records) ? hist.records : [];
+    } catch (error) {
+      if (!current()) return;
+      text(this.#historyNotice, settingsMessage(error, "無法載入操作履歷；請重試。"));
+    } finally {
+      if (current()) {
+        this.#historyLoading = false;
+        this.#renderHistory();
+      }
+    }
+  }
+
+  #renderHistory() {
+    renderHistoryList({
+      list: this.#historyList,
+      loading: this.#historyLoading,
+      records: this.#historyRecords,
+      filter: this.#historyFilter,
+      zone: { tanks: this.#historyTanks },
+    });
   }
 
   #initScalePane() {

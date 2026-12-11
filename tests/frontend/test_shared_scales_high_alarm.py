@@ -292,7 +292,7 @@ def test_scale_tab_has_explicit_shared_apply_and_fresh_readback(browser_page):
     assert page.evaluate('wire') == []
     assert page.locator('iframe').count() == 0
     tabs = page.get_by_role('tab')
-    assert tabs.all_text_contents() == ['顯示', '顯示範圍', '每桶量程', '設備清單']
+    assert tabs.all_text_contents() == ['顯示', '顯示範圍', '每桶量程', '設備清單', '操作履歷']
     tabs.first.focus()
     page.keyboard.press('ArrowRight')
     expect(tabs.nth(1)).to_be_focused()

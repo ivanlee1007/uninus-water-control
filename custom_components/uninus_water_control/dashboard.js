@@ -401,31 +401,6 @@ const STYLE = `
     .tank h3 { font-size:13px; }
     .tank .flex { justify-content:flex-start; }
   }
-  .zone-history { margin:0 2px 10px; border:1px solid var(--line); border-radius:12px; background:var(--card); overflow:hidden; }
-  .zone-history > summary { display:flex; align-items:center; gap:8px; list-style:none; cursor:pointer; padding:9px 12px; user-select:none; }
-  .zone-history > summary::-webkit-details-marker { display:none; }
-  .zone-history > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:12px; }
-  .zone-history > summary .summary-label { font-size:10.5px; font-weight:750; letter-spacing:.06em; color:var(--muted); text-transform:uppercase; }
-  .zone-history > summary .caret { margin-left:auto; transition:transform .18s ease; color:var(--muted); flex:none; }
-  .zone-history[open] > summary .caret { transform:rotate(180deg); }
-  .zone-history-panel { padding:4px 12px 13px; border-top:1px solid var(--panel-line); }
-  .zone-history-toolbar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:8px 0 6px; }
-  .zone-history-filter { min-height:28px; font-size:11.5px; font-weight:700; padding:3px 11px; border-radius:999px; border:1px solid var(--line); background:var(--panel); cursor:pointer; color:var(--muted); }
-  .zone-history-filter[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
-  .zone-history-refresh { margin-left:auto; min-height:28px; font-size:11.5px; font-weight:700; padding:3px 11px; border-radius:8px; border:1px solid var(--line); background:var(--panel); cursor:pointer; color:var(--ink); }
-  .zone-history-list { display:grid; gap:3px; max-height:300px; overflow-y:auto; }
-  .zone-history-row { display:grid; grid-template-columns:62px 70px minmax(0,1fr) 40px 62px; align-items:baseline; gap:4px 8px; font-size:12px; padding:5px 8px; border-radius:8px; background:var(--panel); border:1px solid var(--panel-line); }
-  .zone-history-row.error { background:var(--high-bg); border-color:var(--high-border); }
-  .zone-history-row .hist-time { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .zone-history-row .hist-op { font-weight:700; color:var(--ink); white-space:nowrap; }
-  .zone-history-row .hist-tank { color:var(--muted-line); overflow-wrap:anywhere; }
-  .zone-history-row .hist-result { font-weight:700; color:var(--good); white-space:nowrap; }
-  .zone-history-row .hist-result.bad { color:var(--high); }
-  .zone-history-row .hist-actor { color:var(--muted); text-align:right; overflow-wrap:anywhere; }
-  .zone-history-row .hist-reason { grid-column:1 / -1; font-size:11px; color:var(--muted-line); overflow-wrap:anywhere; }
-  .zone-history-row.error .hist-reason { color:var(--high); }
-  .zone-history-empty { font-size:12px; color:var(--muted); margin:8px 2px; }
-  .zone-history-notice { font-size:11px; color:var(--muted); margin:6px 2px 0; line-height:1.4; }
 `;
 
 function text(node, value) {
@@ -1867,73 +1842,6 @@ class UninusWaterDashboard extends HTMLElement {
     return state;
   }
 
-  #createZoneHistory(zone, section, grid) {
-    const details = element("details", "zone-history");
-    const summary = element("summary");
-    summary.setAttribute("aria-label", "操作履歷，展開或收折");
-    const summaryLabel = element("span", "summary-label");
-    text(summaryLabel, "操作履歷");
-    const caret = element("span", "caret");
-    caret.setAttribute("aria-hidden", "true");
-    text(caret, "▾");
-    summary.append(summaryLabel, caret);
-    const panel = element("div", "zone-history-panel");
-    const toolbar = element("div", "zone-history-toolbar");
-    const list = element("div", "zone-history-list");
-    const notice = element("p", "zone-history-notice");
-    notice.setAttribute("role", "status");
-    const state = {
-      zoneId: zone.id, zone, details, list, notice,
-      records: null, filter: "all", loaded: false, loading: false,
-    };
-    const buttons = [];
-    for (const [key, label] of HISTORY_FILTERS) {
-      const button = element("button", "zone-history-filter");
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(key === "all"));
-      text(button, label);
-      button.addEventListener("click", () => {
-        state.filter = key;
-        for (const [other, otherButton] of buttons) otherButton.setAttribute("aria-pressed", String(other === key));
-        renderHistoryList(state);
-      });
-      buttons.push([key, button]);
-      toolbar.append(button);
-    }
-    const refresh = element("button", "zone-history-refresh");
-    refresh.type = "button";
-    text(refresh, "重新整理");
-    refresh.addEventListener("click", () => void this.#loadZoneHistory(state));
-    toolbar.append(refresh);
-    panel.append(toolbar, list, notice);
-    details.append(summary, panel);
-    section.insertBefore(details, grid);
-    details.addEventListener("toggle", () => {
-      if (details.open && !state.loaded && !state.loading) void this.#loadZoneHistory(state);
-    });
-    return state;
-  }
-
-  async #loadZoneHistory(state) {
-    if (state.loading) return;
-    state.loading = true;
-    state.loaded = false;
-    state.records = null;
-    text(state.notice, "");
-    renderHistoryList(state);
-    try {
-      const callWS = this.#settingsAuthority.transport(this.#hass);
-      const dto = await callWS({ type: `${DOMAIN}/history_get`, entry_id: state.zoneId, limit: HISTORY_LIMIT });
-      state.records = Array.isArray(dto?.records) ? dto.records : [];
-      state.loaded = true;
-    } catch (error) {
-      text(state.notice, settingsMessage(error, "無法載入操作履歷；請重試。"));
-    } finally {
-      state.loading = false;
-      renderHistoryList(state);
-    }
-  }
-
   #newPanel(tankId, role, slot) {
     const host = element("div", "action-slot");
     host.dataset.manualRole = role;
@@ -2352,7 +2260,6 @@ class UninusWaterDashboard extends HTMLElement {
         section.append(head, grid);
         current = { section, heading, count, pill, grid, tiles: new Map() };
         current.thresholds = this.#createZoneThresholds(zone, section, grid);
-        current.history = this.#createZoneHistory(zone, section, grid);
       }
       const zoneKey = zoneInventoryKey(zone);
       if (current.thresholds.inventory !== zoneKey) {
@@ -2366,7 +2273,6 @@ class UninusWaterDashboard extends HTMLElement {
       for (const { checkbox, caption } of current.thresholds.alarms) checkbox.setAttribute("aria-label", `${zone.name} · ${caption.textContent}`);
       text(current.heading, zone.name);
       text(current.count, `${zone.tanks.length} 桶 · 水位單位 m`);
-      if (current.history) current.history.zone = zone;
       const nextTiles = new Map();
       const reports = [];
       const zoneGroups = new Set();
@@ -2661,7 +2567,7 @@ const EDITOR_CSS = `
   .editor-tabs button[aria-selected=true] { border-bottom-color:var(--primary-color,#075f92); color:var(--primary-text-color,#143047); }
   .editor-tabs button:focus-visible { outline:2px solid var(--primary-color,#075f92); outline-offset:-2px; border-radius:4px; }
   .scale-zone { border:1px solid var(--divider-color,#cddce7); border-radius:10px; padding:2px 12px 8px; margin-bottom:9px; min-width:0; }
-  .entry-select { width:100%; padding:7px 8px; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#143047); font:inherit; }
+  .entry-select, .history-select { width:100%; padding:7px 8px; border:1px solid var(--divider-color,#cddce7); border-radius:8px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#143047); font:inherit; }
   .scale-zone legend { font-size:12px; font-weight:700; color:var(--secondary-text-color,#5b7286); letter-spacing:.02em; padding:0 4px; }
   .scale-row { display:flex; align-items:center; gap:8px; padding:5px 0; }
   .scale-row .name { flex:1; min-width:0; overflow-wrap:anywhere; font-size:13px; }
@@ -2741,6 +2647,23 @@ const EDITOR_CSS = `
     .segmented button[role=radio] { flex:1; }
     .scale-row input { width:88px; }
   }
+  .history-toolbar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:10px 0 8px; }
+  .history-filter { appearance:none; flex:none; width:auto; font-size:12px; font-weight:600; padding:4px 11px; border-radius:999px; border:1px solid var(--divider-color,#cddce7); background:var(--secondary-background-color,#f1f5f8); color:var(--secondary-text-color,#5b7286); }
+  .history-filter[aria-pressed="true"] { background:var(--primary-color,#075f92); border-color:var(--primary-color,#075f92); color:#fff; }
+  .history-refresh { margin-left:auto; flex:none; width:auto; font-size:12px; padding:4px 11px; }
+  .zone-history-list { display:grid; gap:4px; max-height:320px; overflow-y:auto; }
+  .zone-history-row { display:grid; grid-template-columns:62px 72px minmax(0,1fr) 40px 64px; align-items:baseline; gap:4px 8px; font-size:12.5px; padding:6px 8px; border-radius:8px; background:var(--secondary-background-color,#f1f5f8); border:1px solid var(--divider-color,#e8eef3); }
+  .zone-history-row.error { background:color-mix(in srgb, var(--error-color,#b3261e) 7%, var(--card-background-color,#fff)); border-color:color-mix(in srgb, var(--error-color,#b3261e) 30%, transparent); }
+  .zone-history-row .hist-time { color:var(--secondary-text-color,#5b7286); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .zone-history-row .hist-op { font-weight:700; color:var(--primary-text-color,#143047); white-space:nowrap; }
+  .zone-history-row .hist-tank { color:var(--secondary-text-color,#5b7286); overflow-wrap:anywhere; }
+  .zone-history-row .hist-result { font-weight:700; color:#1e7a34; white-space:nowrap; }
+  .zone-history-row .hist-result.bad { color:var(--error-color,#b3261e); }
+  .zone-history-row .hist-actor { color:var(--secondary-text-color,#5b7286); text-align:right; overflow-wrap:anywhere; }
+  .zone-history-row .hist-reason { grid-column:1 / -1; font-size:11.5px; color:var(--secondary-text-color,#5b7286); overflow-wrap:anywhere; }
+  .zone-history-row.error .hist-reason { color:var(--error-color,#b3261e); }
+  .zone-history-empty { padding:10px 0 6px; font-size:12px; color:var(--secondary-text-color,#5b7286); opacity:.8; }
+  .history-notice { min-height:1.45em; margin-top:6px; color:var(--secondary-text-color,#5b7286); font-size:12px; }
   [hidden] { display:none !important; }
 `;
 
@@ -2875,6 +2798,18 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #scaleApply;
   #scaleReload;
   #openZones = new Map();
+  #historyEntries = [];
+  #historyEntryId = null;
+  #historyRecords = null;
+  #historyTanks = [];
+  #historyFilter = "all";
+  #historyLoading = false;
+  #historyEpoch = 0;
+  #historyFilterButtons = [];
+  #historySelect;
+  #historySelectWrap;
+  #historyList;
+  #historyNotice;
 
   constructor() {
     super();
@@ -2887,7 +2822,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
     tablist.setAttribute("role", "tablist");
     tablist.setAttribute("aria-label", "補水控制卡片設定");
     shell.append(tablist);
-    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"]];
+    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"], ["history", "操作履歷"]];
     for (const [id, caption] of tabs) {
       const tab = button();
       text(tab, caption);
@@ -2916,6 +2851,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       shell.append(pane);
     }
     this.#initScalePane();
+    this.#initHistoryPane();
     this.#selectTab("display");
     root.append(css, shell);
   }
@@ -2958,6 +2894,119 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
     if (old === "scales" && id !== old) this.#purgeScales();
     if (id === "scales" && old !== id) void this.#loadScales();
+    if (old === "history" && id !== old) this.#purgeHistory();
+    if (id === "history" && old !== id) void this.#loadHistory();
+  }
+
+  #initHistoryPane() {
+    const pane = this.#panes.get("history");
+    const description = element("p", "note");
+    description.append("該區最新 50 筆操作記錄：手動指令、自動開關、引擎啟停、故障與來源變化。唯讀查詢，不影響任何設定。");
+    this.#historySelectWrap = element("div", "editor-section");
+    this.#historySelect = element("select", "history-select");
+    this.#historySelect.setAttribute("aria-label", "選擇區域");
+    this.#historySelectWrap.append(this.#historySelect);
+    this.#historySelectWrap.hidden = true;
+    this.#historySelect.addEventListener("change", () => {
+      this.#historyEntryId = this.#historySelect.value || null;
+      void this.#loadHistory();
+    });
+    const toolbar = element("div", "history-toolbar");
+    for (const [key, label] of HISTORY_FILTERS) {
+      const button = element("button", "history-filter");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(key === "all"));
+      text(button, label);
+      button.addEventListener("click", () => {
+        this.#historyFilter = key;
+        for (const [other, otherButton] of this.#historyFilterButtons) {
+          otherButton.setAttribute("aria-pressed", String(other === key));
+        }
+        this.#renderHistory();
+      });
+      this.#historyFilterButtons.push([key, button]);
+      toolbar.append(button);
+    }
+    const refresh = element("button", "history-refresh");
+    refresh.type = "button";
+    text(refresh, "重新整理");
+    refresh.addEventListener("click", () => void this.#loadHistory());
+    toolbar.append(refresh);
+    this.#historyList = element("div", "zone-history-list");
+    this.#historyNotice = element("p", "history-notice");
+    this.#historyNotice.setAttribute("role", "status");
+    pane.append(description, this.#historySelectWrap, toolbar, this.#historyList, this.#historyNotice);
+  }
+
+  #purgeHistory() {
+    this.#historyEpoch += 1;
+    this.#historyEntries = [];
+    this.#historyEntryId = null;
+    this.#historyRecords = null;
+    this.#historyTanks = [];
+    this.#historyFilter = "all";
+    this.#historyLoading = false;
+    this.#historySelect.replaceChildren();
+    this.#historySelectWrap.hidden = true;
+    text(this.#historyNotice, "");
+    for (const [key, button] of this.#historyFilterButtons) button.setAttribute("aria-pressed", String(key === "all"));
+    this.#historyList.replaceChildren();
+  }
+
+  // The history tab follows the card's scope, like the scale tab: a scoped
+  // card shows its own entry; an unscoped card picks among loaded entries.
+  // Fetch is driven by tab activation and refresh, never by the hass/config
+  // setters — those re-fire on every state change and rebuilding inside them
+  // would drop focus and discard in-flight inspection state.
+  async #loadHistory() {
+    if (this.#historyLoading) return;
+    this.#historyLoading = true;
+    const epoch = ++this.#historyEpoch;
+    const current = () => epoch === this.#historyEpoch;
+    text(this.#historyNotice, "");
+    this.#historyRecords = null;
+    this.#renderHistory();
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const rows = await loadedEntryRows(callWS, this.#config?.entry_id ?? null);
+      if (!current()) return;
+      this.#historyEntries = rows;
+      this.#historySelect.replaceChildren();
+      for (const row of rows) {
+        const option = document.createElement("option");
+        option.value = row.entry_id;
+        option.textContent = row.title || row.entry_id;
+        this.#historySelect.append(option);
+      }
+      this.#historySelectWrap.hidden = rows.length <= 1;
+      if (!rows.some((row) => row.entry_id === this.#historyEntryId)) this.#historyEntryId = rows[0].entry_id;
+      this.#historySelect.value = this.#historyEntryId;
+      const [dto, hist] = await Promise.all([
+        getSettings(callWS, this.#historyEntryId),
+        callWS({ type: `${DOMAIN}/history_get`, entry_id: this.#historyEntryId, limit: HISTORY_LIMIT }),
+      ]);
+      if (!current()) return;
+      this.#historyTanks = (dto?.zones ?? []).flatMap((zone) => zone.tanks ?? []);
+      this.#historyRecords = Array.isArray(hist?.records) ? hist.records : [];
+    } catch (error) {
+      if (!current()) return;
+      text(this.#historyNotice, settingsMessage(error, "無法載入操作履歷；請重試。"));
+    } finally {
+      if (current()) {
+        this.#historyLoading = false;
+        this.#renderHistory();
+      }
+    }
+  }
+
+  #renderHistory() {
+    renderHistoryList({
+      list: this.#historyList,
+      loading: this.#historyLoading,
+      records: this.#historyRecords,
+      filter: this.#historyFilter,
+      zone: { tanks: this.#historyTanks },
+    });
   }
 
   #initScalePane() {
