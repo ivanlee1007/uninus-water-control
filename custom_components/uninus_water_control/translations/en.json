@@ -75,7 +75,8 @@
           "add_alarm_group": "Add alarm group",
           "edit_alarm_group": "Edit or commission alarm group",
           "remove_alarm_group": "Remove alarm group",
-          "manage_inventory": "Back to inventory"
+          "manage_inventory": "Back to inventory",
+          "back_to_main": "Back to main menu"
         }
       },
       "edit_alarm_group": {

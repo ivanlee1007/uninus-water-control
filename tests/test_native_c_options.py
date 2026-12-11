@@ -533,6 +533,14 @@ class TestCNativeTranslations(TestCase):
             params = options['step']['parameters']['menu_options']
             self.assertTrue(params.get('zone_parameters'))
             self.assertTrue(params.get('tank_parameters'))
+            # The zone entry's Options root ends the shared-alarm-group menu
+            # with back_to_main; the legacy inventory menu ends with
+            # manage_inventory. A key missing here renders as a blank row
+            # in the frontend menu.
+            groups = options['step']['manage_alarm_groups']['menu_options']
+            self.assertEqual(set(groups), {'add_alarm_group', 'edit_alarm_group',
+                                            'remove_alarm_group', 'manage_inventory',
+                                            'back_to_main'})
             # The frontend's add-subentry buttons localize these keys as plain
             # strings; an object value there renders an icon-only button.
             subentry = translations['config_subentries']['tank']

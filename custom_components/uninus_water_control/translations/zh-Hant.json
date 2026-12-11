@@ -75,7 +75,8 @@
           "add_alarm_group": "新增告警群組",
           "edit_alarm_group": "編輯告警群組或確認硬體截止",
           "remove_alarm_group": "移除告警群組",
-          "manage_inventory": "返回水位清單管理"
+          "manage_inventory": "返回水位清單管理",
+          "back_to_main": "返回主選單"
         }
       },
       "edit_alarm_group": {
