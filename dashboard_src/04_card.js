@@ -506,8 +506,11 @@ class UninusWaterDashboard extends HTMLElement {
     return state.draft;
   }
 
+  // Both groups share one range gate (2026-12-25 decision): the alarm gauge's
+  // maximum follows the refill gauge's — min(zone's strictest tank scale,
+  // REFILL_MAX_M). With no tank scale set it falls back to REFILL_MAX_M so the
+  // alarms stay editable exactly as before.
   #gaugeMax(state, group) {
-    if (group === "alarm") return REFILL_MAX_M;
     const { cap } = this.#zoneScale(state);
     return refillRangeMax(cap ?? REFILL_MAX_M);
   }

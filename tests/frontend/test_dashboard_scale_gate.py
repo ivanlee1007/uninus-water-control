@@ -274,12 +274,14 @@ def test_gauge_cross_clamp_blocks_crossed_values(browser_page):
     assert hi.get_attribute("aria-valuenow") == "2"
     lo.press("End")
     assert lo.get_attribute("aria-valuenow") == "2"
-    # Alarms clamp against each other too (an unset high does not constrain low).
+    # Alarms share the same range gate (zone scale is 2 here), so their cap
+    # follows the refill cap; an unset high still does not constrain low.
     a_lo = page.get_by_role("slider", name="Water zone · 低告警門檻", exact=True)
     a_hi = page.get_by_role("slider", name="Water zone · 高告警門檻", exact=True)
+    assert a_lo.get_attribute("aria-valuemax") == "2"
     a_lo.press("End")
-    assert a_lo.get_attribute("aria-valuenow") == "3"
+    assert a_lo.get_attribute("aria-valuenow") == "2"
     a_hi.press("Home")
-    assert a_hi.get_attribute("aria-valuenow") == "3"
+    assert a_hi.get_attribute("aria-valuenow") == "2"
     # Only the earlier scale-apply write exists; no zone threshold write.
     assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save') && m.changes.zones)") == []
