@@ -2,7 +2,8 @@
   "domain": "uninus_water_control",
   "name": "Uninus Water Control",
   "after_dependencies": [
-    "http"
+    "http",
+    "lovelace"
   ],
   "codeowners": [
     "@ivanlee1007"
@@ -18,5 +19,5 @@
   "integration_type": "device",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/ivanlee1007/uninus-water-control/issues",
-  "version": "0.25.0"
+  "version": "0.25.1"
 }
