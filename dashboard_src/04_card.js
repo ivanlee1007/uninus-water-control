@@ -26,6 +26,7 @@ class UninusWaterDashboard extends HTMLElement {
   #zoneFlights = new Map();
   #zoneRetries = new Map();
   #zoneRetryTimers = new Map();
+  #gaugeDrag = null;
   #autoOwner;
   #autoFlight;
   #settingsAuthority = new SettingsAuthority((denied) => {
@@ -505,12 +506,124 @@ class UninusWaterDashboard extends HTMLElement {
     return state.draft;
   }
 
-  #updateRefillDraft(state, kind) {
-    const baseline = this.#zoneRefillValues(state);
+  #gaugeMax(state, group) {
+    if (group === "alarm") return REFILL_MAX_M;
+    const { cap } = this.#zoneScale(state);
+    return refillRangeMax(cap ?? REFILL_MAX_M);
+  }
+
+  // Native-range semantics the gauges keep: an on-grid endpoint quantizes to
+  // the 0.05 m step; an off-grid cap stays continuous (the old "any" rule).
+  #gaugeOnGrid(max) {
+    return Math.round(max * 20) / 20 === max;
+  }
+
+  #gaugeQuantize(value) {
+    return Math.round(Math.round(value / 0.05) * 0.05 * 100) / 100;
+  }
+
+  #gaugePct(value, max) {
+    return Number.isFinite(value) && max ? Math.max(0, Math.min(100, value / max * 100)) : 0;
+  }
+
+  #gaugeChipValue(value) {
+    const two = value.toFixed(2);
+    return Number(two) === value ? two : String(value);
+  }
+
+  #gaugeValue(state, group, side) {
+    if (group === "refill") {
+      const values = this.#zoneRefillValues(state);
+      return values ? values[side === "lo" ? 0 : 1] : null;
+    }
+    const level = side === "lo" ? "alarm_lower_m" : "high_alarm_upper_m";
+    return this.#zoneAlarmValues(state)[level] ?? null;
+  }
+
+  #setGaugeDisabled(grip, disabled) {
+    grip.setAttribute("aria-disabled", disabled ? "true" : "false");
+    grip.setAttribute("tabindex", disabled ? "-1" : "0");
+    grip.classList.toggle("draggable", !disabled);
+  }
+
+  #setGaugeDraft(state, group, side, raw) {
+    if (!this.#zoneEditing(state)) return;
+    const max = this.#gaugeMax(state, group);
+    let value = this.#gaugeOnGrid(max) ? this.#gaugeQuantize(raw) : raw;
+    value = Math.max(0, Math.min(max, value));
     const draft = this.#ensureDraft(state);
-    draft.refill ??= baseline ? [...baseline] : [0, 0];
-    const index = kind === "min" ? 0 : 1;
-    draft.refill[index] = state.sliders[index].input.valueAsNumber;
+    if (group === "refill") {
+      const values = this.#zoneRefillValues(state);
+      const index = side === "lo" ? 0 : 1;
+      const other = values ? values[1 - index] : null;
+      // Structural clamp: crossed bounds stay unreachable through gestures.
+      if (index === 0 && Number.isFinite(other)) value = Math.min(value, other);
+      else if (index === 1 && Number.isFinite(other)) value = Math.max(value, other);
+      draft.refill ??= values ? [...values] : [0, 0];
+      draft.refill[index] = value;
+    } else {
+      const level = side === "lo" ? "alarm_lower_m" : "high_alarm_upper_m";
+      const otherLevel = side === "lo" ? "high_alarm_upper_m" : "alarm_lower_m";
+      const other = this.#zoneAlarmValues(state)[otherLevel];
+      if (side === "lo" && Number.isFinite(other)) value = Math.min(value, other);
+      else if (side === "hi" && Number.isFinite(other)) value = Math.max(value, other);
+      draft[level] = value;
+    }
+    this.#renderZoneThresholdsControls(state);
+  }
+
+  #attachGaugeGestures(state, group, side, grip, chip, band) {
+    grip.addEventListener("pointerdown", (event) => {
+      if (!this.#zoneEditing(state) || grip.getAttribute("aria-disabled") === "true") return;
+      event.preventDefault();
+      this.#gaugeDrag = { grip, chip, band, group, side };
+      try { grip.setPointerCapture(event.pointerId); } catch { /* synthetic pointer */ }
+      grip.focus({ preventScroll: true });
+      chip.classList.add("live");
+      this.#dragGaugeTo(state, event);
+    });
+    grip.addEventListener("pointermove", (event) => {
+      if (this.#gaugeDrag?.grip !== grip) return;
+      event.preventDefault();
+      this.#dragGaugeTo(state, event);
+    });
+    const end = (event) => {
+      if (this.#gaugeDrag?.grip !== grip) return;
+      chip.classList.remove("live");
+      try { grip.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+      this.#gaugeDrag = null;
+    };
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
+    grip.addEventListener("keydown", (event) => this.#keyGauge(state, group, side, grip, event));
+  }
+
+  #dragGaugeTo(state, event) {
+    const drag = this.#gaugeDrag;
+    if (!drag) return;
+    if (!drag.grip.isConnected) { this.#gaugeDrag = null; return; }
+    const rect = drag.band.getBoundingClientRect();
+    if (!rect.width) return;
+    const max = this.#gaugeMax(state, drag.group);
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    this.#setGaugeDraft(state, drag.group, drag.side, ratio * max);
+  }
+
+  #keyGauge(state, group, side, grip, event) {
+    if (!this.#zoneEditing(state) || grip.getAttribute("aria-disabled") === "true") return;
+    const max = this.#gaugeMax(state, group);
+    const current = this.#gaugeValue(state, group, side);
+    const base = Number.isFinite(current) ? current : 0;
+    let next = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") next = base + 0.05;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown") next = base - 0.05;
+    else if (event.key === "PageUp") next = base + 0.5;
+    else if (event.key === "PageDown") next = base - 0.5;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = max;
+    else return;
+    event.preventDefault();
+    this.#setGaugeDraft(state, group, side, next);
   }
 
   #zoneRefillValues(state) {
@@ -547,28 +660,69 @@ class UninusWaterDashboard extends HTMLElement {
     const alarms = this.#zoneAlarmValues(state);
     text(state.chipRefillValue, refillShow ? chipRefillText(refillShow) : "未設定");
     text(state.summaryLabel, this.#zoneDraftIsDirty(state) ? "共用門檻（草稿）" : "共用門檻");
-    if (refillShow) {
-      text(state.sliders[0].output, refillValueText(refillShow[0]));
-      text(state.sliders[1].output, refillValueText(refillShow[1]));
-    } else {
-      state.sliders[0].output.textContent = "— m";
-      state.sliders[1].output.textContent = "— m";
-    }
-    for (const { slider, checkbox, chip, chipOff, level, flag, sign } of state.alarms) {
+    this.#paintZoneGauge(state, "refill", {
+      lo: Number.isFinite(refillShow?.[0]) ? refillShow[0] : null,
+      hi: Number.isFinite(refillShow?.[1]) ? refillShow[1] : null,
+    }, null);
+    this.#paintZoneGauge(state, "alarm", null, {
+      lo: alarms["alarm_lower_m"] ?? null, hi: alarms["high_alarm_upper_m"] ?? null,
+      loOn: !!alarms["low_alarm_enabled"], hiOn: !!alarms["high_alarm_enabled"],
+    });
+    for (const { checkbox, chip, chipOff, level, flag, sign } of state.alarms) {
       const value = alarms[level];
-      const shown = value === null ? "未設定" : `${value} m`;
       text(chip, value === null ? "未設定" : `${sign} ${value} m`);
       chipOff.hidden = value === null || alarms[flag] || (!state.saved && typeof state.live?.[flag] !== "boolean");
       checkbox.indeterminate = !state.saved && value !== null && typeof state.live?.[flag] !== "boolean";
       checkbox.checked = !!state.saved && alarms[flag];
-      text(slider.output, value === null ? "— m" : shown);
-      slider.input.setAttribute("aria-valuetext", shown);
+    }
+    const changes = this.#zoneChanges(state);
+    const alarmKeys = new Set(["alarm_lower_m", "high_alarm_upper_m", "low_alarm_enabled", "high_alarm_enabled", "alarm_delay_seconds"]);
+    state.refillPill.hidden = !Object.keys(changes).some((key) => key === "refill" || key === "refill_delay_seconds");
+    state.alarmPill.hidden = !Object.keys(changes).some((key) => alarmKeys.has(key));
+  }
+
+  #paintZoneGauge(state, group, refill, alarm) {
+    const gauge = group === "refill" ? state.refillGauge : state.alarmGauge;
+    const max = this.#gaugeMax(state, group);
+    text(gauge.edgeMax, `${max}m`);
+    const values = group === "refill" ? refill : alarm;
+    const loPct = this.#gaugePct(values.lo, max);
+    const hiPct = this.#gaugePct(values.hi, max);
+    const danger = "color-mix(in srgb,var(--band-danger) var(--band-a),transparent)";
+    const middle = group === "refill"
+      ? "color-mix(in srgb,var(--band-hold) var(--band-a2),transparent)"
+      : "color-mix(in srgb,var(--band-safe) var(--band-a),transparent)";
+    gauge.band.style.background = `linear-gradient(90deg,${danger} 0%,${danger} ${loPct}%,` +
+      `${middle} ${loPct}%,${middle} ${hiPct}%,${danger} ${hiPct}%,${danger} 100%)`;
+    const equal = Number.isFinite(values.lo) && Number.isFinite(values.hi) && values.lo === values.hi;
+    for (const side of ["lo", "hi"]) {
+      const value = values[side];
+      const enabled = group === "alarm" ? (side === "lo" ? values.loOn : values.hiOn) : true;
+      const pct = this.#gaugePct(value, max);
+      const grip = gauge.grips[side];
+      grip.style.left = `${pct}%`;
+      grip.setAttribute("aria-valuemax", String(max));
+      grip.setAttribute("aria-valuenow", String(Number.isFinite(value) ? value : 0));
+      grip.setAttribute("aria-valuetext", value === null ? "未設定" : `${this.#gaugeChipValue(value)} m`);
+      grip.classList.toggle("unset", group === "alarm" && value === null);
+      grip.classList.toggle("off", group === "alarm" && value !== null && !enabled);
+      const chip = gauge.chips[side];
+      chip.style.setProperty("--chip-shift", pct < 12 ? "0%" : pct > 88 ? "-100%" : "-50%");
+      chip.style.left = equal ? `calc(${pct}% ${side === "lo" ? "-" : "+"} 34px)` : `${pct}%`;
+      chip.classList.toggle("unset", group === "alarm" && value === null);
+      chip.classList.toggle("off", group === "alarm" && value !== null && !enabled);
+      if (group === "refill") {
+        text(chip, value === null ? "—" : `${this.#gaugeChipValue(value)} ${side === "lo" ? "下限" : "上限"}`);
+      } else {
+        text(chip, value === null ? "未設定"
+          : enabled ? `${this.#gaugeChipValue(value)} ${side === "lo" ? "低" : "高"}`
+          : `${this.#gaugeChipValue(value)} 停用`);
+      }
     }
   }
 
   #applyZoneValues(state) {
     const saved = state.saved;
-    for (const { slider, level } of state.alarms) slider.input.value = String(saved?.[level] ?? 0);
     state.refillDelay.input.value = String(saved?.refill_delay_seconds ?? 0);
     state.alarmDelay.input.value = String(saved?.alarm_delay_seconds ?? 0);
     this.#syncZoneThresholds(state);
@@ -581,31 +735,13 @@ class UninusWaterDashboard extends HTMLElement {
   #renderZoneThresholdsControls(state) {
     const editing = this.#zoneEditing(state);
     const alarms = this.#zoneAlarmValues(state);
-    const { cap, complete: scaled } = this.#zoneScale(state);
-    const refill = this.#zoneRefillValues(state);
-    const max = refillRangeMax(cap ?? REFILL_MAX_M);
-    const maxAttribute = String(max);
-    // Keep the existing step where it reaches the exact endpoint. A native
-    // range rounds an off-grid max down, so use continuous input otherwise.
-    const step = Math.round(max * 20) / 20 === max ? "0.05" : "any";
+    const { complete: scaled } = this.#zoneScale(state);
     const refillDisabled = !editing || !scaled;
-    for (const [index, slider] of state.sliders.slice(0, 2).entries()) {
-      const { input } = slider;
-      const value = refill?.[index] ?? 0;
-      if (input.step !== step || input.max !== maxAttribute || slider.refillValue !== value) {
-        if (input.step !== step) input.step = step;
-        if (input.max !== maxAttribute) input.max = maxAttribute;
-        // The browser may clamp the thumb. Retain the exact model until the
-        // user edits that bound; restore it if a later scale permits it.
-        if (input.valueAsNumber !== value) input.value = String(value);
-        slider.refillValue = value;
-      }
-      if (input.disabled !== refillDisabled) input.disabled = refillDisabled;
-    }
-    for (const { checkbox, slider, level } of state.alarms) {
-      slider.input.disabled = !editing;
+    for (const grip of state.refillGauge.gripList) this.#setGaugeDisabled(grip, refillDisabled);
+    for (const { grip, checkbox, clear, level } of state.alarms) {
+      this.#setGaugeDisabled(grip, !editing);
       checkbox.disabled = !editing;
-      slider.clear.disabled = !editing || alarms[level] === null;
+      clear.disabled = !editing || alarms[level] === null;
     }
     // Delay inputs follow their policy: refill needs a calibrated scale, the
     // alarm delay needs at least one configured threshold (a delay edit
@@ -640,7 +776,7 @@ class UninusWaterDashboard extends HTMLElement {
         return Number.isInteger(value) && value >= 0 && value <= MAX_DELAY_SECONDS;
       }
       if (ALARM_FIELDS.some(({ flag }) => key === flag)) return typeof value === "boolean";
-      return value === null || (Number.isFinite(value) && value >= 0 && value <= 5);
+      return value === null || (Number.isFinite(value) && value >= 0 && value <= REFILL_MAX_M);
     });
     return valid ? "" : "請輸入有效的下限與上限。";
   }
@@ -801,36 +937,76 @@ class UninusWaterDashboard extends HTMLElement {
     chipHighAlarm.append(chipHighAlarmKey, chipHighAlarmValue);
     summary.append(summaryLabel, chipRefill, chipAlarm, chipHighAlarm, caret);
     const panel = element("div", "zone-thresholds-panel");
-    const sliders = element("div", "zone-thresholds-sliders");
-    const makeSlider = (key, label, min, max, step, alarmField) => {
-      const input = element("input");
-      input.type = "range";
-      input.min = String(min);
-      input.max = String(max);
-      input.step = String(step);
-      input.id = `zt-${zone.id}-${key}`;
-      input.setAttribute("aria-label", `${zone.name} · ${label}`);
-      const row = element("div", "zone-thresholds-row");
-      const labelEl = element("label");
-      labelEl.htmlFor = input.id;
-      text(labelEl, label);
-      const output = element("output", alarmField ? "alarm-value" : undefined);
-      output.htmlFor = input.id;
-      row.append(labelEl, input, output);
-      let clear;
-      if (alarmField) {
-        row.classList.add("clearable");
-        clear = element("button");
-        clear.type = "button";
-        clear.setAttribute("aria-label", `清除${label}`);
-        text(clear, "清除");
-        row.append(clear);
+    const makeGauge = (group, sides) => {
+      const wrap = element("div", "gauge-wrap");
+      wrap.dataset.gauge = group;
+      const band = element("div", "gauge");
+      band.setAttribute("aria-hidden", "true");
+      wrap.append(band);
+      const chips = {};
+      for (const { side } of sides) {
+        const chip = element("span", "gchip");
+        chip.dataset.chip = `${group}:${side}`;
+        chip.setAttribute("aria-hidden", "true");
+        text(chip, "—");
+        wrap.append(chip);
+        chips[side] = chip;
       }
-      sliders.append(row);
-      return { input, output, clear, alarmField };
+      const grips = {};
+      for (const { side, label } of sides) {
+        const grip = element("div", "grip");
+        grip.dataset.grip = `${group}:${side}`;
+        grip.setAttribute("role", "slider");
+        grip.setAttribute("tabindex", "-1");
+        grip.setAttribute("aria-disabled", "true");
+        grip.setAttribute("aria-label", `${zone.name} · ${label}`);
+        grip.setAttribute("aria-valuemin", "0");
+        grip.setAttribute("aria-valuemax", "0");
+        grip.setAttribute("aria-valuenow", "0");
+        grip.setAttribute("aria-orientation", "horizontal");
+        wrap.append(grip);
+        grips[side] = grip;
+      }
+      const edgeMin = element("span", "g-edge");
+      text(edgeMin, "0");
+      const edgeMax = element("span", "g-edge max");
+      wrap.append(edgeMin, edgeMax);
+      return { wrap, band, chips, grips, gripList: [grips.lo, grips.hi], edgeMax, sides };
     };
-    const refillMin = makeSlider("refill-min", "補水下限", 0, REFILL_MAX_M, 0.05);
-    const refillMax = makeSlider("refill-max", "補水上限", 0, REFILL_MAX_M, 0.05);
+    const legendRow = (items) => {
+      const row = element("p", "zone-legend");
+      const caption = element("span");
+      text(caption, "色帶：");
+      row.append(caption);
+      for (const [dot, label] of items) {
+        const marker = element("i", dot);
+        marker.setAttribute("aria-hidden", "true");
+        const span = element("span");
+        text(span, label);
+        row.append(marker, span);
+      }
+      return row;
+    };
+    const makeGroup = (name, title, gauge, legend) => {
+      const section = element("section", "tg-group");
+      section.dataset.group = name;
+      const heading = element("h3");
+      text(heading, title);
+      const pill = element("span", "dirty-pill");
+      text(pill, "未儲存");
+      pill.hidden = true;
+      heading.append(pill);
+      section.append(heading, gauge.wrap, legend);
+      return { section, pill };
+    };
+    const refillGauge = makeGauge("refill", [
+      { side: "lo", label: "補水下限" }, { side: "hi", label: "補水上限" }]);
+    const alarmGauge = makeGauge("alarm", [
+      { side: "lo", label: "低告警門檻" }, { side: "hi", label: "高告警門檻" }]);
+    const refillGroup = makeGroup("refill", "補水門檻（m）", refillGauge,
+      legendRow([["zr", "低於下限·需補水"], ["za", "帶內·維持"], ["zr", "高於上限·過補"]]));
+    const alarmGroup = makeGroup("alarm", "告警門檻（m）", alarmGauge,
+      legendRow([["zr", "低於低告警"], ["zg", "安全區間"], ["zr", "高於高告警"]]));
     const makeDelay = (key, label) => {
       const input = element("input");
       input.type = "number";
@@ -846,27 +1022,35 @@ class UninusWaterDashboard extends HTMLElement {
       output.htmlFor = input.id;
       text(output, "秒");
       row.append(labelEl, input, output);
-      sliders.append(row);
-      return { input, output };
+      return { input, output, row };
     };
     const refillDelay = makeDelay("refill-delay", "補水延遲");
+    refillGroup.section.append(refillDelay.row);
+    const alarmSides = element("div", "alarm-sides");
     const alarms = ALARM_FIELDS.map((fields, index) => {
-      const { direction, level } = fields;
+      const { direction, level, flag } = fields;
+      const side = index === 0 ? "lo" : "hi";
       const label = element("label", "zone-alarm-enable");
       const checkbox = element("input");
       checkbox.type = "checkbox";
       const caption = element("span");
       text(caption, `啟用${direction}液位告警`);
       label.append(checkbox, caption);
-      sliders.append(label);
-      const slider = makeSlider(`alarm-${index}`, `${direction}告警門檻`, 0, 5, 0.05, level);
+      const clear = element("button");
+      clear.type = "button";
+      clear.setAttribute("aria-label", `清除${direction}告警門檻`);
+      text(clear, "清除");
+      const holder = element("span", "alarm-side");
+      holder.append(label, clear);
+      alarmSides.append(holder);
       const chip = index === 0 ? chipAlarmValue : chipHighAlarmValue;
       const chipOff = element("span", "chip-k");
       text(chipOff, "停用");
       chip.parentNode.append(chipOff);
-      return { ...fields, checkbox, caption, slider, chip, chipOff };
+      return { ...fields, checkbox, caption, side, grip: alarmGauge.grips[side], gaugeChip: alarmGauge.chips[side], chip, chipOff, clear };
     });
     const alarmDelay = makeDelay("alarm-delay", "告警延遲");
+    alarmGroup.section.append(alarmSides, alarmDelay.row);
     const help = element("p", "zone-thresholds-help");
     text(help, "每區共用；儲存後重新讀回。高、低液位告警各自啟用，停用時保留門檻；延遲 0 為立即，違規須持續超過延遲秒數才觸發告警或自動補水。");
     const actions = element("div", "zone-thresholds-actions");
@@ -881,32 +1065,31 @@ class UninusWaterDashboard extends HTMLElement {
     actions.append(notice, cancel, save);
     const validation = element("p", "zone-thresholds-help");
     validation.setAttribute("role", "status");
-    panel.append(sliders, help, validation, actions);
+    panel.append(refillGroup.section, alarmGroup.section, help, validation, actions);
     details.append(summary, panel);
     section.insertBefore(details, grid);
 
     const state = {
       zoneId: zone.id,
       details, summaryLabel, chipRefillValue, alarms, refillDelay, alarmDelay,
-      sliders: [refillMin, refillMax, ...alarms.map(({ slider }) => slider)],
+      refillGauge, alarmGauge, refillPill: refillGroup.pill, alarmPill: alarmGroup.pill,
       notice, validation, cancel, save,
       epoch: 0, inventory: zoneInventoryKey(zone),
       saved: null, draft: null,
     };
 
-    for (const { input, clear, alarmField } of state.sliders) {
-      input.addEventListener("input", () => {
-        if (!this.#zoneEditing(state) || input.disabled) return;
-        if (alarmField) this.#ensureDraft(state)[alarmField] = input.valueAsNumber;
-        else this.#updateRefillDraft(state, input === refillMin.input ? "min" : "max");
-        this.#renderZoneThresholdsControls(state);
-      });
-      clear?.addEventListener("click", () => {
+    for (const [group, gauge] of [["refill", refillGauge], ["alarm", alarmGauge]]) {
+      for (const { side } of gauge.sides) {
+        this.#attachGaugeGestures(state, group, side, gauge.grips[side], gauge.chips[side], gauge.band);
+      }
+    }
+    for (const { grip, clear, level, flag } of alarms) {
+      clear.addEventListener("click", () => {
         if (!this.#zoneEditing(state) || clear.disabled) return;
         const draft = this.#ensureDraft(state);
-        draft[alarmField] = null;
-        delete draft[alarms.find(({ level }) => level === alarmField).flag];
-        if (this.shadowRoot.activeElement === clear) input.focus({ preventScroll: true });
+        draft[level] = null;
+        delete draft[flag];
+        if (this.shadowRoot.activeElement === clear) grip.focus({ preventScroll: true });
         this.#renderZoneThresholdsControls(state);
       });
     }
@@ -1356,9 +1539,10 @@ class UninusWaterDashboard extends HTMLElement {
         this.#resetZoneSettings(current.thresholds);
         current.thresholds.inventory = zoneKey;
       }
-      for (const { input } of current.thresholds.sliders) {
-        const caption = input.labels?.[0]?.textContent;
-        if (caption) input.setAttribute("aria-label", `${zone.name} · ${caption}`);
+      for (const gauge of [current.thresholds.refillGauge, current.thresholds.alarmGauge]) {
+        for (const { side, label } of gauge.sides) {
+          gauge.grips[side].setAttribute("aria-label", `${zone.name} · ${label}`);
+        }
       }
       for (const { checkbox, caption } of current.thresholds.alarms) checkbox.setAttribute("aria-label", `${zone.name} · ${caption.textContent}`);
       text(current.heading, zone.name);

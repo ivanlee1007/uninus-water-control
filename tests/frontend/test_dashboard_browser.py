@@ -75,6 +75,27 @@ def browser_page():
         assert page.evaluate("activity.routes") == []
 
 
+def set_gauge(page, group, side, value):
+    """Set a threshold gauge to an on-grid value via synthetic pointer drag.
+
+    Mirrors the native-range helper it replaces: pointerdown at the grip,
+    pointermove to the value's band position, pointerup. Quantization happens
+    in the card (0.05 m grid when the scale endpoint is on-grid).
+    """
+    page.evaluate("""([group, side, value]) => {
+        const grip = card.shadowRoot.querySelector(`[data-grip="${group}:${side}"]`);
+        const band = grip.closest('.gauge-wrap').querySelector('.gauge');
+        const max = Number(grip.getAttribute('aria-valuemax'));
+        const rect = band.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        const opts = (x) => ({bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 7});
+        const gr = grip.getBoundingClientRect();
+        grip.dispatchEvent(new PointerEvent('pointerdown', opts(gr.left + gr.width / 2)));
+        grip.dispatchEvent(new PointerEvent('pointermove', opts(rect.left + (value / max) * rect.width)));
+        grip.dispatchEvent(new PointerEvent('pointerup', opts(rect.left + (value / max) * rect.width)));
+    }""", [group, side, value])
+
+
 def test_native_card_contract_and_container_geometry(browser_page):
     page = browser_page
     page.evaluate("""() => {

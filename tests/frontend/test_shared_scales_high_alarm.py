@@ -2,7 +2,7 @@
 
 import pytest
 
-from test_dashboard_browser import browser_page, playwright  # noqa: F401
+from test_dashboard_browser import browser_page, playwright, set_gauge  # noqa: F401
 from test_dashboard_editor import MOUNT_EDITOR, SETUP, open_scale_editor
 
 expect = playwright.expect
@@ -40,11 +40,11 @@ def test_editing_either_direction_sends_only_its_numeric_field(browser_page, dir
     assert details.locator('input[data-tank-id]').count() == 0
     details.locator('summary').click()
     low = details.get_by_role('slider', name='Water zone · 低告警門檻', exact=True)
-    expect(low).to_be_enabled()
-    assert [low.get_attribute(key) for key in ('min', 'max', 'step')] == ['0', '5', '0.05']
+    expect(low).to_have_attribute('aria-disabled', 'false')
+    assert [low.get_attribute(key) for key in ('aria-valuemin', 'aria-valuemax')] == ['0', '3']
     high = details.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
-    expect(high).to_be_enabled()
-    assert [high.get_attribute(key) for key in ('min', 'max', 'step')] == ['0', '5', '0.05']
+    expect(high).to_have_attribute('aria-disabled', 'false')
+    assert [high.get_attribute(key) for key in ('aria-valuemin', 'aria-valuemax')] == ['0', '3']
     assert details.get_by_role('checkbox').count() == 2
     # The two qualification-delay spinbuttons are the only number inputs.
     assert details.get_by_role('spinbutton').count() == 2
@@ -59,12 +59,12 @@ def test_editing_either_direction_sends_only_its_numeric_field(browser_page, dir
     save.click()
     expect(details.get_by_text('已儲存並重新讀回確認。', exact=True)).to_be_visible()
     [write] = page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))")
-    assert write['changes'] == {'zones': [{'id': f'{1:032x}', field: 4.95}]}
+    assert write['changes'] == {'zones': [{'id': f'{1:032x}', field: 2.95}]}
     assert write['if_revision'] == 'a' * 64 and write['if_source_snapshot'] == 'b' * 64
     assert page.evaluate("wire.at(-1).type.endsWith('/config_get')")
     rule = 'alarm' if direction == '低' else 'high_alarm'
     other = 'high_alarm' if direction == '低' else 'alarm'
-    assert page.evaluate('server.zones[0]')[rule] == [4.95, 0]
+    assert page.evaluate('server.zones[0]')[rule] == [2.95, 0]
     assert page.evaluate('server.zones[0]').get(other) is None
 
 
@@ -130,9 +130,9 @@ def test_legacy_pair_metadata_is_not_displayed_or_written_by_unrelated_edits(bro
     details = page.locator('.zone-thresholds')
     details.locator('summary').click()
     high = page.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
-    expect(high).to_be_enabled()
+    expect(high).to_have_attribute('aria-disabled', 'false')
     expect(details.get_by_text('1.7976931348623157e+308 秒', exact=True)).to_have_count(0)
-    high.fill('2.75')
+    set_gauge(page, 'alarm', 'hi', 2.75)
     save = page.get_by_role('button', name='儲存共用門檻')
     assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save'))") == []
     save.click()
@@ -235,8 +235,8 @@ def test_settings_denial_revokes_same_connection_peers_and_fences_late_success(b
     saved_upper = card.get_by_text('> 5.987 m', exact=True)
     expect(saved_upper).to_be_visible()
     expect(upper).to_have_attribute('aria-valuetext', '5.987 m')
-    upper.fill('4.65')
-    drafted_upper = card.get_by_text('> 4.65 m', exact=True)
+    set_gauge(page, 'alarm', 'hi', 2.65)
+    drafted_upper = card.get_by_text('> 2.65 m', exact=True)
     expect(drafted_upper).to_be_visible()
     editor = page.locator('uninus-water-dashboard-editor')
     if denied_by == 'zone_save':
@@ -271,7 +271,7 @@ def test_settings_denial_revokes_same_connection_peers_and_fences_late_success(b
         for (const x of [card,peer]) x.shadowRoot.querySelector('details.zone-thresholds').open = true;
     }""")
     expect(reload).to_be_disabled()
-    expect(upper).to_be_disabled()
+    expect(upper).to_have_attribute('aria-disabled', 'true')
     assert page.evaluate('wire.length') == count
     page.evaluate("""() => {
         const renewed = {...hass, connection:{connected:true}};
@@ -329,14 +329,14 @@ def test_settings_failures_stay_local_and_obsolete_denial_cannot_latch_a_reconne
     summary = page.locator('.zone-thresholds summary')
     summary.click()
     upper = page.get_by_role('slider', name='Water zone · 高告警門檻', exact=True)
-    expect(upper).to_have_value('2.75')
-    upper.fill('4.25')
+    expect(upper).to_have_attribute('aria-valuenow', '2.75')
+    set_gauge(page, 'alarm', 'hi', 2.95)
     page.evaluate(MOUNT_EDITOR)
     page.evaluate("""() => { editor.hass = {...hass,callWS:scaleWS}; transportMode = 'generic'; }""")
     page.get_by_role('tab', name='每桶量程').click()
     expect(page.get_by_text('無法安全讀取整合設定', exact=False)).to_be_visible()
-    expect(upper).to_have_value('4.25')
-    expect(upper).to_be_enabled()
+    expect(upper).to_have_attribute('aria-valuenow', '2.95')
+    expect(upper).to_have_attribute('aria-disabled', 'false')
     reload = page.get_by_role('button', name='重新讀取量程')
     page.evaluate("transportMode = 'hold'")
     reload.click()
@@ -349,10 +349,10 @@ def test_settings_failures_stay_local_and_obsolete_denial_cannot_latch_a_reconne
         transportMode = 'normal';
     }""")
     summary.click()
-    expect(upper).to_have_value('2.75')
+    expect(upper).to_have_attribute('aria-valuenow', '2.75')
     page.evaluate('finishDenied()')
     expect(reload).to_be_enabled()
-    expect(upper).to_be_enabled()
+    expect(upper).to_have_attribute('aria-disabled', 'false')
     reload.click()
     expect(page.locator('input[data-tank-id]')).to_be_enabled()
 
@@ -368,7 +368,7 @@ def test_new_threshold_can_be_saved_with_an_explicit_alarm_flag(browser_page, en
     low.check()
     expect(details.get_by_role('button', name='儲存共用門檻', exact=True)).to_be_disabled()
     expect(details.get_by_text('請先設定低液位告警門檻。')).to_be_visible()
-    details.get_by_role('slider', name='Water zone · 低告警門檻', exact=True).fill('0.25')
+    set_gauge(page, 'alarm', 'lo', 0.25)
     if not enabled:
         low.uncheck()
     details.get_by_role('button', name='儲存共用門檻', exact=True).click()

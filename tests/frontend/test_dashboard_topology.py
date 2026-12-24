@@ -77,12 +77,14 @@ def test_unavailable_settings_never_open_a_writable_settings_draft(browser_page,
     else:
         page.locator('.zone-thresholds summary').click()
         page.get_by_text(status, exact=False).wait_for()
-        fields = page.locator('.zone-thresholds input[type=range]')
-        assert fields.count() == 4
-        clears = page.locator('.zone-thresholds .clearable button')
+        grips = page.locator('.zone-thresholds [role="slider"]')
+        assert grips.count() == 4
+        clears = page.locator('.zone-thresholds .alarm-side button')
         assert clears.count() == 2
         enables = page.locator('.zone-thresholds input[type=checkbox]')
         assert enables.count() == 2
-        assert all(field.is_disabled() for field in [*fields.all(), *clears.all(), *enables.all()])
+        assert all(grip.get_attribute('aria-disabled') == 'true' for grip in grips.all())
+        assert all(clear.is_disabled() for clear in clears.all())
+        assert all(enable.is_disabled() for enable in enables.all())
         assert page.get_by_role('button', name='儲存共用門檻', exact=True).is_disabled()
     assert page.evaluate("!wire.some(x => x.type.endsWith('_save') || x.type.includes('/topology_'))")

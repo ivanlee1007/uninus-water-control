@@ -36,7 +36,10 @@ const REFILL_LABEL = {
   unavailable: "補水預覽無法取得",
 };
 const chipRefillText = ([low, high]) => `${low} – ${high} m`;
-const REFILL_MAX_M = 5;
+// Card-side ceiling for refill AND alarm thresholds (user decision: upper limit 3 m).
+// Backend number entities keep their own 0-5.0 range; out-of-range saved values are
+// represented clamped at the scale edge while chips show the exact model value.
+const REFILL_MAX_M = 3;
 const MAX_DELAY_SECONDS = 2147483647;
 // Legacy wide-range delay slots were inert; only in-range whole values show.
 const clampDelay = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_DELAY_SECONDS ? value : 0;

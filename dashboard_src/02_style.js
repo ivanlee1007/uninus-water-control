@@ -20,6 +20,10 @@ const STYLE = `
     --high:#ffd1ca; --high-bg:#623635; --high-border:#8c4a4a; --low:#c3deff;
     --neutral:#d2e3f0; --neutral-bg:#354859; --wait:#ffe0aa; --wait-bg:#574127;
   }
+  /* Threshold gauge bands: light derives straight from --high/--wait/--good; dark
+     uses darker shades of the same hues so bands stay readable on the dark card. */
+  .shell { --band-danger:var(--high); --band-hold:var(--wait); --band-safe:var(--good); --band-a:58%; --band-a2:64%; }
+  .shell[data-dark] { --band-danger:#b3564e; --band-hold:#c2913c; --band-safe:#3e9668; --band-a:62%; --band-a2:68%; }
   *, *::before, *::after { box-sizing:border-box; }
   [hidden] { display:none !important; }
   .tank .tank-top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:auto auto; gap:0 8px; align-items:center; }
@@ -245,6 +249,39 @@ const STYLE = `
   .zone-thresholds-row button { padding-inline:6px; }
   .zone-thresholds-actions button.save { background:var(--accent); border-color:var(--accent); color:#fff; }
   .zone-thresholds-actions button:disabled, .zone-thresholds-row button:disabled { opacity:.5; cursor:not-allowed; }
+  /* Threshold gauges (port of the approved fan/shade gauge component, restyled
+     against the existing palette; grips are div role=slider, never buttons). */
+  .tg-group { margin:10px 0 4px; }
+  .tg-group h3 { display:flex; align-items:center; gap:6px; font-size:13px; margin:0 0 2px; color:var(--ink); }
+  .dirty-pill { font-size:10px; font-weight:700; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:0 7px; }
+  .shell[data-dark] .dirty-pill { color:#7fd4f7; border-color:#7fd4f7; }
+  .gauge-wrap { position:relative; height:56px; margin:6px 2px 2px; user-select:none; -webkit-user-select:none; touch-action:none; }
+  .gauge { position:absolute; left:0; right:0; top:24px; height:10px; border-radius:5px; box-shadow:inset 0 1px 2px rgba(0,0,0,.25); background:color-mix(in srgb, var(--ink) 8%, transparent); }
+  .gchip { position:absolute; top:0; transform:translateX(var(--chip-shift,-50%)); font-size:11px; font-weight:700; white-space:nowrap; padding:1px 8px; border-radius:999px; background:var(--card); box-shadow:0 1px 3px rgba(0,0,0,.25); pointer-events:none; z-index:4; border:1px solid var(--panel-line); transition:transform .18s cubic-bezier(.34,1.5,.64,1),box-shadow .18s; font-variant-numeric:tabular-nums; color:var(--band-danger); }
+  .gchip.off,.gchip.unset { color:var(--muted); }
+  .gchip.live { transform:translateX(var(--chip-shift,-50%)) scale(1.18); font-weight:800; box-shadow:0 3px 12px color-mix(in srgb, var(--band-danger) 45%, transparent); }
+  .grip { position:absolute; top:7px; width:28px; height:44px; margin-left:-14px; z-index:3; touch-action:none; background:transparent; border:0; box-shadow:none; padding:0; }
+  .grip:before { content:""; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:8px; height:32px; border-radius:4px; border:1.5px solid #fff; box-shadow:0 1px 4px rgba(0,0,0,.45); background:var(--band-danger); }
+  .grip:after { content:""; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:2px; height:12px; border-radius:1px; background:rgba(255,255,255,.85); pointer-events:none; }
+  .grip.draggable { cursor:grab; }
+  .grip.draggable:active { cursor:grabbing; }
+  .grip.draggable:active:before { filter:brightness(1.12); }
+  .grip:focus-visible:before { outline:2px solid var(--accent); outline-offset:2px; }
+  .grip.off:before,.grip.unset:before { background:var(--neutral); opacity:.55; }
+  .grip.off:after,.grip.unset:after { opacity:.5; }
+  .g-edge { position:absolute; top:40px; left:0; font-size:10px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .g-edge.max { left:auto; right:0; }
+  .zone-legend { font-size:11px; color:var(--muted); margin:2px 2px 0; line-height:1.9; }
+  .zone-legend i { display:inline-block; width:9px; height:9px; border-radius:3px; margin:0 4px 0 10px; vertical-align:-1px; }
+  .zone-legend i:first-of-type { margin-left:0; }
+  .zone-legend i.zr { background:var(--band-danger); }
+  .zone-legend i.za { background:var(--band-hold); }
+  .zone-legend i.zg { background:var(--band-safe); }
+  .alarm-sides { display:flex; gap:10px; flex-wrap:wrap; margin:6px 2px 0; }
+  .alarm-side { display:flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:8px; padding:4px 8px; background:var(--panel); }
+  .alarm-side .zone-alarm-enable { min-height:26px; font-size:12px; color:var(--muted-line); cursor:pointer; }
+  .alarm-side button { min-height:26px; font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  .alarm-side button:disabled { opacity:.5; cursor:not-allowed; }
   .commands { display:grid; }
   .action-slot { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
   .action-slot .btn-start,.action-slot .btn-stop { display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }

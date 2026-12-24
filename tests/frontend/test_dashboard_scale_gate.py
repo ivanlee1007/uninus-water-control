@@ -5,7 +5,7 @@ fixture (tests/frontend/test_dashboard_browser.py) with the editor's stub WS
 server (tests/frontend/test_dashboard_editor.py SETUP).
 """
 
-from test_dashboard_browser import browser_page
+from test_dashboard_browser import browser_page, set_gauge
 from test_dashboard_editor import SETUP, expect
 
 
@@ -21,21 +21,16 @@ def ensure_thresholds_open(page):
 
 
 def refill_slider(page, which):
-    label = "補水下限" if which == "min" else "補水上限"
-    return page.get_by_role("slider", name=f"Water zone · {label}", exact=True)
+    side = "lo" if which == "min" else "hi"
+    return page.locator(f'[data-grip="refill:{side}"]')
 
 
-def set_slider(page, which, value):
-    page.evaluate(
-        """([which, value]) => {
-            const label = which === 'min' ? '補水下限' : '補水上限';
-            const input = card.shadowRoot.querySelector(
-                `input[aria-label="Water zone · ${label}"]`);
-            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            set.call(input, String(value));
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            input.dispatchEvent(new Event('change', {bubbles: true}));
-        }""", [which, value])
+def gauge_chip_text(page, group, side):
+    return page.locator(f'[data-chip="{group}:{side}"]').inner_text()
+
+
+def gauge_disabled(page, group, side):
+    return page.locator(f'[data-grip="{group}:{side}"]').get_attribute("aria-disabled") == "true"
 
 
 def update_scale(page, entity, scale):
@@ -44,10 +39,6 @@ def update_scale(page, entity, scale):
             hass.states[entity].attributes.uninus_water_display.scale_max_m = scale;
             card.hass = {...hass};
         }""", [entity, scale])
-
-
-def slider_output(slider):
-    return slider.evaluate("node => node.parentElement.querySelector('output').textContent")
 
 
 def zone_writes(page):
@@ -64,12 +55,12 @@ def test_refill_locked_until_scale_then_capped_at_scale(browser_page):
     min_slider = refill_slider(page, "min")
     max_slider = refill_slider(page, "max")
     min_slider.wait_for()
-    assert min_slider.is_disabled() and max_slider.is_disabled()
+    assert gauge_disabled(page, "refill", "lo") and gauge_disabled(page, "refill", "hi")
     hint = page.locator(".scale-hint")
     assert hint.is_visible()
     assert "1 桶尚未設定水位量程" in hint.text_content()
     # Alarm controls stay available: only refill depends on a known scale.
-    assert page.get_by_role("slider", name="Water zone · 低告警門檻", exact=True).is_enabled()
+    expect(page.get_by_role("slider", name="Water zone · 低告警門檻", exact=True)).to_have_attribute("aria-disabled", "false")
     # Set the scale through the editor, then refresh the card's display state
     # the way a republished sensor would.
     from test_dashboard_editor import open_scale_editor
@@ -85,27 +76,31 @@ def test_refill_locked_until_scale_then_capped_at_scale(browser_page):
             card.hass = {...hass};
         }""")
     ensure_thresholds_open(page)
-    assert min_slider.is_enabled() and max_slider.is_enabled()
+    expect(min_slider).to_have_attribute("aria-disabled", "false")
+    expect(max_slider).to_have_attribute("aria-disabled", "false")
     assert page.locator(".scale-hint").is_hidden()
     # Valid while entered, this draft exceeds the cap after a public refresh.
     # The native thumb must clamp, but an explicit Save must still reject the
     # now-invalid draft rather than silently submitting the thumb's value.
     max_slider.press("End")
-    assert max_slider.input_value() == "2"
+    assert max_slider.get_attribute("aria-valuenow") == "2"
     save = page.get_by_role("button", name="儲存共用門檻", exact=True)
-    assert save.is_enabled()
+    expect(save).to_be_enabled()
     update_scale(page, "sensor.p1", 1.6)
-    assert max_slider.input_value() == "1.6"
-    assert slider_output(max_slider) == "2.00 m"
-    assert save.is_disabled()
+    # The grip position clamps at the cap, but the exact model value stays on
+    # the chip, and an explicit Save must still reject the now-invalid draft.
+    assert max_slider.get_attribute("aria-valuenow") == "2"
+    assert max_slider.get_attribute("aria-valuemax") == "1.6"
+    assert gauge_chip_text(page, "refill", "hi") == "2.00 上限"
+    expect(save).to_be_disabled()
     assert "量程" in (page.locator(".zone-thresholds-help").nth(1).text_content() or "")
     save.dispatch_event("click")  # Exercise the handler guard, not just disabled UI.
     assert zone_writes(page) == []
     page.get_by_role("button", name="取消修改", exact=True).click()
-    assert max_slider.input_value() == "1.5"
+    assert max_slider.get_attribute("aria-valuenow") == "1.5"
     # Inside the new cap a deliberate refill change still saves normally.
-    set_slider(page, "min", 1.2)
-    assert save.is_enabled()
+    set_gauge(page, "refill", "lo", 1.2)
+    expect(save).to_be_enabled()
     save.click()
     page.get_by_text("已儲存並重新讀回確認。", exact=True).wait_for()
     # The scale save earlier also ends in /config_save; the threshold write is
@@ -130,24 +125,28 @@ def test_refill_keyboard_uses_strictest_full_zone_scale_and_wire_ceiling(browser
     expand_thresholds(page)
     min_slider = refill_slider(page, "min")
     max_slider = refill_slider(page, "max")
-    expect(max_slider).to_be_enabled()
+    expect(max_slider).to_have_attribute("aria-disabled", "false")
     cap = "2.375"  # Exact endpoint even off the original 0.05 m grid.
+    # The structural clamp keeps the lower grip from crossing the upper one,
+    # so End on the upper bound goes first; both still reach the exact cap.
+    max_slider.press("End")
+    min_slider.press("End")
     for slider in (min_slider, max_slider):
-        assert slider.get_attribute("max") == cap
-        slider.press("End")
-        assert slider.input_value() == cap
-        assert slider_output(slider) == f"{cap} m"
+        assert slider.get_attribute("aria-valuemax") == cap
+        assert slider.get_attribute("aria-valuenow") == cap
+        assert slider.get_attribute("aria-valuetext") == f"{cap} m"
+    assert gauge_chip_text(page, "refill", "lo") == f"{cap} 下限"
+    assert gauge_chip_text(page, "refill", "hi") == f"{cap} 上限"
     min_slider.press("Home")
     # Chromium cannot represent the full physical cap as a native range value;
     # the UI must offer a reachable endpoint without ever rounding up past it.
     update_scale(page, "sensor.p3", 2.373456789012345)
     cap = "2.37345678901234"
     for slider in (min_slider, max_slider):
-        assert slider.get_attribute("max") == cap
+        assert slider.get_attribute("aria-valuemax") == cap
         slider.press("Home")
         slider.press("End")
-        assert slider.evaluate("node => node.valueAsNumber") == float(cap)
-        assert slider_output(slider) == f"{cap} m"
+        assert float(slider.get_attribute("aria-valuenow")) == float(cap)
     min_slider.press("Home")
     save = page.get_by_role("button", name="儲存共用門檻", exact=True)
     save.click()
@@ -155,14 +154,14 @@ def test_refill_keyboard_uses_strictest_full_zone_scale_and_wire_ceiling(browser
     [write] = zone_writes(page)
     assert write["changes"]["zones"][0]["refill"] == [0, float(cap)]
     update_scale(page, "sensor.p3", 7)
+    max_slider.press("End")
+    min_slider.press("End")
     for slider in (min_slider, max_slider):
-        assert slider.get_attribute("max") == "5"
-        slider.press("End")
-        assert slider.input_value() == "5"
+        assert slider.get_attribute("aria-valuemax") == "3"
+        assert slider.get_attribute("aria-valuenow") == "3"
     for label in ("低告警門檻", "高告警門檻"):
         alarm = page.get_by_role("slider", name=f"Water zone · {label}", exact=True)
-        assert alarm.get_attribute("max") == "5"
-        assert alarm.get_attribute("step") == "0.05"
+        assert alarm.get_attribute("aria-valuemax") == "3"
 
 
 def test_scale_refresh_restores_a_clamped_saved_thumb_without_drafting(browser_page):
@@ -171,23 +170,25 @@ def test_scale_refresh_restores_a_clamped_saved_thumb_without_drafting(browser_p
     update_scale(page, "sensor.p1", 2)
     expand_thresholds(page)
     max_slider = refill_slider(page, "max")
-    expect(max_slider).to_be_enabled()
-    assert max_slider.input_value() == "1.5"
+    expect(max_slider).to_have_attribute("aria-disabled", "false")
+    assert max_slider.get_attribute("aria-valuenow") == "1.5"
     max_slider.focus()
-    max_slider.evaluate("node => { window.originalRefillMax = node; }")
+    max_slider.evaluate("node => { window.originalRefillGrip = node; }")
     update_scale(page, "sensor.p1", 0.75)
-    assert max_slider.input_value() == "0.75"
-    assert slider_output(max_slider) == "1.50 m"
-    assert max_slider.evaluate("node => node === originalRefillMax && node.getRootNode().activeElement === node")
+    # Model retention: the position clamps at the new cap, the exact value
+    # stays on the chip, and the grip node keeps its identity and focus.
+    assert max_slider.get_attribute("aria-valuenow") == "1.5"
+    assert gauge_chip_text(page, "refill", "hi") == "1.50 上限"
+    assert max_slider.evaluate("node => node === window.originalRefillGrip && node.getRootNode().activeElement === node")
     save = page.get_by_role("button", name="儲存共用門檻", exact=True)
-    assert save.is_disabled()
-    assert page.get_by_role("button", name="取消修改", exact=True).is_disabled()
+    expect(save).to_be_disabled()
+    expect(page.get_by_role("button", name="取消修改", exact=True)).to_be_disabled()
     update_scale(page, "sensor.p1", None)
-    assert max_slider.is_disabled()
+    expect(max_slider).to_have_attribute("aria-disabled", "true")
     update_scale(page, "sensor.p1", 2)
-    assert max_slider.is_enabled()
-    assert max_slider.input_value() == "1.5"
-    assert save.is_disabled()
+    expect(max_slider).to_have_attribute("aria-disabled", "false")
+    assert max_slider.get_attribute("aria-valuenow") == "1.5"
+    expect(save).to_be_disabled()
     assert zone_writes(page) == []
 
 
@@ -211,15 +212,15 @@ def test_failed_settings_read_retries_until_loadable(browser_page):
     refill = refill_slider(page, "min")
     # The first read fails with the sanitized message...
     page.get_by_text("無法安全讀取整合設定", exact=False).wait_for()
-    assert refill.is_disabled()
+    assert gauge_disabled(page, "refill", "lo")
     page.get_by_role("slider", name="Water zone · 低告警門檻", exact=True).wait_for()
     # ...and the timer-driven retry recovers without any user interaction.
     # Recovery shows as the alarm slider becoming editable again (the refill
     # stays locked because this fixture has no scale — defect ② still applies).
     page.wait_for_function(
-        "() => !card.shadowRoot.querySelector('input[aria-label=\"Water zone · 低告警門檻\"]').disabled",
+        "() => card.shadowRoot.querySelector('[data-grip=\"alarm:lo\"]').getAttribute('aria-disabled') !== 'true'",
         timeout=5000)
-    assert refill.is_disabled()
+    assert gauge_disabled(page, "refill", "lo")
     attempts = page.evaluate("window.__attempts")
     assert attempts >= 2, f"expected a retry, saw {attempts} config_get attempts"
 
@@ -241,3 +242,44 @@ def test_topology_wait_message_replaces_generic_failure(browser_page):
     # Every retry keeps failing, so the message never flaps to the generic one.
     page.wait_for_timeout(700)
     assert "無法讀取共用設定" not in page.locator(".zone-thresholds").text_content()
+
+def test_gauge_cross_clamp_blocks_crossed_values(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate("window.UNINUS_ZONE_RETRY_MS = 250")
+    expand_thresholds(page)
+    from test_dashboard_editor import open_scale_editor
+
+    open_scale_editor(page)
+    scale = page.locator("input[data-tank-id]")
+    scale.fill("2")
+    page.get_by_role("button", name="套用量程", exact=True).click()
+    page.get_by_text("已套用並重新讀回確認。", exact=True).wait_for()
+    page.evaluate(
+        """() => {
+            hass.states['sensor.p1'].attributes.uninus_water_display.scale_max_m = 2;
+            card.hass = {...hass};
+        }""")
+    ensure_thresholds_open(page)
+    lo = refill_slider(page, "min")
+    hi = refill_slider(page, "max")
+    expect(hi).to_have_attribute("aria-disabled", "false")
+    # Dragging the lower grip past the upper grip stops at the upper value.
+    set_gauge(page, "refill", "lo", 1.9)
+    assert lo.get_attribute("aria-valuenow") == "1.5"
+    # Keyboard End clamps the same way; raising the upper grip lets the lower follow.
+    lo.press("End")
+    assert lo.get_attribute("aria-valuenow") == "1.5"
+    hi.press("End")
+    assert hi.get_attribute("aria-valuenow") == "2"
+    lo.press("End")
+    assert lo.get_attribute("aria-valuenow") == "2"
+    # Alarms clamp against each other too (an unset high does not constrain low).
+    a_lo = page.get_by_role("slider", name="Water zone · 低告警門檻", exact=True)
+    a_hi = page.get_by_role("slider", name="Water zone · 高告警門檻", exact=True)
+    a_lo.press("End")
+    assert a_lo.get_attribute("aria-valuenow") == "3"
+    a_hi.press("Home")
+    assert a_hi.get_attribute("aria-valuenow") == "3"
+    # Only the earlier scale-apply write exists; no zone threshold write.
+    assert page.evaluate("wire.filter(m => m.type.endsWith('/config_save') && m.changes.zones)") == []
