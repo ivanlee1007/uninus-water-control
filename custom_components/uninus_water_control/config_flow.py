@@ -19,11 +19,12 @@ from . import async_prune_disabled_levels
 from .auto import refill_output
 from .binding_validation import binding_errors
 from .inventory import (
-    AUTO_REFILL_CUTOFF, DOMAIN, SUBENTRY_TYPE_TANK, TITLE, ZONE_ENTRY_MODEL, Zone,
-    binding_source, inventory, is_zone_entry, level_source, new_tank, new_zone, registry_identity,
+    AUTO_REFILL_CUTOFF, DOMAIN, FARM_ENTRY_MODEL, SUBENTRY_TYPE_TANK, TITLE, ZONE_ENTRY_MODEL, Zone,
+    binding_source, inventory, is_farm_entry, is_zone_entry, level_source, new_tank, new_zone,
+    registry_identity,
 )
 from .manual import DEFAULT_SECONDS, ROLES, output_conflicts, output_row, source_conflicts
-from .settings import LEGACY_PROVENANCE, Settings, SettingsError
+from .settings import LEGACY_PROVENANCE, Settings, SettingsError, _foreign_member_claims
 from .topology_lifecycle import (
     MARK,
     MAX_RUNTIME_SECONDS,
@@ -53,21 +54,37 @@ class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
         self._binding_suggestions = _BindingSuggestions()
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
-        """Create a zone entry; its tanks are added later as subentries."""
-        schema = vol.Schema(_text_field("zone_name", {}))
+        """Create a zone or farm entry; zone tanks are added later as subentries."""
+        schema = vol.Schema({
+            vol.Optional("entry_type", default=ZONE_ENTRY_MODEL): SelectSelector({
+                "options": [ZONE_ENTRY_MODEL, FARM_ENTRY_MODEL], "mode": "dropdown",
+                "translation_key": "entry_type"}),
+            **_text_field("zone_name", {}),
+        })
         if user_input is not None:
+            entry_type = user_input.get("entry_type") or ZONE_ENTRY_MODEL
             zone_name = (user_input.get("zone_name") or "").strip()
             if not zone_name:
                 return self.async_show_form(
                     step_id="user", data_schema=schema, errors={"zone_name": "blank_name"}
                 )
+            if entry_type == FARM_ENTRY_MODEL:
+                # D8 transitional guard: refuse a farm entry while any legacy
+                # entry exists (ambiguous group ownership). This check is removed
+                # together with legacy support in v0.27.0.
+                if any(not is_zone_entry(e) and not is_farm_entry(e)
+                       for e in self.hass.config_entries.async_entries(DOMAIN)):
+                    return self.async_show_form(
+                        step_id="user", data_schema=schema,
+                        errors={"entry_type": "legacy_entries_present"})
+                return self.async_create_entry(title=zone_name, data={"model": FARM_ENTRY_MODEL})
             return self.async_create_entry(title=zone_name, data={"model": ZONE_ENTRY_MODEL})
         return self.async_show_form(step_id="user", data_schema=schema)
 
     async def async_step_reconfigure(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Rename the zone; tanks keep their bindings in their own flow."""
         entry = self._get_reconfigure_entry()
-        if not is_zone_entry(entry):
+        if not is_zone_entry(entry) and not is_farm_entry(entry):
             return self.async_abort(reason="invalid_target")
         errors = {}
         if user_input is not None:
@@ -77,7 +94,7 @@ class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 # Re-resolve: the entry may have changed while the form was open.
                 entry = self._get_reconfigure_entry()
-                if not is_zone_entry(entry):
+                if not is_zone_entry(entry) and not is_farm_entry(entry):
                     return self.async_abort(reason="invalid_target")
                 renamed = name != (entry.title or "")
                 if renamed:
@@ -96,7 +113,9 @@ class WaterControlConfigFlow(ConfigFlow, domain=DOMAIN):
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict:
-        """Tanks are native subentries of the zone entry."""
+        """Tanks are native subentries of the zone entry; farm entries own none."""
+        if is_farm_entry(config_entry):
+            return {}
         return {SUBENTRY_TYPE_TANK: TankSubentryFlowHandler}
 
     @staticmethod
@@ -227,6 +246,12 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             self.automatic_reload = False
             return self.async_show_menu(step_id="init",
                                         menu_options=["zone_parameters", "manage_alarm_groups"])
+        if is_farm_entry(self._entry):
+            # A farm entry owns cross-zone alarm groups only; its Options root
+            # offers group management and nothing else. The writer reconciles
+            # the runtime, so never auto-reload here.
+            self.automatic_reload = False
+            return self.async_show_menu(step_id="init", menu_options=["manage_alarm_groups"])
         self._require_fresh()
         # Categories keep the flat operation list scannable. The menu admits
         # native operations for both inventory owners; the owned writer
@@ -269,15 +294,18 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
 
     def _alarm_settings(self):
         entry = self._require_fresh()
-        if not self._owned and not is_zone_entry(entry):
+        if not self._owned and not is_zone_entry(entry) and not is_farm_entry(entry):
             raise AbortFlow("topology_writer_unavailable")
         return entry.runtime_data.settings
 
     async def async_step_manage_alarm_groups(self, user_input=None):
         settings = self._alarm_settings()
-        # A zone entry has no legacy inventory menu behind this step; its
-        # back navigation returns to the zone Options root.
-        back = "manage_inventory" if not is_zone_entry(self._entry) else "back_to_main"
+        # A zone or farm entry has no legacy inventory menu behind this step;
+        # its back navigation returns to its own Options root.
+        if is_zone_entry(self._entry) or is_farm_entry(self._entry):
+            back = "back_to_main"
+        else:
+            back = "manage_inventory"
         return self.async_show_menu(step_id="manage_alarm_groups", menu_options=[
             "add_alarm_group", *(["edit_alarm_group", "remove_alarm_group"] if settings.alarm_groups else []),
             back,
@@ -327,9 +355,18 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
         settings = self._alarm_settings()
         group = next((row for row in settings.alarm_groups if row["id"] == self._alarm_group_id), {})
         occupied = {tank for row in settings.alarm_groups if row is not group for tank in row["members"]}
+        claimed = _foreign_member_claims(self.hass, self._entry.entry_id)
+        if is_farm_entry(self._entry):
+            # Farm members span every zone entry; a tank joins no other entry's
+            # group (D3) and carries no dedicated alarm switch.
+            source_zones = [zone for zone_entry in self.hass.config_entries.async_entries(DOMAIN)
+                            if is_zone_entry(zone_entry) for zone in inventory(zone_entry)]
+        else:
+            source_zones = self._zones
         members = {tank["id"]: f"{zone['name']} / {tank['name']}"
-                   for zone in self._zones for tank in zone["tanks"]
-                   if tank["id"] not in occupied and tank["alarm_switch"] is None}
+                   for zone in source_zones for tank in zone["tanks"]
+                   if tank["id"] not in occupied and tank["id"] not in claimed
+                   and tank["alarm_switch"] is None}
         registry = er.async_get(self.hass)
         if user_input is None:
             # Present a bounded draft of exact candidate identities. A new or
@@ -390,6 +427,12 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 await asyncio.shield(self.hass.async_create_task(settings.async_edit_zone_alarm_group(
                     self._alarm_group_id, draft, expected_identity, confirm, self._authorize_parameters),
                     "water shared alarm group edit"))
+            elif is_farm_entry(self._entry):
+                # Farm entries persist cross-zone groups in native Options; the
+                # writer layers D3/D4 exclusivity on the zone safety checks.
+                await asyncio.shield(self.hass.async_create_task(settings.async_edit_farm_alarm_group(
+                    self._alarm_group_id, draft, expected_identity, confirm, self._authorize_parameters),
+                    "water farm alarm group edit"))
             else:
                 await asyncio.shield(self.hass.async_create_task(settings.async_edit_alarm_group(
                     self._alarm_group_id, draft, expected_identity, confirm, self._base_settings_generation,

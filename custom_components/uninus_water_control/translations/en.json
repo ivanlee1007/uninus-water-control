@@ -2,10 +2,11 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add a water zone",
-        "description": "Create a zone. Tanks are added under it afterwards.",
+        "title": "Add a water entry",
+        "description": "Create a water zone, or a farm alarm group for cross-zone shared alarm switches. Tanks are added under a zone afterwards.",
         "data": {
-          "zone_name": "Zone name"
+          "zone_name": "Name",
+          "entry_type": "Entry type"
         }
       },
       "reconfigure": {
@@ -25,7 +26,8 @@
       "output_source_changed": "The switch at this entity ID changed. Reopen the form and explicitly select the intended switch.",
       "shared_output": "This switch entity is already bound to another role or tank. Choose a different switch entity.",
       "shared_source": "The level source is already referenced by another tank. Verify the physical mapping first.",
-      "invalid_scale": "The display scale must be greater than zero."
+      "invalid_scale": "The display scale must be greater than zero.",
+      "legacy_entries_present": "A legacy entry still exists. Finish migrating it before creating a farm alarm group."
     },
     "abort": {
       "already_configured": "The water controller is already configured. Use Configure to manage its inventory.",
@@ -309,6 +311,12 @@
       "options": {
         "low": "Low-level alarm threshold",
         "high": "High-level alarm threshold"
+      }
+    },
+    "entry_type": {
+      "options": {
+        "zone": "Water zone",
+        "farm": "Farm alarm groups"
       }
     }
   },

@@ -2,10 +2,11 @@
   "config": {
     "step": {
       "user": {
-        "title": "新增水位區域",
-        "description": "建立一個區域。水桶之後在此區域下新增。",
+        "title": "新增水位項目",
+        "description": "建立一個水位區域，或建立農場告警群組（跨區共用告警開關）。水桶之後在區域下新增。",
         "data": {
-          "zone_name": "區域名稱"
+          "zone_name": "名稱",
+          "entry_type": "項目類型"
         }
       },
       "reconfigure": {
@@ -25,7 +26,8 @@
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
       "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
       "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。",
-      "invalid_scale": "液位圖量程須大於零。"
+      "invalid_scale": "液位圖量程須大於零。",
+      "legacy_entries_present": "系統內仍有舊式項目，請先完成移轉，再建立農場告警群組。"
     },
     "abort": {
       "already_configured": "水位控制器已設定。請使用「設定」管理區域與水箱。",
@@ -309,6 +311,12 @@
       "options": {
         "low": "低液位告警門檻",
         "high": "高液位告警門檻"
+      }
+    },
+    "entry_type": {
+      "options": {
+        "zone": "水位區域",
+        "farm": "農場告警群組"
       }
     }
   },

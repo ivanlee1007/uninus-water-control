@@ -278,19 +278,30 @@ class UninusWaterDashboard extends HTMLElement {
     // Keep an uncertain write interlocked until the explicit read succeeds.
     try {
       const callWS = this.#settingsAuthority.transport(this.#hass);
-      const rows = await loadedEntryRows(callWS, this.#config.entry_id ?? null);
+      // A group can live on an entry outside the card's display scope: a farm
+      // entry owns cross-zone groups and owns no tanks. Fold the loaded owner
+      // rows of the shown groups into the read so routing and readback see them.
+      const groupOwners = new Set([...this.#groupProjections.values()]
+        .map((group) => group.owner_entry_id)
+        .filter((entryId) => matchesId(entryId, ENTRY_ID)));
+      const rows = await loadedEntryRows(callWS, this.#config.entry_id ?? null, groupOwners);
       if (!current()) return;
-      // A write targets the entry that owns its tank (a group action uses the
-      // acting member, or the first member). The entry must have been seen by
-      // the last full read, or the scope drifted under the card.
+      // A write targets the entry that owns its target: a group action goes to
+      // the group's OWNER (a farm entry for cross-zone groups); a tank action
+      // goes to the tank's home zone, and a group without a published owner
+      // falls back to the acting member (or the first member). The entry must
+      // have been seen by the last full read, or the scope drifted under the card.
       const targetTankId = id ?? tankId ?? (group ? Object.keys(group.members)[0] : null);
       let entry;
-      if (targetTankId) {
+      if (group && matchesId(group.owner_entry_id, ENTRY_ID)) {
+        entry = group.owner_entry_id;
+        if (!rows.some((row) => row.entry_id === entry)) throw settingsError("entry_not_loaded");
+      } else if (targetTankId) {
         const zoneId = this.#zoneIdForTank(targetTankId);
         if (!zoneId) throw settingsError("entry_not_loaded");
         entry = entryForZoneId(rows, zoneId);
-        if (!owner.entries?.has(entry)) throw settingsError("scope_changed");
       }
+      if (entry && !owner.entries?.has(entry)) throw settingsError("scope_changed");
       const projected = this.#groupProjections;
       if (id) {
         const { tanks: result } = readAutoDto(await callWS({ type: `${DOMAIN}/auto/set`, entry_id: entry, tank_id: id, enabled }));
@@ -1353,7 +1364,7 @@ class UninusWaterDashboard extends HTMLElement {
     } catch { /* Keep the stable ID fallback; label lookup must not gate equipment. */ }
   }
 
-  #updateGroupPanels(groups, labels) {
+  #updateGroupPanels(groups, labels, zoneNames = new Map()) {
     const next = new Map();
     for (const [id, group] of groups) {
       let panel = this.#groupPanels.get(id);
@@ -1380,6 +1391,15 @@ class UninusWaterDashboard extends HTMLElement {
         panel = { host, title, status, output, fault, sources, members, actions, feedback, controls, rows: new Map() };
       }
       next.set(id, panel);
+      // Members of a multi-zone (farm) group read "zone/tank" so same-name
+      // tanks in different zones stay distinct inside this panel; a zone's
+      // own group keeps the plain tank name (zero display change).
+      const memberZones = new Set(Object.keys(group.members)
+        .map((tankId) => zoneNames.get(tankId)).filter((name) => !!name));
+      const memberLabels = memberZones.size > 1
+        ? new Map(Object.keys(group.members).map((tankId) => [tankId, zoneNames.has(tankId)
+          ? `${zoneNames.get(tankId)}/${tankLabel(tankId, labels)}` : tankLabel(tankId, labels)]))
+        : labels;
       const title = `共用告警：${group.name}`;
       panel.host.setAttribute("aria-label", title);
       text(panel.title, title);
@@ -1390,7 +1410,7 @@ class UninusWaterDashboard extends HTMLElement {
       text(panel.output, groupOutput(group));
       panel.fault.hidden = !group.fault;
       text(panel.fault, group.fault ? `故障：${Object.hasOwn(FAULT_TEXT, group.fault) ? FAULT_TEXT[group.fault] : "未知"}` : "");
-      text(panel.sources, groupSources(group, labels));
+      text(panel.sources, groupSources(group, memberLabels));
 
       const owner = this.#autoOwner;
       const pending = this.#autoFlight;
@@ -1434,7 +1454,7 @@ class UninusWaterDashboard extends HTMLElement {
           host.append(status, rearm);
           row = { host, status, rearm };
         }
-        const name = tankLabel(tankId, labels);
+        const name = tankLabel(tankId, memberLabels);
         text(row.status, `${name}：${memberLabel(value)}`);
         text(row.rearm, `重新啟用成員：${name}`);
         row.rearm.hidden = !owner || value !== "rearm_required";
@@ -1479,6 +1499,17 @@ class UninusWaterDashboard extends HTMLElement {
       ? `${unscaled} 桶尚未設定水位量程；請在卡片編輯器的「每桶量程」設定並套用後，水位與共用門檻才會顯示及生效。`
       : "");
     const labels = new Map(allTanks.map(({ id, name }) => [id, name]));
+    // Zone/tank attribution for group member labels: a multi-zone (farm)
+    // group names its members "zone/tank" so same-name tanks in different
+    // zones stay distinct. Attribution reads the FULL (unscoped) state map —
+    // a scoped card still needs the other zones' names for farm members.
+    const zoneNames = new Map();
+    for (const zone of zonesFrom(states ?? {})) {
+      for (const tank of zone.tanks) {
+        zoneNames.set(tank.id, zone.name);
+        if (!labels.has(tank.id)) labels.set(tank.id, tank.name);
+      }
+    }
     const groups = new Map(this.#groupProjections);
     const overrides = this.#autoOwner?.groupOverrides;
     const projectedMembers = new Set([...groups.values()].flatMap(({ members }) => Object.keys(members)));
@@ -1506,7 +1537,7 @@ class UninusWaterDashboard extends HTMLElement {
     if (owner?.entries?.size && !owner.groupLabels && [...groups.values()].some(({ members }) =>
       Object.keys(members).some((id) => !labels.has(id)))) void this.#loadGroupLabels(owner);
     for (const [id, name] of owner?.groupLabels ?? []) if (!labels.has(id)) labels.set(id, name);
-    this.#updateGroupPanels(groups, labels);
+    this.#updateGroupPanels(groups, labels, zoneNames);
     this.#updateCards(zones, states ?? {}, groups, labels);
   }
 
@@ -1794,13 +1825,16 @@ async function discoverSettingsEntry(callWS, preferred) {
 
 // Every operation resolves its entry from the loaded-entry rows once: a
 // scoped card keeps its own entry, an unscoped card sees every loaded entry.
-async function loadedEntryRows(callWS, scopedEntryId) {
+// extraEntryIds fold owner entries outside the display scope into the read:
+// a farm entry owns cross-zone groups and owns no tanks, so a scoped card
+// would otherwise never see the entry its group actions must target.
+async function loadedEntryRows(callWS, scopedEntryId, extraEntryIds) {
   const rows = await callWS({ type: "config_entries/get", domain: DOMAIN });
   if (!Array.isArray(rows) || rows.some((row) => row?.domain !== DOMAIN || !matchesId(row.entry_id, ENTRY_ID))) {
     throw settingsError("entry_not_loaded");
   }
   const loaded = rows.filter((row) => row.state === "loaded" &&
-    (!scopedEntryId || row.entry_id === scopedEntryId));
+    (!scopedEntryId || row.entry_id === scopedEntryId || extraEntryIds?.has(row.entry_id)));
   if (!loaded.length) throw settingsError("entry_not_loaded");
   return loaded;
 }

@@ -16,7 +16,7 @@ from homeassistant.core import CoreState, valid_entity_id
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 
-from .inventory import DISPLAY_SCALES, DOMAIN, inventory, is_zone_entry, registry_identity
+from .inventory import DISPLAY_SCALES, DOMAIN, inventory, is_farm_entry, is_zone_entry, registry_identity
 from .topology_lifecycle import (
     ALARM_GROUPS, MARK, MAX_RUNTIME_SECONDS, _valid_output_identity, enrollment_fence, fence_enrollment, fenced,
     labels_only, legacy_topology, mark_owned, validate_topology, valid_witness, witness,
@@ -415,6 +415,55 @@ def _validate_zone_alarm_groups(groups, tanks):
             members.add(member)
 
 
+def _validate_farm_alarm_groups(groups, tanks):
+    """Validate farm-entry alarm group rows (cross-zone members).
+
+    Structurally identical to :func:`_validate_zone_alarm_groups`: the farm
+    writer supplies ``tanks`` merged from every zone entry, so a member ID
+    resolves to exactly one zone's tank subentry. Member existence, the
+    dedicated-alarm-switch exclusion, output de-duplication and the output
+    versus tank-binding collision are therefore the same checks. Cross-entry
+    member uniqueness (D3) and output exclusivity (D4) are enforced by the
+    farm writer against peer entries, not here. ``tanks=None`` checks format
+    only, so a deleted tank subentry cannot fail the whole row closed.
+    """
+    return _validate_zone_alarm_groups(groups, tanks)
+
+
+def _farm_zone_tanks(hass):
+    """Merge every zone entry's tank records, keyed by stable tank ID.
+
+    Farm group members are zone tank subentries, so the farm writer validates
+    against the union of all zones' inventories. Subentry IDs are unique ULIDs,
+    so a member resolves to exactly one zone's tank.
+    """
+    tanks = {}
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if is_zone_entry(entry):
+            for zone in inventory(entry):
+                for tank in zone["tanks"]:
+                    tanks[tank["id"]] = tank
+    return tanks
+
+
+def _foreign_member_claims(hass, entry_id):
+    """Tank IDs already claimed by an alarm group of another entry (D3).
+
+    Scans every peer entry's Options-backed groups (zone and farm alike) so a
+    tank can never sit in two groups installation-wide. Legacy entries keep
+    their groups in the CAS Store, not Options, and cannot coexist with a farm
+    entry, so they contribute nothing here.
+    """
+    claimed = set()
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.entry_id == entry_id:
+            continue
+        for row in entry.options.get(ALARM_GROUPS) or []:
+            if type(row) is dict and type(row.get("members")) is list:
+                claimed.update(row["members"])
+    return claimed
+
+
 def _binding(tank, field):
     if row := tank.get(f"{field}_registry_id"):
         return ("row", row)
@@ -447,8 +496,8 @@ class Settings:
 
     @property
     def alarm_groups(self):
-        if is_zone_entry(self.entry):
-            # Zone entries keep shared alarm groups in native Options. A
+        if is_zone_entry(self.entry) or is_farm_entry(self.entry):
+            # Zone and farm entries keep shared alarm groups in native Options. A
             # malformed row (hand-edited storage) fails closed to no groups
             # instead of poisoning the runtime; the writer only ever commits
             # the validated shape. Member existence is not checked here: a
@@ -458,7 +507,10 @@ class Settings:
             if row is None:
                 return []
             try:
-                _validate_zone_alarm_groups(row, None)
+                if is_farm_entry(self.entry):
+                    _validate_farm_alarm_groups(row, None)
+                else:
+                    _validate_zone_alarm_groups(row, None)
             except SettingsError:
                 _LOGGER.error("Invalid %s options rows; shared alarm groups are disabled", ALARM_GROUPS)
                 return []
@@ -1107,6 +1159,8 @@ class Settings:
                 tanks = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
                 _validate_zone_alarm_groups([row for key, row in groups.items() if key != ident] + [candidate],
                                             tanks)
+                if _foreign_member_claims(self.hass, self.entry.entry_id) & set(candidate["members"]):
+                    raise SettingsError("binding_conflict")
                 if self._zone_group_output_taken(draft["output_registry_id"], except_group=group_id):
                     raise SettingsError("binding_conflict")
                 auto.guard_zone_group_change(previous or None, candidate)
@@ -1123,6 +1177,104 @@ class Settings:
             # commit; the runtime then attaches, detaches or re-signs itself.
             auto.refresh_zone_group_owners(groups.values())
             auto.reconcile()
+            if draft is not None:
+                observed = output_row(er.async_get(self.hass), draft["output_registry_id"])
+                if observed is None or registry_identity(observed) != expected_identity:
+                    raise SettingsError("readback_required")
+
+    def _reconcile_peer_zones(self):
+        """Re-publish loaded zone entries after a farm group commit.
+
+        A farm save changes no zone entry's Options, so zone tank entities
+        would keep a stale alarm_group projection until their next local
+        change. Reconciling each loaded zone re-publishes its tanks, which
+        re-read the committed farm group cross-entry. A zone with no member in
+        any farm group writes no state (its snapshots are unchanged), so this
+        stays cheap.
+        """
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if is_farm_entry(entry):
+                continue
+            runtime = getattr(entry, "runtime_data", None)
+            if runtime is None or getattr(runtime, "retiring", True):
+                continue
+            peer_auto = getattr(runtime, "auto", None)
+            if peer_auto is None:
+                continue
+            peer_auto.reconcile()
+
+    async def async_edit_farm_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, authorize):
+        """Save one farm alarm group into native Options; members span zones.
+
+        Farm twin of :meth:`async_edit_zone_alarm_group`: no CAS gate (Options
+        are the store), but every physical safety check stays — exact output
+        identity, confirmed OFF for a new or changed binding, members bound to
+        zone tanks without a dedicated alarm switch, and no relay reuse inside
+        or across entries. The cross-zone rules layer on top: a member may
+        belong to no other entry's group (D3) and the output stays exclusive
+        against every peer (D4). The runtime keeps the group inert until the
+        farm engine lands, so this only persists validated Options.
+        """
+        from .manual import output_row
+
+        async with self.lock:
+            self.require_live()
+            await authorize()
+            owner = getattr(self.entry, "runtime_data", None)
+            if owner is None or owner.settings is not self or owner.retiring:
+                raise SettingsError("entry_not_loaded")
+            auto = owner.auto
+            groups = {row["id"]: row for row in self.alarm_groups}
+            if group_id is not None and group_id not in groups:
+                raise SettingsError("configuration_changed")
+            previous = groups.get(group_id, {})
+            if draft is None:
+                if group_id is None:
+                    _invalid()
+                auto.guard_zone_group_change(previous or None, None)
+                del groups[group_id]
+            else:
+                fields = ("name", "members", "output_registry_id", "max_runtime_seconds")
+                _fields(draft, fields, fields)
+                if not matches(IDENT, draft["output_registry_id"]):
+                    _invalid()
+                registry = er.async_get(self.hass)
+                row = output_row(registry, draft["output_registry_id"])
+                if row is None or registry_identity(row) != expected_identity:
+                    raise SettingsError("configuration_changed")
+                proof = previous.get("output_identity")
+                if proof != expected_identity:
+                    proof = None
+                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
+                    if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
+                        raise SettingsError("manual_output_not_off")
+                if confirm_cutoff is True:
+                    proof = registry_identity(row)
+                ident = group_id or uuid4().hex
+                candidate = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
+                tanks = _farm_zone_tanks(self.hass)
+                _validate_farm_alarm_groups([row for key, row in groups.items() if key != ident] + [candidate],
+                                             tanks)
+                if _foreign_member_claims(self.hass, self.entry.entry_id) & set(candidate["members"]):
+                    raise SettingsError("binding_conflict")
+                if self._zone_group_output_taken(draft["output_registry_id"], except_group=group_id):
+                    raise SettingsError("binding_conflict")
+                auto.guard_zone_group_change(previous or None, candidate)
+                groups[ident] = candidate
+            options = dict(self.entry.options)
+            if groups:
+                options[ALARM_GROUPS] = list(groups.values())
+            else:
+                options.pop(ALARM_GROUPS, None)
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+            owner.options = auto.options = self.entry.options
+            owner.zones = self.zones
+            auto.refresh_zone_group_owners(groups.values())
+            auto.reconcile()
+            # Batch-2 notification: a farm commit touches no zone Options, so
+            # republish each loaded zone to refresh its tanks' cross-entry
+            # alarm_group projection live (D3 keeps membership single-owner).
+            self._reconcile_peer_zones()
             if draft is not None:
                 observed = output_row(er.async_get(self.hass), draft["output_registry_id"])
                 if observed is None or registry_identity(observed) != expected_identity:

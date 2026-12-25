@@ -25,7 +25,7 @@ from .manual import (
 from .settings import BINDINGS, REFILL_DELAY, SettingsError
 from .sensor import _threshold_level_metres
 from .topology_lifecycle import ALARM_GROUPS, MAX_RUNTIME_SECONDS, manual_rows, witness
-from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, is_zone_entry, registry_identity
+from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, is_farm_entry, is_zone_entry, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
 _UNREAD = object()
@@ -389,6 +389,21 @@ class AutoController:
                    and peer._local_group_claims(output, entity_id) for entry in self._other_entries())
 
     def _alarm_member_eligible(self, ident):
+        if is_farm_entry(self.entry):
+            # A farm member qualifies only while its owning zone entry is
+            # loaded (D7), the level source is a valid enabled sensor, and the
+            # member sits in one of this farm's groups. Thresholds and enable
+            # flags come from the owning zone's policy via _group_member_policy,
+            # never a farm-local copy (D5).
+            peer = self._farm_peer_runtime(ident)
+            return bool(self._available and not self.retiring and not self.manual.restart_required
+                        and self.options is self.entry.options
+                        and peer is not None
+                        and self.policy(ident)["alarm"]
+                        and (tank := _tanks(peer.settings.zones).get(ident))
+                        and tank.get("level_sensor_registry_id")
+                        and (source := self.registry.async_get(tank["level_sensor_registry_id"])) is not None
+                        and source.domain == "sensor" and not source.disabled_by)
         if is_zone_entry(self.entry):
             # Zone entries carry no automatic leases: a member qualifies
             # through its own subentry binding, and the group's physical
@@ -426,6 +441,89 @@ class AutoController:
         return {tank['id']: tank.get('level_sensor_registry_id') or tank.get('level_sensor')
                 for tank in _tanks(zones).values() if tank['id'] in group['members']}
 
+    def _farm_peer_runtime(self, tank_id):
+        """The owning zone entry's runtime for a farm member tank, or None.
+
+        A farm member resolves to the loaded zone entry that owns its tank
+        subentry. When that entry is unloaded or retiring the member is simply
+        absent, so the group keeps running on its remaining eligible members.
+        """
+        for entry in self._other_entries():
+            if not is_zone_entry(entry):
+                continue
+            owner = getattr(entry, "runtime_data", None)
+            if owner is None or getattr(owner, "retiring", True):
+                continue
+            if _tanks(owner.settings.zones).get(tank_id) is not None:
+                return owner
+        return None
+
+    def _farm_member_zones(self):
+        """Merged zone records from every loaded zone entry; farm members span zones."""
+        zones = []
+        for entry in self._other_entries():
+            if not is_zone_entry(entry):
+                continue
+            owner = getattr(entry, "runtime_data", None)
+            if owner is None or getattr(owner, "retiring", True):
+                continue
+            zones.extend(owner.settings.zones)
+        return zones
+
+    def _group_zones(self):
+        """Tank zones for alarm-group resolution across entry types.
+
+        Zone and legacy entries resolve members from their own inventory; a
+        farm entry resolves them from the merged inventory of its loaded zone
+        peers, so one group can span zones (D5).
+        """
+        return self._farm_member_zones() if is_farm_entry(self.entry) else self.settings.zones
+
+    def _group_member_policy(self, ident):
+        """Threshold policy for a group member: own tank_view, or the owning zone's for farm."""
+        if is_farm_entry(self.entry):
+            peer = self._farm_peer_runtime(ident)
+            tank = _tanks(peer.settings.zones).get(ident) if peer is not None else None
+            return peer.settings.tank_view(tank) if tank is not None else {}
+        tank = _tanks(self.settings.zones).get(ident)
+        return self.settings.tank_view(tank) if tank is not None else {}
+
+    def _farm_membership(self, tank_id):
+        """True when a peer farm entry's group lists this tank (lightweight)."""
+        for entry in self._other_entries():
+            if not is_farm_entry(entry):
+                continue
+            peer = getattr(entry, "runtime_data", None)
+            if peer is None or getattr(peer, "retiring", True):
+                continue
+            auto = getattr(peer, "auto", None)
+            if auto is None:
+                continue
+            if any(tank_id in group["members"] for group in auto._configured_groups().values()):
+                return True
+        return False
+
+    def _farm_group_view_for_tank(self, tank_id):
+        """Live view of a farm group (peer farm entry) that lists this tank.
+
+        Projects the farm group's commissioned state onto the zone tank entity so
+        the card's per-tank shared-alarm row resolves across entries. Returns None
+        when no loaded farm entry claims the tank.
+        """
+        for entry in self._other_entries():
+            if not is_farm_entry(entry):
+                continue
+            peer = getattr(entry, "runtime_data", None)
+            if peer is None or getattr(peer, "retiring", True):
+                continue
+            auto = getattr(peer, "auto", None)
+            if auto is None:
+                continue
+            for group in auto.alarm_groups_view():
+                if tank_id in group.get("members", {}):
+                    return group
+        return None
+
     def _alarm_intent(self, group):
         return {'row': group['output_identity'], 'seconds': group['max_runtime_seconds'],
                 'entity_id': self.registry.async_get(group['output_registry_id']).entity_id}
@@ -454,12 +552,13 @@ class AutoController:
         current = self._configured_groups().get(group['id'])
         if (self.retiring or not self._available or not current or self.manual.restart_required
                 or not self.hass.is_running or self.settings.topology_busy
-                or (self._other_entries() if not is_zone_entry(self.entry)
-                    else self._peer_group_claims(group['output_registry_id']))
+                or (self._peer_group_claims(group['output_registry_id'])
+                    if (is_zone_entry(self.entry) or is_farm_entry(self.entry))
+                    else self._other_entries())
                 or witness(self.entry) != self.settings.enrollment
                 or self.options is not self.entry.options or self._alarm_signature(current) != self._alarm_signature(group)
-                or self._alarm_member_bindings[group['id']] != self._member_bindings(current, self.settings.zones)
-                or not self._alarm_binding_safe(group, self.settings.zones)
+                or self._alarm_member_bindings[group['id']] != self._member_bindings(current, self._group_zones())
+                or not self._alarm_binding_safe(group, self._group_zones())
                 or any(other['id'] != group['id'] and other['output_registry_id'] == group['output_registry_id']
                        for other in self._configured_groups().values())):
             return False
@@ -477,7 +576,7 @@ class AutoController:
         for ident, (previous, demand, owner) in tuple(self._alarm_groups.items()):
             updated = current.get(ident)
             if (updated and self._alarm_signature(updated) == self._alarm_signature(previous)
-                    and self._alarm_member_bindings[ident] == self._member_bindings(updated, self.settings.zones)):
+                    and self._alarm_member_bindings[ident] == self._member_bindings(updated, self._group_zones())):
                 continue
             if ident not in self._alarm_intents and not owner.armed and owner.can_release:
                 demand.detach()
@@ -499,9 +598,10 @@ class AutoController:
         for ident, group in current.items():
             if ident in self._alarm_groups:
                 continue
-            if not is_zone_entry(self.entry) and self._other_entries():
+            if not (is_zone_entry(self.entry) or is_farm_entry(self.entry)) and self._other_entries():
                 # A legacy installation admits exactly one group owner; a zone
-                # entry owns its own groups and peer outputs stay conflict-checked.
+                # or farm entry owns its own groups and peer outputs stay
+                # conflict-checked.
                 continue
             # A verified group never delegates its switch to a tank role.
             # Do not create a second physical owner for an inconsistent image.
@@ -515,14 +615,14 @@ class AutoController:
     def _attach_alarm_group(self, group, *, recovering=False):
         group = deepcopy(group)  # Captured authority must not mutate with live Settings.
         demand = SharedAlarmDemand(
-            self.hass, group['members'], zones=lambda: self.settings.zones,
-            eligible=self._alarm_member_eligible, policy=lambda ident: self.settings.tank_view(
-                _tanks(self.settings.zones)[ident]), changed=lambda: owner.schedule(),
+            self.hass, group['members'], zones=self._group_zones,
+            eligible=self._alarm_member_eligible, policy=self._group_member_policy,
+            changed=lambda: owner.schedule(),
         )
         owner = SharedAlarmOutput(self.hass, self.entry, group, zones=lambda: self.settings.zones,
                                   demands=demand.demanding, authorized=lambda: self._alarm_authorized(group))
         self._alarm_groups[group['id']] = group, demand, owner
-        self._alarm_member_bindings[group['id']] = self._member_bindings(group, self.settings.zones)
+        self._alarm_member_bindings[group['id']] = self._member_bindings(group, self._group_zones())
 
         @callback
         def notify():
@@ -583,6 +683,8 @@ class AutoController:
         groups = {ident: runtime[0] for ident, runtime in self._alarm_groups.items()
                   if ident in self._alarm_intents} | self._configured_groups()
         snapshots = []
+        # Every view names its OWNER entry: a card routes group actions to the
+        # owner (a farm entry for cross-zone groups), not to a member's zone.
         for ident, group in groups.items():
             if (runtime := self._alarm_groups.get(ident)) is not None:
                 bound, demand, owner = runtime
@@ -591,11 +693,13 @@ class AutoController:
                 if not current:
                     snapshot['demanding'] = []
                 snapshots.append({**snapshot, 'name': group['name'], 'binding_version': owner.binding_version,
+                                  'owner_entry_id': self.entry.entry_id,
                                   'commissioned': current and owner.commissioned,
                                   'members': (demand.member_status() if current
                                               else dict.fromkeys(group['members'], 'inactive'))})
             else:
                 snapshots.append({'id': ident, 'name': group['name'], 'binding_version': None,
+                                  'owner_entry_id': self.entry.entry_id,
                                   'armed': False, 'actual': 'unknown',
                                   'requested': 'off', 'fault': None, 'phase': 'uncommissioned',
                                   'off_unconfirmed': group['output_identity'] is not None, 'commissioned': False,
@@ -701,9 +805,11 @@ class AutoController:
     def policy(self, tank_id):
         tank = _tanks(self.settings.zones).get(tank_id) or {}
         if tank_id in self._policies:
-            return self._policies[tank_id].copy()
+            stored = self._policies[tank_id].copy()
+            stored['alarm'] = stored['alarm'] or self._farm_membership(tank_id)
+            return stored
         flags = {name: bool(tank.get(f'{name}_switch_registry_id') or tank.get(f'{name}_switch')) for name in ROLES}
-        flags['alarm'] |= self._member_group(tank_id) is not None
+        flags['alarm'] |= self._member_group(tank_id) is not None or self._farm_membership(tank_id)
         return flags
 
     async def async_policy(self, ident, expected, flags, authorize):
@@ -777,6 +883,8 @@ class AutoController:
                     statuses[name] = 'off_unconfirmed'
         groups = self.alarm_groups_view() if _groups is None else _groups
         group = next((group for group in groups if tank_id in group['members']), None)
+        if group is None:
+            group = self._farm_group_view_for_tank(tank_id)
         return {'enabled': enabled,
                 'mode_confirmed': self._available and (enabled or (lease is None and not closing)),
                 'requires_cutoff': self._requires_cutoff(_tanks(self.settings.zones).get(tank_id)),
@@ -788,7 +896,7 @@ class AutoController:
         return {'tanks': [{'id': ident, **self.snapshot(ident, _groups=groups)} for ident in _tanks(self.settings.zones)],
                 **({'alarm_groups': groups}
                    if ('alarm_groups' in self._topology() or self._alarm_intents
-                       or (is_zone_entry(self.entry) and ALARM_GROUPS in self.entry.options)) else {})}
+                       or ((is_zone_entry(self.entry) or is_farm_entry(self.entry)) and ALARM_GROUPS in self.entry.options)) else {})}
 
     def protect_alarm_groups(self, proposed_topology):
         """Guard membership and exact relay handoffs under the Settings writer lock."""

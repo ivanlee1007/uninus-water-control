@@ -16,6 +16,7 @@ DEVICE_MANUFACTURER = "UNiNUS"
 DEVICE_MODEL = "Water control"
 SUBENTRY_TYPE_TANK = "tank"
 ZONE_ENTRY_MODEL = "zone"
+FARM_ENTRY_MODEL = "farm"
 # Subentry data fields the reconciler applies in place. A change confined to
 # them (the card's scale writeback, per-tank threshold rows) must not tear
 # down the platforms; everything else is structural and reloads.
@@ -81,6 +82,15 @@ def tank_device_info(entry: ConfigEntry, tank) -> dict:
 def is_zone_entry(entry: ConfigEntry) -> bool:
     """True when this entry IS one water zone; its tanks are subentries."""
     return entry.data.get("model") == ZONE_ENTRY_MODEL
+
+
+def is_farm_entry(entry: ConfigEntry) -> bool:
+    """True when this entry owns farm-level cross-zone alarm groups.
+
+    A farm entry has no tanks, refill or thresholds of its own; it only
+    owns alarm groups whose members are tank subentries of zone entries.
+    """
+    return entry.data.get("model") == FARM_ENTRY_MODEL
 
 
 def tank_subentry_snapshot(entry: ConfigEntry) -> dict:
@@ -197,8 +207,11 @@ def tank_from_subentry(subentry) -> Tank:
 def inventory(entry: ConfigEntry) -> list[Zone]:
     """New model: the entry IS one zone and its tanks are subentries.
 
-    Legacy entries (no zone marker) keep the old topology/ownership path.
+    Farm entries own cross-zone alarm groups and carry no zones of their
+    own. Legacy entries (no zone marker) keep the old topology path.
     """
+    if is_farm_entry(entry):
+        return []
     if is_zone_entry(entry):
         tanks = [tank_from_subentry(sub) for sub in entry.subentries.values()]
         return [Zone(id=entry.entry_id, name=entry.title, tanks=tanks)]

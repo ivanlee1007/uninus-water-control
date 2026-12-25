@@ -13,7 +13,8 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .config_api import register
 from .inventory import (
-    DOMAIN, inventory, is_zone_entry, tank_device_info, tank_subentry_snapshot, zone_device_info,
+    DOMAIN, inventory, is_farm_entry, is_zone_entry, tank_device_info, tank_subentry_snapshot,
+    zone_device_info,
 )
 from .manual import ACTIONS, ManualController, manual_bindings
 from .services import register as register_services
@@ -33,6 +34,10 @@ def _entry_platforms(entry, roles):
     component, whose generic switch.turn_on/turn_off entity services would
     then own those service calls for every entry of this integration.
     """
+    if is_farm_entry(entry):
+        # A farm entry owns no tanks and creates no entities; its cross-zone
+        # alarm groups are driven by the runtime and managed in Options.
+        return []
     platforms = [*PLATFORMS]
     if roles:
         platforms.append(Platform.BUTTON)
