@@ -4,9 +4,9 @@ A farm entry (``model=farm``) owns cross-zone shared alarm groups: its members
 are tank subentries of *other* zone entries, and its Options-backed groups
 persist exactly like a zone's but layer the cross-zone rules on top — a tank
 joins no other entry's group (D3) and the output stays exclusive against every
-peer (D4). The runtime keeps farm groups inert until the farm engine lands
-(Batch 2), so this suite covers creation, the Options surface, validation and
-the D8 legacy guard — not demand aggregation.
+peer (D4). The Batch-2 farm engine attaches these groups and aggregates member
+demand, so this suite covers creation, the Options surface, validation and the
+runtime: demand aggregation, projection and owner routing.
 """
 
 import unittest
@@ -16,15 +16,13 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-import legacy_entry
 import test_native_water_control as native
 from water_settings_ws import settings_client
 from custom_components.uninus_water_control.config_flow import TankSubentryFlowHandler
 from custom_components.uninus_water_control.inventory import (
     DOMAIN, FARM_ENTRY_MODEL, SUBENTRY_TYPE_TANK, ZONE_ENTRY_MODEL, registry_identity,
 )
-from custom_components.uninus_water_control.settings import SettingsError
-from custom_components.uninus_water_control.topology_lifecycle import ALARM_GROUPS
+from custom_components.uninus_water_control.settings import SettingsError, ALARM_GROUPS
 
 
 async def _authorize():
@@ -191,21 +189,6 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
                 None, {"name": "F", "members": [b1], "output_registry_id": relay.id,
                        "max_runtime_seconds": 45}, identity, True, _authorize)
         self.assertEqual(str(caught.exception), "binding_conflict")
-
-    async def test_farm_creation_blocked_while_legacy_exists(self):
-        """D8 guard: no farm entry may be created while a legacy entry exists."""
-        await legacy_entry.add_legacy_entry(self.hass, **native.SETUP)
-        manager = self.hass.config_entries.flow
-        result = await manager.async_init(DOMAIN, context={"source": "user"})
-        self.assertEqual(result["type"], FlowResultType.FORM, result)
-        result = await manager.async_configure(
-            result["flow_id"], {"entry_type": FARM_ENTRY_MODEL, "zone_name": "Farm"})
-        self.assertEqual(result["type"], FlowResultType.FORM, result)
-        self.assertEqual(result.get("errors"), {"entry_type": "legacy_entries_present"})
-        self.assertFalse(
-            any(e.data.get("model") == FARM_ENTRY_MODEL
-                for e in self.hass.config_entries.async_entries(DOMAIN)),
-            "no farm entry may be created while a legacy entry exists")
 
     async def test_farm_corrupted_options_fail_closed(self):
         """A hand-edited malformed farm Options row disables groups, not the entry."""

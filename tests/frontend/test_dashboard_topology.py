@@ -1,7 +1,7 @@
 """C boundary: topology belongs to native Options, never the Card editor.
 
-Mutation/Registry acceptance remains in test_native_card_topology and native
-Options suites. This module covers the replacement public display boundary.
+Mutation acceptance remains in the native Options suites. This
+module covers the replacement public display boundary.
 """
 import pytest
 

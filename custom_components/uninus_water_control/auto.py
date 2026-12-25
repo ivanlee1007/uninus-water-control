@@ -19,12 +19,11 @@ from homeassistant.helpers.storage import Store
 
 from .alarm_group import SharedAlarmDemand, SharedAlarmOutput, alarm_active, alarm_side_delay, alarm_thresholds
 from .manual import (
-    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_bindings, output_conflicts, output_row,
-    source_conflicts,
+    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_rows, output_conflicts,
+    output_row, source_conflicts,
 )
-from .settings import BINDINGS, REFILL_DELAY, SettingsError
+from .settings import ALARM_GROUPS, BINDINGS, MAX_RUNTIME_SECONDS, REFILL_DELAY, SettingsError
 from .sensor import _threshold_level_metres
-from .topology_lifecycle import ALARM_GROUPS, MAX_RUNTIME_SECONDS, manual_rows, witness
 from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, is_farm_entry, is_zone_entry, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
@@ -164,7 +163,7 @@ class AutoController:
             self._disk_image = data
             for ident, record in self._image.items():
                 lease = self._claim(ident, record['rows'])
-                lease.tripped = (record['dirty'] or data['enrollment'] != self.settings.enrollment
+                lease.tripped = (record['dirty'] or data['enrollment'] is not None
                                  or (lease.rows[1] is not None and record.get('cutoff_confirmed') is not True))
             for record in closures.values():
                 self._claim_closure(record)
@@ -231,7 +230,7 @@ class AutoController:
         if observed != data:
             if policy_cutover and observed == self._disk_image:
                 # The old policy stayed durable. Keep only the selected roles
-                # fenced OFF for an explicit retry; do not trip healthy peers.
+                # held OFF for an explicit retry; do not trip healthy peers.
                 self._write_candidate = _UNREAD
             else:
                 self._storage_unknown()
@@ -322,8 +321,7 @@ class AutoController:
             # Older confirmations belong only to this exact retained selection.
             record = self._image.get(ident)
             lease = self._leases.get(ident)
-            if (record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid()
-                    and self._disk_image['enrollment'] == self.settings.enrollment == witness(self.entry)):
+            if record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid():
                 return False
         role = self.manual.roles.get((ident, 'refill'))
         saved = manual_rows(self.settings.manual).get(ident, {})
@@ -344,12 +342,8 @@ class AutoController:
             any(lease.rows[1:]) for lease in (*self._leases.values(), *self._closing.values())
         )
 
-    def _topology(self):
-        return getattr(self.settings, 'topology', None) or {}
-
     def _configured_groups(self):
-        # Zone entries source their groups from native Options; legacy entries
-        # keep the CAS topology image. Both arrive through one validated read.
+        # Zone and farm entries source their groups from native Options.
         return {group['id']: group for group in self.settings.alarm_groups}
 
     def _member_group(self, ident):
@@ -379,9 +373,8 @@ class AutoController:
     def _peer_group_claims(self, output):
         """True when another loaded entry already claims this output row.
 
-        A legacy installation admits exactly one group owner, so any peer
-        entry blocks; a zone entry coexists with peer zones and is blocked
-        only by a peer that actually claims this exact output.
+        A zone or farm entry coexists with peer zones and is blocked only
+        by a peer that actually claims this exact output.
         """
         row = self.registry.async_get(output)
         entity_id = row.entity_id if row else None
@@ -416,14 +409,6 @@ class AutoController:
                         and (source := self.registry.async_get(tank['level_sensor_registry_id'])) is not None
                         and source.domain == 'sensor' and not source.disabled_by
                         and self.policy(ident)['alarm'])
-        lease = self._leases.get(ident)
-        tank = _tanks(self.settings.zones).get(ident)
-        return bool(self._available and not self.retiring and not self.manual.restart_required
-                    and not self.settings.topology_busy and witness(self.entry) == self.settings.enrollment
-                    and self.options is self.entry.options and ident in self._image
-                    and tank and lease and lease.armed and not lease.tripped and not lease.suspended
-                    and (source := lease.source()) is not None and source.id == tank.get('level_sensor_registry_id')
-                    and self.policy(ident)['alarm'])
 
     @callback
     def _alarm_member_changed(self, ident):
@@ -473,9 +458,9 @@ class AutoController:
     def _group_zones(self):
         """Tank zones for alarm-group resolution across entry types.
 
-        Zone and legacy entries resolve members from their own inventory; a
-        farm entry resolves them from the merged inventory of its loaded zone
-        peers, so one group can span zones (D5).
+        A zone entry resolves members from its own inventory; a farm entry
+        resolves them from the merged inventory of its loaded zone peers, so
+        one group can span zones (D5).
         """
         return self._farm_member_zones() if is_farm_entry(self.entry) else self.settings.zones
 
@@ -551,11 +536,8 @@ class AutoController:
     def _alarm_authorized(self, group):
         current = self._configured_groups().get(group['id'])
         if (self.retiring or not self._available or not current or self.manual.restart_required
-                or not self.hass.is_running or self.settings.topology_busy
-                or (self._peer_group_claims(group['output_registry_id'])
-                    if (is_zone_entry(self.entry) or is_farm_entry(self.entry))
-                    else self._other_entries())
-                or witness(self.entry) != self.settings.enrollment
+                or not self.hass.is_running
+                or self._peer_group_claims(group['output_registry_id'])
                 or self.options is not self.entry.options or self._alarm_signature(current) != self._alarm_signature(group)
                 or self._alarm_member_bindings[group['id']] != self._member_bindings(current, self._group_zones())
                 or not self._alarm_binding_safe(group, self._group_zones())
@@ -597,11 +579,6 @@ class AutoController:
             self._attach_alarm_group(group, recovering=True)
         for ident, group in current.items():
             if ident in self._alarm_groups:
-                continue
-            if not (is_zone_entry(self.entry) or is_farm_entry(self.entry)) and self._other_entries():
-                # A legacy installation admits exactly one group owner; a zone
-                # or farm entry owns its own groups and peer outputs stay
-                # conflict-checked.
                 continue
             # A verified group never delegates its switch to a tank role.
             # Do not create a second physical owner for an inconsistent image.
@@ -749,7 +726,7 @@ class AutoController:
             if not self._available or self.retiring or self.manual.restart_required:
                 raise SettingsError('entry_not_loaded')
             if (observed and (observed['tanks'] or self._alarm_intents)
-                    and observed['enrollment'] != self.settings.enrollment):
+                    and observed['enrollment'] is not None):
                 raise SettingsError('readback_required')
             if group['output_identity'] is None:
                 raise SettingsError('auto_cutoff_required')
@@ -766,7 +743,7 @@ class AutoController:
                 if action == 'arm':
                     owner.require_armable()
                     if group_id not in self._alarm_intents:
-                        await self._persist(self._image, self.settings.enrollment,
+                        await self._persist(self._image, None,
                                             alarm_intents=self._alarm_intents | {group_id: self._alarm_intent(group)},
                                             closures={key: value for key, value in self._closures.items()
                                                       if key != group['output_registry_id']})
@@ -827,7 +804,7 @@ class AutoController:
                     raise SettingsError('auto_off_unconfirmed')
                 await self._authorize(authorize)
                 return
-            enrollment = self._disk_image['enrollment'] if self._disk_image else self.settings.enrollment
+            enrollment = self._disk_image['enrollment'] if self._disk_image else None
             image, closures = self._image, self._closures
             lease = self._leases.get(ident)
             if any(flags[name] and not expected[name] for name in ROLES):
@@ -895,86 +872,8 @@ class AutoController:
         groups = self.alarm_groups_view()
         return {'tanks': [{'id': ident, **self.snapshot(ident, _groups=groups)} for ident in _tanks(self.settings.zones)],
                 **({'alarm_groups': groups}
-                   if ('alarm_groups' in self._topology() or self._alarm_intents
+                   if (self._alarm_intents
                        or ((is_zone_entry(self.entry) or is_farm_entry(self.entry)) and ALARM_GROUPS in self.entry.options)) else {})}
-
-    def protect_alarm_groups(self, proposed_topology):
-        """Guard membership and exact relay handoffs under the Settings writer lock."""
-        current = self._configured_groups()
-        proposed = {group['id']: group for group in proposed_topology.get('alarm_groups', ())}
-        if not (current or proposed or self._alarm_intents):
-            return
-        zones = proposed_topology['zones']
-        previous, tanks = _tanks(self.settings.zones), _tanks(zones)
-        affected = set()
-        seen_outputs = set()
-        for ident in current.keys() | proposed.keys() | self._alarm_intents.keys() | self._alarm_groups.keys():
-            old, new = current.get(ident), proposed.get(ident)
-            unchanged = (old is not None and new is not None and self._alarm_signature(old) == self._alarm_signature(new)
-                         and self._member_bindings(old, self.settings.zones) == self._member_bindings(new, zones))
-            runtime = self._alarm_groups.get(ident)
-            if not unchanged and (ident in self._alarm_intents or runtime and (runtime[2].armed or not runtime[2].can_release)):
-                raise SettingsError('auto_enabled')
-            if not unchanged:
-                affected.update(old['members'] if old else ())
-                affected.update(new['members'] if new else ())
-            if new is None:
-                continue
-            output = new['output_registry_id']
-            row = output_row(self.registry, output)
-            if (output in seen_outputs or any(
-                tank.get(f'{role}_switch_registry_id') == output for tank in tanks.values() for role in ROLES
-            ) or (row is not None and output_conflicts(self.registry, zones, None, 'alarm', row))):
-                raise SettingsError('binding_conflict')
-            seen_outputs.add(output)
-            if self._tank_claims(output, row) or (row and self._retained_alarm_conflict(ident, row)):
-                raise SettingsError('auto_enabled')
-            if not unchanged and (not self._available or row is None or (
-                new['output_identity'] is not None and registry_identity(row) != new['output_identity']
-            )):
-                raise SettingsError('auto_binding_invalid')
-            if not unchanged and new['output_identity'] is not None and (
-                (state := self.hass.states.get(row.entity_id)) is None or state.state != STATE_OFF
-            ):
-                raise SettingsError('auto_off_unconfirmed')
-        for lease in (*self._leases.values(), *self._closing.values()):
-            if lease.tank_id in affected and lease.rows[2] is not None:
-                raise SettingsError('auto_enabled')
-        for (ident, name), role in self.manual.roles.items():
-            if (name == 'alarm' and ident in affected and not role.can_release
-                    and (ident not in tanks or previous.get(ident, {}).get('alarm_switch_registry_id')
-                         != tanks[ident].get('alarm_switch_registry_id'))):
-                raise SettingsError('auto_enabled')
-
-    def protect_topology(self, zones, manual):
-        """Reject changes to retained leases. Caller holds the Settings gate."""
-        old, new = _tanks(self.settings.zones), _tanks(zones)
-        if any(self._group_claims(output) for tank in new.values() for name in ROLES
-               if (output := tank.get(f'{name}_switch_registry_id')
-                   or (row.id if (row := self.registry.async_get(tank.get(f'{name}_switch') or '')) else None))):
-            raise SettingsError('binding_conflict')
-        previous_manual = manual_bindings(self.settings.zones, self.settings.manual)
-        next_manual = manual_bindings(zones, manual)
-        for lease in (*self._leases.values(), *self._closing.values()):
-            ident = lease.tank_id
-            if ident not in old and ident in new:
-                raise SettingsError('auto_enabled')
-            if ident in old and (ident not in new or _saved(old[ident]) != _saved(new[ident])
-                    or any(not old[ident].get(f'{field}_registry_id') and old[ident].get(field) != new[ident].get(field)
-                           for field in BINDINGS)):
-                raise SettingsError('auto_enabled')
-            for index, role in enumerate(ROLES, 1):
-                if not lease.rows[index]:
-                    continue
-                row = lease.output(role)
-                if row is not None and output_conflicts(self.registry, zones, ident, role, row):
-                    raise SettingsError('auto_enabled')
-                if (previous_manual.get((ident, role)) != next_manual.get((ident, role))
-                        or any(key != (ident, role) and binding.output == lease.rows[index][0]
-                               for key, binding in next_manual.items())):
-                    raise SettingsError('auto_enabled')
-            if (source := lease.source()) and source_conflicts(zones, ident, source):
-                raise SettingsError('auto_enabled')
 
     def _capture(self, ident, tank):
         flags = self.policy(ident)
@@ -1033,7 +932,7 @@ class AutoController:
 
     def _accept_closure_cutover(self, image, policies, closures):
         # No await between the verified image and handing exact ownership to
-        # OFF-only leases. Closed witnesses stay on disk, not in live ownership.
+        # OFF-only leases. Closed owners stay on disk, not in live ownership.
         previous_closures = self._closures
         self._image, self._policies, self._closures = image, policies, closures
         moved = set()
@@ -1077,8 +976,8 @@ class AutoController:
                 raise SettingsError('invalid_format')
             if enabled:
                 observed = await self._read_known()
-                if (observed and observed['tanks'] and observed['enrollment'] != self.settings.enrollment):
-                    # Never transfer another tank's automatic authority to a new enrollment.
+                if (observed and observed['tanks'] and observed['enrollment'] is not None):
+                    # A Store image from a former era must never lend authority.
                     raise SettingsError('readback_required')
                 if closing:
                     raise SettingsError('auto_off_unconfirmed')
@@ -1105,11 +1004,11 @@ class AutoController:
                 lease = self._claim(tank_id, rows)
                 lease.observe()
                 # Keep a conservatively owned lease even on ambiguous storage.
-                # A historical witness can only be consumed atomically by an
+                # A historical confirmation can only be consumed atomically by an
                 # authorized active record holding that same exact identity.
                 await self._persist(self._image | {tank_id: {
                     'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None,
-                    **({'shared_alarm_member': True} if self._member_group(tank_id) and rows[0] else {})}}, self.settings.enrollment,
+                    **({'shared_alarm_member': True} if self._member_group(tank_id) and rows[0] else {})}}, None,
                     closures={ident: record for ident, record in self._closures.items() if ident not in output_ids})
                 await self._authorize(authorize)
                 lease.armed = True
@@ -1126,7 +1025,7 @@ class AutoController:
                 if not all(role.closed for target in targets for role in target.roles.values()):
                     raise SettingsError('auto_off_unconfirmed')
                 previous = observed['tanks'] if observed is not None else {}
-                enrollment = observed['enrollment'] if observed is not None else self.settings.enrollment
+                enrollment = observed['enrollment'] if observed is not None else None
                 policies = observed.get('policies', {}) if observed is not None else {}
                 closures = observed.get('closures', {}) if observed is not None else {}
                 # Record what we just proved so a failing retry can still recognize it.
@@ -1179,8 +1078,8 @@ class AutoController:
         result = authorize()
         if inspect.isawaitable(result):
             await result
-        if enabling and (self.retiring or self.settings.topology_busy or not self.hass.is_running
-                         or witness(self.entry) != self.settings.enrollment or self.options is not self.entry.options):
+        if enabling and (self.retiring or not self.hass.is_running
+                         or self.options is not self.entry.options):
             raise SettingsError('entry_not_loaded')
 
     async def _close_leases(self, leases):
@@ -1429,8 +1328,8 @@ class _Lease:
     def start_authorized(self, role):
         controller = self.controller
         return (self.closure_id is None and self.armed and not self.suspended and not self.tripped and controller._available
-                and not self.retiring and not self.restart_required and not controller.settings.topology_busy
-                and witness(self.entry) == controller.settings.enrollment and self.binding_valid()
+                and not self.retiring and not self.restart_required
+                and self.binding_valid()
                 and self._desired(role.name, role.requested))
 
     def status(self, name):
@@ -1449,7 +1348,7 @@ class _Lease:
 
     @callback
     def _changed(self):
-        # Faults of a role already fenced OFF stay local to that closing owner.
+        # Faults of a role already held OFF stay local to that closing owner.
         # The live roles still share the source and trip on its loss.
         if any(role.fault for name, role in self.roles.items() if name not in self.blocked):
             self.tripped = True
@@ -1502,8 +1401,7 @@ class _Lease:
         if not self.binding_valid():
             self.tripped = True
         if (self.retiring or self.suspended or self.tripped or not self.armed
-                or not self.controller._available or self.controller.settings.topology_busy
-                or witness(self.entry) != self.controller.settings.enrollment):
+                or not self.controller._available):
             self.stop()
             return
         for name, role in self.roles.items():

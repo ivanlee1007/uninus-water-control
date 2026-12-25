@@ -84,7 +84,7 @@ class SharedAlarmDemand:
     def _sources(self):
         # A registry identity that changed is not restored by rolling its
         # metadata back: the entity's cached sample could belong to the other
-        # provider. Only a new verified topology can establish a new witness.
+        # provider. Only a newly verified binding can restore a source.
         for ident, proof in self._source_proofs.items():
             if (row := self._registry.async_get(proof[0])) is None or tuple(registry_identity(row)) != proof:
                 self._revoked_sources.add(ident)

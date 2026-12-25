@@ -1,8 +1,7 @@
 """Zone aggregate entities: live counts and the alarm summary on the zone device.
 
 Batch 3 of the roadmap — tank/refilling/alarm/unavailable counts plus
-``zone_alarm_active``. All derived event-driven (no polling); legacy entries
-get none of them.
+``zone_alarm_active``. All derived event-driven (no polling).
 """
 import unittest
 
@@ -11,7 +10,6 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-import legacy_entry
 import test_native_water_control as native
 from custom_components.uninus_water_control.inventory import DOMAIN, SUBENTRY_TYPE_TANK, ZONE_ENTRY_MODEL
 
@@ -180,14 +178,6 @@ class ZoneAggregateTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.agg_state(entry, "_alarm_count").state, "0")
         self.assertEqual(self.agg_state(entry, "_zone_alarm_active").state, "off")
-
-    async def test_legacy_entry_gets_no_aggregates(self):
-        entry = await legacy_entry.add_legacy_entry(
-            self.hass, zone_name="Old zone", tank_name="Old tank", level_sensor="sensor.depth")
-        registry = er.async_get(self.hass)
-        rows = [r for r in er.async_entries_for_config_entry(registry, entry.entry_id)
-                if (r.unique_id or "").endswith(("_tank_count", "_zone_alarm_active"))]
-        self.assertEqual(rows, [])
 
 
 if __name__ == "__main__":

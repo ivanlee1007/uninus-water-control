@@ -6,7 +6,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .inventory import integration_version
-from .topology_lifecycle import MARK
 
 
 def _json_safe(value):
@@ -19,20 +18,17 @@ def _json_safe(value):
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: ConfigEntry) -> dict:
-    """Return configuration and runtime state; the enrollment token is omitted."""
+    """Return configuration and runtime state."""
     result = {
         "integration_version": integration_version(),
         "entry": {
             "title": config_entry.title,
             "version": config_entry.version,
             "state": config_entry.state.name,
-            "settings": {key: value for key, value in config_entry.data.items() if key != MARK},
+            "settings": dict(config_entry.data),
             "options": config_entry.options,
         },
     }
-    if (mark := config_entry.data.get(MARK)) is not None:
-        # The witness token never leaves the backend; only its phase is useful.
-        result["entry"]["enrollment_phase"] = mark.get("phase")
     runtime = getattr(config_entry, "runtime_data", None)
     if runtime is not None:
         result["zones"] = [

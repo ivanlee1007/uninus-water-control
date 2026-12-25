@@ -44,13 +44,9 @@ def controller_device_info(entry: ConfigEntry) -> dict:
 def zone_device_info(entry: ConfigEntry, zone: dict) -> dict:
     """One device per water zone; entities re-parent here when device_info changes.
 
-    A zone entry IS one zone, so its zone device is the entry-level device;
-    legacy entries keep one device per topology zone.
+    A zone entry IS one zone, so its zone device is the entry-level device.
     """
-    if is_zone_entry(entry):
-        identifier, name = entry.entry_id, entry.title
-    else:
-        identifier, name = f"{entry.entry_id}:{zone['id']}", zone["name"]
+    identifier, name = entry.entry_id, entry.title
     return {
         "identifiers": {(DOMAIN, identifier)},
         "name": name,
@@ -176,10 +172,6 @@ def binding_source(registry: EntityRegistry, tank: Tank, field: str) -> str | No
     return None if entity_id and registry.async_is_registered(entity_id) else entity_id
 
 
-def legacy_inventory(entry: ConfigEntry) -> list[Zone]:
-    return entry.options["zones"] if "zones" in entry.options else entry.data["zones"]
-
-
 def tank_from_subentry(subentry) -> Tank:
     """Build one tank record from a tank subentry; subentry_id is the stable identity."""
     data = subentry.data or {}
@@ -208,16 +200,12 @@ def inventory(entry: ConfigEntry) -> list[Zone]:
     """New model: the entry IS one zone and its tanks are subentries.
 
     Farm entries own cross-zone alarm groups and carry no zones of their
-    own. Legacy entries (no zone marker) keep the old topology path.
+    own. Retired legacy entries no longer set up; inventorying one stays
+    empty rather than resurrecting the removed topology path.
     """
     if is_farm_entry(entry):
         return []
     if is_zone_entry(entry):
         tanks = [tank_from_subentry(sub) for sub in entry.subentries.values()]
         return [Zone(id=entry.entry_id, name=entry.title, tanks=tanks)]
-    from .topology_lifecycle import MARK, witness
-
-    if MARK not in entry.data:
-        return legacy_inventory(entry)
-    owner = getattr(entry, "runtime_data", None)
-    return owner.zones if owner and owner.enrollment == witness(entry) else []
+    return []

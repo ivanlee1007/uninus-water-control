@@ -17,14 +17,13 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .inventory import DISPLAY_SCALES, DOMAIN, inventory, is_farm_entry, is_zone_entry, registry_identity
-from .topology_lifecycle import (
-    ALARM_GROUPS, MARK, MAX_RUNTIME_SECONDS, _valid_output_identity, enrollment_fence, fence_enrollment, fenced,
-    labels_only, legacy_topology, mark_owned, validate_topology, valid_witness, witness,
-)
 
 KEY = f"{DOMAIN}.settings"
-# Native Options stores provenance only; all numbers remain in this Store.
-LEGACY_PROVENANCE = "parameter_provenance"
+# Zone and farm entries keep shared alarm groups in native Options under this
+# key; the automatic engine and the card transport read the same rows.
+ALARM_GROUPS = "alarm_groups"
+# Per-role maximum automatic runtime seconds — the field safety cap.
+MAX_RUNTIME_SECONDS = {"refill": 1800, "alarm": 300}
 # Zone entries keep their shared threshold policy in native Options instead of
 # the private CAS Store: the row holds the same projected pairs, flags and
 # delays the Store would carry, validated by the same stored-row rules.
@@ -72,6 +71,13 @@ def _card_ident(value):
     ID; both are ULIDs on current Core, while legacy installs carry 32-hex.
     """
     return matches(IDENT, value) or matches(ENTRY, value)
+
+
+def _valid_output_identity(proof, ident):
+    return (type(proof) is list and len(proof) == 6 and proof[1] == "switch"
+            and _hex_ident(proof[0]) and proof[0] == ident
+            and all(type(proof[i]) is str and proof[i] for i in (2, 5))
+            and all(type(proof[i]) is str or proof[i] is None for i in (3, 4)))
 
 
 def _digest(value):
@@ -223,38 +229,6 @@ def _validate(edit, *, stored=False, ident_ok=_hex_ident):
     return zones, tanks
 
 
-def _migrate_legacy(data):
-    """Discard the old per-tank threshold model and keep only safe topology state."""
-    topology = data.get("topology") or {}
-    scales = topology.get(DISPLAY_SCALES, {}) if type(topology) is dict else {}
-    zones = [{"id": zone["id"], "refill": None, "alarm": None}
-             for zone in topology.get("zones", [])
-             if type(zone) is dict and isinstance(zone.get("id"), str)]
-    tanks = []
-    for zone in topology.get("zones", []):
-        for tank in zone.get("tanks", []):
-            if type(tank) is not dict:
-                continue
-            ident = tank.get("id")
-            if not isinstance(ident, str):
-                continue
-            row = next((row for row in data.get("tanks", []) if isinstance(row, dict) and row.get("id") == ident), None)
-            scale = scales.get(ident)
-            if scale is not None and not (_number(scale, stored=True) and scale > 0):
-                scale = None
-            tanks.append({"id": ident, "anchor": row.get("anchor") if row else None,
-                          "scale_max_m": scale})
-    tanks = [tank for tank in tanks if tank["anchor"]]
-    migrated = dict(data)
-    migrated["zones"] = zones
-    migrated["tanks"] = tanks
-    migrated.pop("common", None)
-    migrated.pop("integrity", None)
-    if "topology" in migrated:
-        migrated["integrity"] = _digest({k: v for k, v in migrated.items() if k != "integrity"})
-    return migrated
-
-
 def _read_disk(path, key, entry_id):
     """Bypass HA Store's cache: its awaited write can log a failure and return."""
     try:
@@ -267,23 +241,10 @@ def _read_disk(path, key, entry_id):
             or envelope["minor_version"] != 1 or envelope.get("key") != key):
         _invalid()
     data = envelope.get("data")
-    if (type(data) is dict and ("common" in data
-            or any(isinstance(row, dict) and ("use_common" in row or "local" in row)
-                   for row in data.get("tanks", [])))):
-        # Legacy per-tank threshold image: discard it (test data on this deployment)
-        # and keep only the safe topology-backed metadata.
-        data = _migrate_legacy(data)
     fields = ("entry_id", "generation", "zones", "tanks")
-    image_fields = ("topology", "enrollment", "integrity")
-    _fields(data, (*fields, *image_fields), fields)
+    _fields(data, fields, fields)
     if data["entry_id"] != entry_id or not matches(IDENT, data["generation"]):
         _invalid()
-    if data.keys() & set(image_fields):
-        _fields(data, (*fields, *image_fields), (*fields, *image_fields))
-        if (not matches(IDENT, data["enrollment"])
-                or data["integrity"] != _digest({k: v for k, v in data.items() if k != "integrity"})):
-            _invalid()
-        validate_topology(data["topology"], _pair, _number)
     zones, tanks = _validate({"zones": data["zones"], "tanks": data["tanks"]}, stored=True)
     return {**data, "zones": list(zones.values()), "tanks": list(tanks.values())}
 
@@ -450,9 +411,7 @@ def _foreign_member_claims(hass, entry_id):
     """Tank IDs already claimed by an alarm group of another entry (D3).
 
     Scans every peer entry's Options-backed groups (zone and farm alike) so a
-    tank can never sit in two groups installation-wide. Legacy entries keep
-    their groups in the CAS Store, not Options, and cannot coexist with a farm
-    entry, so they contribute nothing here.
+    tank can never sit in two groups installation-wide.
     """
     claimed = set()
     for entry in hass.config_entries.async_entries(DOMAIN):
@@ -480,42 +439,36 @@ class Settings:
         self.lock = asyncio.Lock()
         self.platforms = {}
         self.data = None
-        self.enrollment = witness(entry)
-        self.topology = None
-        self.topology_busy = False
-        self.indeterminate_topology = None
         self._pending_projection = False
 
     @property
     def zones(self):
-        return self.topology["zones"] if self.topology is not None else inventory(self.entry)
+        return inventory(self.entry)
 
     @property
     def manual(self):
-        return self.topology["manual"] if self.topology is not None else self.entry.options.get("manual") or {}
+        return self.entry.options.get("manual") or {}
 
     @property
     def alarm_groups(self):
-        if is_zone_entry(self.entry) or is_farm_entry(self.entry):
-            # Zone and farm entries keep shared alarm groups in native Options. A
-            # malformed row (hand-edited storage) fails closed to no groups
-            # instead of poisoning the runtime; the writer only ever commits
-            # the validated shape. Member existence is not checked here: a
-            # deleted tank subentry must not fail the whole row closed, and
-            # the demand watcher already drops members without a source.
-            row = self.entry.options.get(ALARM_GROUPS)
-            if row is None:
-                return []
-            try:
-                if is_farm_entry(self.entry):
-                    _validate_farm_alarm_groups(row, None)
-                else:
-                    _validate_zone_alarm_groups(row, None)
-            except SettingsError:
-                _LOGGER.error("Invalid %s options rows; shared alarm groups are disabled", ALARM_GROUPS)
-                return []
-            return row
-        return (self.topology or {}).get(ALARM_GROUPS, [])
+        # Zone and farm entries keep shared alarm groups in native Options. A
+        # malformed row (hand-edited storage) fails closed to no groups
+        # instead of poisoning the runtime; the writer only ever commits the
+        # validated shape. Member existence is not checked here: a
+        # deleted tank subentry must not fail the whole row closed, and the
+        # demand watcher already drops members without a source.
+        row = self.entry.options.get(ALARM_GROUPS)
+        if row is None:
+            return []
+        try:
+            if is_farm_entry(self.entry):
+                _validate_farm_alarm_groups(row, None)
+            else:
+                _validate_zone_alarm_groups(row, None)
+        except SettingsError:
+            _LOGGER.error("Invalid %s options rows; shared alarm groups are disabled", ALARM_GROUPS)
+            return []
+        return row
 
     def _zone_group_output_taken(self, output, *, except_group=None):
         """True when another live owner already claims this exact output row.
@@ -536,42 +489,6 @@ class Settings:
                     return True
         return False
 
-    def _check_alarm_reservations(self, topology):
-        """Reserve registry rows and unresolved saved names across all output roles."""
-        groups = topology.get(ALARM_GROUPS)
-        if not groups:
-            return
-        registry = er.async_get(self.hass)
-
-        def keys(name, ident):
-            row = registry.async_get(ident or name)
-            return row.id if row else ident, row.entity_id if row else name
-
-        def conflicts(left, right):
-            return (left[0] is not None and left[0] == right[0]) or left[1] == right[1]
-
-        # Only group-related comparisons here. The ordinary writer still
-        # handles pre-existing tank-to-tank conflicts and their legacy rules.
-        taken = [keys(tank[field], tank.get(f"{field}_registry_id"))
-                 for zone in topology["zones"] for tank in zone["tanks"]
-                 for field in BINDINGS[1:] if tank[field]]
-        for group in groups:
-            proposed = keys(group["output"], group["output_registry_id"])
-            if any(conflicts(proposed, saved) for saved in taken):
-                raise SettingsError("binding_conflict")
-            taken.append(proposed)
-
-    def _validate_owned_edit(self, topology):
-        # Existing tank writers must explicitly remove a membership before
-        # deleting the tank or equipping it with a dedicated alarm instead.
-        tanks = {tank["id"]: tank for zone in topology["zones"] for tank in zone["tanks"]}
-        for group in self.alarm_groups:
-            for ident in group["members"]:
-                if ident not in tanks or tanks[ident]["alarm_switch"] is not None:
-                    raise SettingsError("protected_topology")
-        self._check_alarm_reservations(topology)
-        return validate_topology(topology, _pair, _number)
-
     async def _async_read_file(self):
         try:
             return await self.hass.async_add_executor_job(_read_disk, self.store.path, self.store.key, self.entry.entry_id)
@@ -579,127 +496,18 @@ class Settings:
             raise SettingsError("settings_unavailable") from err
 
     async def async_read(self):
-        try:
-            data = await self._async_read_file()
-            if MARK not in self.entry.data:
-                if data and "topology" in data:
-                    raise SettingsError("settings_unavailable")
-            elif (not valid_witness(self.enrollment) or self.enrollment != witness(self.entry)
-                  or self.enrollment["phase"] != "owned" or fenced(self.hass, self.entry)
-                  or not data or data.get("enrollment") != self.enrollment["token"]
-                  or self.topology is not None and data["topology"] != self.topology):
-                raise SettingsError("settings_unavailable")
-        except SettingsError:
-            if self.topology is not None and not self.topology_busy:
-                self._freeze_topology()
-                _LOGGER.error("Owned water topology unavailable. Use the independent cutoff and topology recovery instructions")
-            raise
-        return data
-
-    async def async_confirm_owned(self) -> bool:
-        """Verify ownership on disk and withdraw Start if the live image is lost."""
-        async with self.lock:
-            self.require_live()
-            try:
-                verified = await self._async_read_file()
-            except SettingsError:
-                verified = None
-            # A retired owner or a pending writer must not be frozen by this read.
-            self.require_live()
-            if self.topology is None or fenced(self.hass, self.entry):
-                raise SettingsError("settings_unavailable")
-            if verified is None or verified != self.data:
-                self._freeze_topology()
-                return False
-            return True
+        return await self._async_read_file()
 
     async def async_initialize(self):
-        if MARK in self.entry.data:
-            if reason := enrollment_fence(self.hass, self.entry):
-                raise SettingsError(reason)
-            if not valid_witness(self.enrollment):
-                raise SettingsError("topology_recovery_required")
-            try:
-                if self.enrollment["phase"] == "requested":
-                    try:
-                        await self._async_prepare_topology()
-                    except SettingsError as err:
-                        # Even a failed preparation is a cold attempt. Preserve
-                        # its verdict on reload; only another process may retry.
-                        fence_enrollment(self.hass, self.entry, "topology_restart_required"
-                                         if str(err) == "topology_restart_required" else "topology_recovery_required")
-                        raise
-                    raise SettingsError("topology_restart_required")
-                self.data = await self.async_read()
-                self.topology = self.data["topology"]
-            except SettingsError as err:
-                if str(err) == "topology_restart_required":
-                    raise
-                raise SettingsError("topology_recovery_required") from err
-            return
         try:
             self.data = await self.async_read()
         except SettingsError:
-            # Legacy projections and guarded controls still load. Unreadable data
-            # remains on disk; Get and Save both report it instead of replacing it.
+            # Unreadable data remains on disk; Get and Save both report it
+            # instead of replacing it.
             _LOGGER.error("Water card settings unavailable for entry %s", self.entry.entry_id)
 
-    async def _async_prepare_topology(self):
-        entry = self.entry
-        core_data, core_options = entry.data, entry.options
-        topology = validate_topology(legacy_topology(entry), _pair, _number)
-        data = await self._async_read_file()
-        token = self.enrollment["token"]
-        if data and "topology" in data:
-            # A previous process may have saved the image but not the mark.
-            # Never erase a different image or silently accept a different seed.
-            if data["enrollment"] != token or data["topology"] != topology:
-                raise SettingsError("settings_unavailable")
-        else:
-            previous = data
-            policies = {row["id"]: row for row in (data or {}).get("tanks", [])}
-            stored = {z["id"]: z for z in (data or {}).get("zones", [])}
-            zones = []
-            for zone in topology["zones"]:
-                row = stored.get(zone["id"])
-                policy = row if row is not None else _legacy_zone_policy(zone["tanks"])
-                zones.append({"id": zone["id"], **_zone_pairs(policy)})
-            rows = []
-            for zone in topology["zones"]:
-                for tank in zone["tanks"]:
-                    anchor = self._anchor(tank)
-                    row = policies.get(tank["id"])
-                    rows.append({**row, "anchor": anchor} if row and self._row_matches(row, tank, data) else {
-                        "id": tank["id"], "anchor": anchor, **self._legacy_policy(tank),
-                    })
-            zones, tanks = _validate({"zones": zones, "tanks": rows}, stored=True)
-            data = {"entry_id": entry.entry_id, "generation": uuid4().hex,
-                    "zones": list(zones.values()), "tanks": list(tanks.values()), "topology": topology,
-                    "enrollment": token}
-            data["integrity"] = _digest(data)
-            await self.store.async_save(data)
-            verified = await self._async_read_file()
-            if verified != data:
-                # Core's Store may swallow a write failure. If independent
-                # readback proves the old starting point is unchanged, a cold
-                # retry is safe without writing the Core ownership witness.
-                if verified == previous:
-                    raise SettingsError("topology_restart_required")
-                raise SettingsError("settings_unavailable")
-        if (self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
-                or entry.data is not core_data or entry.options is not core_options):
-            raise SettingsError("settings_unavailable")
-        mark_owned(self.hass, entry, self.enrollment)
-        if LEGACY_PROVENANCE in entry.options:
-            # The verified owned image has canonical rows and no dependency on
-            # this bridge. Retiring metadata shares Core's witness save; it is
-            # not a second numeric write or an enrollment durability claim.
-            self.hass.config_entries.async_update_entry(entry, options={
-                k: v for k, v in entry.options.items() if k != LEGACY_PROVENANCE})
-
     def _legacy_policy(self, tank):
-        owner = self.topology if self.topology is not None else self.entry.data
-        return _legacy(owner.get(DISPLAY_SCALES, {}), tank)
+        return _legacy(self.entry.data.get(DISPLAY_SCALES, {}), tank)
 
     def _anchor(self, tank):
         return _digest([[_binding(tank, field) for field in BINDINGS], self._legacy_policy(tank)])
@@ -733,52 +541,10 @@ class Settings:
             return policy
         return _legacy_zone_policy(zone["tanks"])
 
-    def _tank_source(self, tank):
-        # A tank-local scope avoids invalidating a bridge on unrelated zone edits.
-        return self.source_snapshot([{"id": tank["id"], "tanks": [tank]}])
-
-    def _row_matches(self, row, tank, data):
-        if row["id"] != tank["id"]:
-            return False
-        anchor = self._anchor(tank)
-        if row["anchor"] == anchor:
-            return True
-        if self.topology is not None:
-            return False
-        bridges = self.entry.options.get(LEGACY_PROVENANCE)
-        bridge = bridges.get(tank["id"]) if type(bridges) is dict else None
-        return (type(bridge) is dict and bridge.keys() == {"generation", "anchor", "target", "source"}
-                and bridge["generation"] == data["generation"] and bridge["anchor"] == row["anchor"]
-                and bridge["target"] == anchor and bridge["source"] == self._tank_source(tank))
-
-    def legacy_provenance(self, zones, data):
-        """Bridge only verified active rows, in the same Options image as bindings.
-
-        No numeric Store write is needed: either old Options/old anchor or new
-        Options/exact bridge resolves the same row, including after a crash.
-        A later parameter Save consumes the bridge by writing a canonical anchor;
-        the next native edit prunes its now-obsolete generation-bound metadata.
-        """
-        previous = {t["id"]: t for z in self.zones for t in z["tanks"]}
-        rows = {r["id"]: r for r in (data or {}).get("tanks", [])}
-        bridges = {}
-        for zone in zones:
-            for tank in zone["tanks"]:
-                old, row = previous.get(tank["id"]), rows.get(tank["id"])
-                if (old is not None and row is not None and self._row_matches(row, old, data)
-                        and row["anchor"] != self._anchor(tank)):
-                    bridges[tank["id"]] = {"generation": data["generation"], "anchor": row["anchor"],
-                                          "target": self._anchor(tank), "source": self._tank_source(tank)}
-        return bridges
-
     def _policy(self, tank):
         if is_zone_entry(self.entry):
             # Tank scale (量程) lives in the tank subentry data, not the Store.
             return {"scale_max_m": tank.get("scale_max_m")}
-        if self.data:
-            for row in self.data["tanks"]:
-                if self._row_matches(row, tank, self.data):
-                    return row
         return self._legacy_policy(tank)
 
     def tank_view(self, tank):
@@ -804,8 +570,7 @@ class Settings:
 
     def tokens(self):
         entry = self.entry
-        revision = _digest([entry.entry_id, self.enrollment, self.generation] if self.topology is not None
-                           else [entry.entry_id, dict(entry.data), dict(entry.options), self.generation])
+        revision = _digest([entry.entry_id, dict(entry.data), dict(entry.options), self.generation])
         return revision, self.source_snapshot(self.zones)
 
     def source_snapshot(self, zones, *, exact=False):
@@ -836,96 +601,12 @@ class Settings:
                            "tanks": [self.tank_view(t) for t in z["tanks"]]}
                           for z in self.zones]}
 
-    def candidate(self, changes, topology=None):
-        zone_edits, tank_edits = _validate(changes)
-        live_zones = {z["id"]: z for z in (topology["zones"] if topology is not None else self.zones)}
-        live_tanks = {t["id"]: t for z in live_zones.values() for t in z["tanks"]}
-        if set(zone_edits) - set(live_zones) or set(tank_edits) - set(live_tanks):
-            _invalid()
-        before = {t["id"]: t for z in self.zones for t in z["tanks"]} if topology is not None else live_tanks
-        stored_rows = {row["id"]: row for row in (self.data or {}).get("tanks", [])}
-        active = {}
-        for ident, live in before.items():
-            row = stored_rows.get(ident)
-            if row is not None and self._row_matches(row, live, self.data):
-                active[ident] = {**row, "anchor": self._anchor(live)}
-            else:
-                active[ident] = {"id": ident, "anchor": self._anchor(live), **self._legacy_policy(live)}
-        zone_image = {}
-        for zone in live_zones.values():
-            stored = next((z for z in (self.data or {}).get("zones", []) if z["id"] == zone["id"]), None)
-            policy = stored if stored is not None else _legacy_zone_policy(zone["tanks"])
-            zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(policy)}
-        previous_refills = {ident: row["refill"] for ident, row in zone_image.items()}
-        for ident, edit in zone_edits.items():
-            zone_image[ident] = {"id": ident, **_merge_zone_pairs(zone_image[ident], edit)}
-        previous_scales = {}
-        for ident, edit in tank_edits.items():
-            row = active.get(ident) or {"id": ident, "anchor": self._anchor(live_tanks[ident]),
-                                        **self._legacy_policy(live_tanks[ident])}
-            if "scale_max_m" in edit:
-                previous_scales[ident] = row.get("scale_max_m")
-                row["scale_max_m"] = edit["scale_max_m"]
-            active[ident] = row
-        zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": list(active.values())}, stored=True)
-        for row in zones.values():
-            # A zero refill delay keeps stored rows schema-compatible with
-            # pre-delay releases; only an explicit delay widens the row.
-            if not row.get(REFILL_DELAY):
-                row.pop(REFILL_DELAY, None)
-        for ident, zone in live_zones.items():
-            refill = zones[ident]["refill"]
-            if refill is None:
-                continue
-            if refill != previous_refills[ident]:
-                # Use the final effective scale of every tank, not only those edited.
-                scales = [tanks.get(tank["id"], {}).get("scale_max_m") for tank in zone["tanks"]]
-                if not scales or any(scale is None or refill[1] > scale for scale in scales):
-                    _invalid()
-                continue
-            for tank in zone["tanks"]:
-                tank_id = tank["id"]
-                old_scale = previous_scales.get(tank_id)
-                if old_scale is not None:
-                    scale = tanks[tank_id]["scale_max_m"]
-                    # Keep calibration independent except where a numeric shrink
-                    # would newly cut through a band that fit this tank's scale.
-                    if scale is not None and _number(old_scale, stored=True) and scale < refill[1] <= old_scale:
-                        _invalid()
-        result = {"entry_id": self.entry.entry_id, "generation": uuid4().hex,
-                  "zones": list(zones.values()), "tanks": list(tanks.values())}
-        if self.topology is not None:
-            result.update(topology=self.topology if topology is None else topology, enrollment=self.enrollment["token"])
-            result["integrity"] = _digest(result)
-        return result
-
-    def require_live(self, *, reconcile=False):
+    def require_live(self):
         owner = getattr(self.entry, "runtime_data", None)
-        if ((self.topology_busy and not (reconcile and self.indeterminate_topology is not None))
-                or witness(self.entry) != self.enrollment or (MARK in self.entry.data and self.topology is None)):
-            raise SettingsError("settings_unavailable")
         if (self.hass.state is not CoreState.running or self.entry.state is not ConfigEntryState.LOADED
                 or self.hass.config_entries.async_get_entry(self.entry.entry_id) is not self.entry
                 or owner is None or owner.retiring or owner.settings is not self or owner.options is not self.entry.options):
             raise SettingsError("entry_not_loaded")
-
-    def _freeze_topology(self):
-        self.topology_busy = True
-        self._publish_roles()
-
-    def _publish_roles(self):
-        owner = getattr(self.entry, "runtime_data", None)
-        if owner is not None and owner.settings is self:
-            for role in owner.roles.values():
-                role._publish()
-            if (automatic := getattr(owner, "auto", None)) is not None:
-                automatic.reconcile()
-
-    def _protect_automatic_topology(self, topology):
-        owner = getattr(self.entry, "runtime_data", None)
-        if (automatic := getattr(owner, "auto", None)) is not None:
-            automatic.protect_topology(topology["zones"], topology["manual"])
-            automatic.protect_alarm_groups(topology)
 
     async def async_guard_native_reload(self):
         """Native inventory saves reload the entry; do not resume selected outputs."""
@@ -950,56 +631,6 @@ class Settings:
                                    and tuple(registry_identity(output)) != binding.output_identity)
                     or (feedback := self.hass.states.get(output.entity_id)) is None or feedback.state != STATE_OFF):
                 raise SettingsError("manual_output_not_off")
-
-    async def async_start_manual(self, role, context, authorize):
-        """Require the owned image at the actual Start admission boundary."""
-        async with self.lock:
-            self.require_live()
-            await self.async_read()
-            await authorize(context)
-            self.require_live()
-            role.start(context)
-
-    def _sync_zone_device_names(self, zones):
-        """Keep zone device names aligned with labels on the no-reload rename path."""
-        dev_reg = dr.async_get(self.hass)
-        for zone in zones:
-            dev = dev_reg.async_get_device(
-                identifiers={(DOMAIN, f"{self.entry.entry_id}:{zone['id']}")})
-            if dev is not None and dev.name != zone["name"]:
-                dev_reg.async_update_device(dev.id, name=zone["name"])
-
-    async def async_edit_labels(self, zones, authorize, admitted):
-        """Persist only labels without unloading any hardware owner."""
-        async with self.lock:
-            self.require_live()
-            data = await self.async_read()
-            await authorize()
-            self.require_live()
-            admitted()
-            if data != self.data or not labels_only(self.zones, zones):
-                raise SettingsError("configuration_changed")
-            if zones == self.zones:
-                return
-            if self.topology is not None:
-                topology = validate_topology(deepcopy(self.topology | {"zones": zones}), _pair, _number)
-                candidate = {key: value for key, value in data.items() if key != "integrity"}
-                candidate.update(topology=topology, generation=uuid4().hex)
-                candidate["integrity"] = _digest(candidate)
-                await self._async_commit_hot_topology(data, candidate)
-                self._sync_zone_device_names(zones)
-                return
-
-            # Legacy labels are still Core-owned. Change the one Options image
-            # synchronously with the live owners, leaving all policy bytes alone.
-            owner = self.entry.runtime_data
-            self.hass.config_entries.async_update_entry(self.entry, options=dict(self.entry.options) | {"zones": zones})
-            owner.options = owner.auto.options = self.entry.options
-            owner.zones = self.zones
-            from .sensor import async_reconcile_settings
-
-            await async_reconcile_settings(self.hass, self.entry, self)
-            self._sync_zone_device_names(zones)
 
     async def async_edit_zone_policy(self, edit, authorize):
         """Commit one zone-policy edit to native Options (zone entries only).
@@ -1280,185 +911,6 @@ class Settings:
                 if observed is None or registry_identity(observed) != expected_identity:
                     raise SettingsError("readback_required")
 
-    async def async_edit_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, generation, authorize):
-        """Save one group under the owned topology gate; never accept proof from a form."""
-        from .manual import output_row
-
-        async with self.lock:
-            self.require_live()
-            if self.topology is None:
-                raise SettingsError("topology_not_enrolled")
-            data = await self.async_read()
-            await authorize()
-            self.require_live()
-            if data != self.data or generation != self.generation:
-                raise SettingsError("configuration_changed")
-            if len(self.hass.config_entries.async_entries(DOMAIN)) != 1:
-                # Normal setup allows one entry. Refuse authoring in an
-                # imported multi-entry installation with ambiguous ownership.
-                raise SettingsError("protected_topology")
-            groups = {row["id"]: row for row in self.alarm_groups}
-            if group_id is not None and group_id not in groups:
-                raise SettingsError("configuration_changed")
-            if draft is None:
-                if group_id is None:
-                    _invalid()
-                del groups[group_id]
-            else:
-                fields = ("name", "members", "output_registry_id", "max_runtime_seconds")
-                _fields(draft, fields, fields)
-                if not matches(IDENT, draft["output_registry_id"]):
-                    _invalid()
-                registry = er.async_get(self.hass)
-                row = output_row(registry, draft["output_registry_id"])
-                if row is None or registry_identity(row) != expected_identity:
-                    raise SettingsError("configuration_changed")
-                previous = groups.get(group_id, {})
-                proof = previous.get("output_identity")
-                if proof != expected_identity:
-                    proof = None
-                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
-                    if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
-                        raise SettingsError("manual_output_not_off")
-                if confirm_cutoff is True:
-                    proof = registry_identity(row)
-                ident = group_id or uuid4().hex
-                groups[ident] = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
-            topology = deepcopy(self.topology)
-            if groups:
-                topology[ALARM_GROUPS] = list(groups.values())
-            else:
-                topology.pop(ALARM_GROUPS, None)
-            self._check_alarm_reservations(topology)
-            validate_topology(topology, _pair, _number)
-            self._protect_automatic_topology(topology)
-            if topology == self.topology:
-                return
-            candidate = {key: value for key, value in data.items() if key != "integrity"}
-            candidate.update(topology=topology, generation=uuid4().hex)
-            candidate["integrity"] = _digest(candidate)
-            await self._async_commit_hot_topology(data, candidate)
-            await authorize()
-            self.require_live()
-            if draft is not None:
-                observed = output_row(registry, draft["output_registry_id"])
-                if observed is None or registry_identity(observed) != expected_identity:
-                    raise SettingsError("readback_required")
-
-    async def async_edit_topology(self, zones, manual, generation, authorize, admitted, isolate):
-        """Serialize a protected native edit with Card writes, then load the verified image."""
-        if self.topology is None:
-            raise SettingsError("settings_unavailable")
-        async with self.lock:
-            self.require_live()
-            data = await self.async_read()
-            await authorize()
-            self.require_live()
-            if self.generation != generation or data != self.data:
-                raise SettingsError("configuration_changed")
-            await self.async_guard_native_reload()
-            self.require_live()
-            # The additional automatic Store read is an await; refresh authority
-            # and native admission checks before any topology mutation.
-            await authorize()
-            self.require_live()
-            admitted()
-            from .binding_validation import binding_errors
-
-            if binding_errors(er.async_get(self.hass), self.zones, zones):
-                raise SettingsError("binding_conflict")
-            live = {tank["id"] for zone in zones for tank in zone["tanks"]}
-            topology = self._validate_owned_edit(deepcopy(self.topology | {"zones": zones, "manual": manual,
-                DISPLAY_SCALES: {key: value for key, value in self.topology[DISPLAY_SCALES].items() if key in live}}))
-            self._protect_automatic_topology(topology)
-            self.require_new_manual_outputs_off(zones, manual)
-            by_id = {row["id"]: row for row in data["tanks"]}
-            previous = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
-            rows = []
-            for zone in topology["zones"]:
-                for tank in zone["tanks"]:
-                    old = by_id.get(tank["id"])
-                    anchor = self._anchor(tank)
-                    rows.append({**old, "anchor": anchor} if old and tank["id"] in previous
-                                and old["anchor"] == self._anchor(previous[tank["id"]]) else {
-                        "id": tank["id"], "anchor": anchor, **self._legacy_policy(tank),
-                    })
-            zone_image = {}
-            for zone in topology["zones"]:
-                stored = next((z for z in data.get("zones", []) if z["id"] == zone["id"]), None)
-                zone_image[zone["id"]] = {"id": zone["id"], **_zone_pairs(stored or {})}
-            zones, tanks = _validate({"zones": list(zone_image.values()), "tanks": rows}, stored=True)
-            candidate = {**data, "generation": uuid4().hex, "topology": topology,
-                        "zones": list(zones.values()), "tanks": list(tanks.values())}
-            del candidate["integrity"]
-            candidate["integrity"] = _digest(candidate)
-            isolate()
-            self._freeze_topology()
-            await self._async_commit_topology(candidate)
-        # Core's unload drains this same gate. Never await native reload inside it.
-        if not await self.hass.config_entries.async_reload(self.entry.entry_id):
-            raise SettingsError("readback_required")
-        owner = getattr(self.entry, "runtime_data", None)
-        if owner is None or owner.settings is self or owner.settings.data != candidate:
-            raise SettingsError("readback_required")
-
-    async def _async_commit_topology(self, candidate):
-        """One Store write and verify path for native and ordinary topology edits."""
-        try:
-            await self.store.async_save(candidate)
-            observed = await self._async_read_file()
-        except Exception as err:
-            self._freeze_topology()
-            raise SettingsError("readback_required") from err
-        if observed != candidate:
-            if observed != self.data:
-                self._freeze_topology()
-            raise SettingsError("readback_required")
-
-    async def _async_use_topology(self, candidate):
-        owner = self.entry.runtime_data
-        self.topology = candidate["topology"]
-        owner.zones = self.zones
-        await self.async_use(candidate)
-
-    async def _async_commit_hot_topology(self, data, candidate):
-        try:
-            await self._async_commit_topology(candidate)
-        except SettingsError:
-            if self.topology_busy:
-                self.indeterminate_topology = (data, candidate)
-            raise
-        try:
-            self.require_live()
-            await self._async_use_topology(candidate)
-        except Exception as err:
-            self.indeterminate_topology = (data, candidate)
-            self._freeze_topology()
-            raise SettingsError("readback_required") from err
-
-    async def _async_reconcile_topology(self, authorize):
-        """A fresh Get may prove either prior or exact admitted bytes; never write."""
-        previous, candidate = self.indeterminate_topology
-        try:
-            observed = await self._async_read_file()
-        except SettingsError as err:
-            raise SettingsError("topology_recovery_required") from err
-        await authorize()
-        self.require_live(reconcile=True)
-        if observed == candidate:
-            try:
-                await self._async_use_topology(candidate)
-            except Exception as err:
-                raise SettingsError("topology_recovery_required") from err
-        elif observed != previous or self.data != previous:
-            raise SettingsError("topology_recovery_required")
-        self.require_live(reconcile=True)
-        self.indeterminate_topology = None
-        self.topology_busy = False
-        self._publish_roles()
-        await authorize()
-        self.require_live()
-
     async def async_use(self, data):
         if self.data != data:
             self.data = data
@@ -1473,13 +925,6 @@ class Settings:
         """Complete admitted storage under the gate even if its client leaves."""
         async with self.lock:
             await authorize()
-            topology_get = msg["type"].endswith("/topology_get")
-            if topology_get and self.indeterminate_topology is not None:
-                from . import card_topology
-
-                self.require_live(reconcile=True)
-                await self._async_reconcile_topology(authorize)
-                return card_topology.view(self)
             self.require_live()
             data = await self.async_read()
             await authorize()
@@ -1487,48 +932,15 @@ class Settings:
             await self.async_use(data)
             await authorize()
             self.require_live()
-            topology = topology_get or msg["type"].endswith("/topology_save")
-            if topology:
-                from . import card_topology
-
-                if self.topology is None:
-                    # A zone entry projects its subentry inventory read-only;
-                    # inventory edits stay on the native subentry surface.
-                    if not (is_zone_entry(self.entry) and topology_get):
-                        raise SettingsError("topology_not_enrolled")
-                    return card_topology.view(self)
             if "changes" not in msg:
-                return card_topology.view(self) if topology else self.view()
+                return self.view()
             revision, source = self.tokens()
             if revision != msg["if_revision"]:
                 raise SettingsError("stale_revision")
             if source != msg["if_source_snapshot"]:
                 raise SettingsError("stale_source")
-            if topology:
-                zones = self._validate_owned_edit(card_topology.build(self, msg))
-                self._protect_automatic_topology(zones)
-                next_source = self.source_snapshot(zones["zones"])
-                candidate = self.candidate(msg["changes"], zones)
-                await self._async_commit_hot_topology(data, candidate)
-                await authorize()
-                self.require_live()
-                if self.tokens()[1] != next_source:
-                    raise SettingsError("readback_required")
-                return card_topology.view(self)
             if is_zone_entry(self.entry):
                 return await self._async_commit_zone_card_changes(msg["changes"])
-            candidate = self.candidate(msg["changes"])
-            try:
-                await self.store.async_save(candidate)
-                observed = await self.async_read()
-                if observed != candidate:
-                    raise SettingsError("readback_required")
-                self.require_live()
-                await self.async_use(observed)
-            except Exception as err:
-                raise SettingsError("readback_required") from err
-            await authorize()
-            self.require_live()
-            if self.tokens()[1] != source:
-                raise SettingsError("readback_required")
-            return self.view()
+            # A farm entry owns no card-editable settings; its groups are
+            # edited through native Options.
+            raise SettingsError("settings_unavailable")

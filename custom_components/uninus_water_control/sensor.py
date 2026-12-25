@@ -39,7 +39,7 @@ async def async_setup_entry(
     entry.runtime_data.settings.platforms[platform.domain] = platform
     # A zone entry binds every tank entity to its stable subentry ID. Core
     # associates a whole add batch with one subentry, so zone entries add
-    # per tank; legacy entries keep their single unbound batches.
+    # per tank.
     zone_entry = is_zone_entry(entry)
     levels = [(TankLevel(entry, zone, tank, zone_index, tank_index), tank["id"])
               for zone_index, zone in enumerate(inventory(entry))

@@ -12,7 +12,6 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-import legacy_entry
 import test_native_water_control as native
 import test_zone_auto_ulid as ulid
 from custom_components.uninus_water_control.settings import (
@@ -95,14 +94,6 @@ class ZoneMasterSwitchTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertIs(entry.options[ZONE_POLICY]["auto_master"], True)
         self.assertEqual(self.hass.states.get(entity_id).state, "on")
-
-    async def test_legacy_entries_get_no_master_switch(self):
-        entry = await legacy_entry.add_legacy_entry(
-            self.hass, zone_name="Old zone", tank_name="Old tank", level_sensor="sensor.depth")
-        registry = er.async_get(self.hass)
-        rows = [r for r in er.async_entries_for_config_entry(registry, entry.entry_id)
-                if r.domain == "switch"]
-        self.assertEqual(rows, [])
 
     async def test_master_off_zeroes_demand_and_on_resumes(self):
         entry = await self.setup_zone()

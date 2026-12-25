@@ -16,6 +16,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import frame
 
+from custom_components.uninus_water_control.inventory import ZONE_ENTRY_MODEL
+
 DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 TANK = "lifecycle_tank"
@@ -33,25 +35,31 @@ class NativeManualLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.depth = self.registry.async_get_or_create("sensor", "lifecycle_probe", "depth")
         self.output = self.registry.async_get_or_create("switch", "lifecycle_probe", "refill")
         self.seed_feedback()
-        tank = {
-            "id": TANK,
-            "name": "Test tank",
-            "level_sensor": self.depth.entity_id,
-            "level_sensor_registry_id": self.depth.id,
-            "refill_switch": self.output.entity_id,
-            "refill_switch_registry_id": self.output.id,
-            "alarm_switch": None,
-        }
+        # Batch 5: the entry is a zone project — the tank is a subentry whose
+        # id is the stable identity the manual binding references.
         self.entry = ConfigEntry(
             domain=DOMAIN,
             title="Test lifecycle entry",
             source="user",
-            version=1,
+            version=2,
             minor_version=1,
             discovery_keys={},
-            subentries_data=[],
+            subentries_data=[{
+                "subentry_id": TANK,
+                "subentry_type": "tank",
+                "title": "Test tank",
+                "unique_id": TANK,
+                "data": {
+                    "name": "Test tank",
+                    "level_sensor": self.depth.entity_id,
+                    "level_sensor_registry_id": self.depth.id,
+                    "refill_switch": self.output.entity_id,
+                    "refill_switch_registry_id": self.output.id,
+                    "alarm_switch": None,
+                },
+            }],
             unique_id=None,
-            data={"zones": [{"id": "lifecycle_zone", "name": "Test zone", "tanks": [tank]}]},
+            data={"model": ZONE_ENTRY_MODEL},
             options={
                 "manual": {
                     "tank_id": TANK,
@@ -69,6 +77,7 @@ class NativeManualLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.entry.state, ConfigEntryState.LOADED)
         self.assertTrue(self.status()["can_start"])
         self.assertEqual(self.effects, [])
+        self.register_simulated_switch_services()
 
     async def boot_core(self):
         self.hass = hass = HomeAssistant(self.directory)
@@ -103,6 +112,19 @@ class NativeManualLifecycleTest(unittest.IsolatedAsyncioTestCase):
         if state == "on":
             await self.on_ack.wait()
         self.hass.states.async_set(entity_id, state)
+
+    def register_simulated_switch_services(self):
+        """Own switch.turn_on/turn_off inline for this test.
+
+        A zone entry forwards the switch platform (master switch), so Core
+        re-registers both services as entity services during setup; entity
+        services only reach entities hosted by a loaded platform, and the
+        registry-only probe entities are not one of them. Re-registering the
+        simulated handlers after setup keeps provider feedback inline, which
+        is what the isolated core is meant to simulate.
+        """
+        self.hass.services.async_register("switch", "turn_on", self.handle_switch)
+        self.hass.services.async_register("switch", "turn_off", self.handle_switch)
 
     async def press(self, action):
         entity_id = self.registry.async_get_entity_id("button", DOMAIN, f"{TANK}_refill_{action}")

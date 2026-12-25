@@ -66,16 +66,7 @@ class ManualButton(ButtonEntity):
         failure = None
         try:
             if self._action == "start":
-                settings = self._role.owner.settings
-                if settings.topology is None:
-                    self._role.start(context)
-                    return
-                try:
-                    await settings.async_start_manual(self._role, context, self._async_authorize)
-                except SettingsError:
-                    raise HomeAssistantError("Owned water topology unavailable; use the independent cutoff and recovery instructions",
-                                             translation_domain="uninus_water_control",
-                                             translation_key="topology_recovery_required") from None
+                self._role.start(context)
             elif self._action == "stop":
                 self._role.stop(context=context)
             else:

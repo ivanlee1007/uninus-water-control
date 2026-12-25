@@ -27,9 +27,8 @@ from custom_components.uninus_water_control.inventory import (
     DOMAIN, SUBENTRY_TYPE_TANK, ZONE_ENTRY_MODEL, registry_identity,
 )
 from custom_components.uninus_water_control.settings import (
-    SettingsError, _validate_zone_alarm_groups,
+    SettingsError, _validate_zone_alarm_groups, ALARM_GROUPS,
 )
-from custom_components.uninus_water_control.topology_lifecycle import ALARM_GROUPS
 
 
 async def _authorize():

@@ -794,15 +794,6 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.auto.reconcile()
         self.assertTrue(self.calls.empty())
 
-    async def test_topology_guard_retains_enabled_lease(self):
-        await self.initialize()
-        await self.enable()
-        self.auto.protect_topology([dict(self.settings.zones[0], name='Renamed')], {})
-        with self.assertRaisesRegex(SettingsError, 'auto_enabled'):
-            self.auto.protect_topology([], {})
-        await self.enable(False)
-        self.auto.protect_topology([], {})
-
     async def test_runtime_limit_stays_parked_after_clean_restart(self):
         self.level('0.25')
         await self.initialize()

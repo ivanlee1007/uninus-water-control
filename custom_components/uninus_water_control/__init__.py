@@ -19,7 +19,6 @@ from .inventory import (
 from .manual import ACTIONS, ManualController, manual_bindings
 from .services import register as register_services
 from .settings import ALARM_ENTITY_KINDS, PAIRS, Settings, SettingsError
-from .topology_lifecycle import MARK, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,9 +29,6 @@ def _entry_platforms(entry, roles):
     """Platforms this entry type actually populates.
 
     BUTTON serves manual roles; SWITCH serves the zone-entry master switch.
-    Forwarding SWITCH for legacy entries would needlessly load the switch
-    component, whose generic switch.turn_on/turn_off entity services would
-    then own those service calls for every entry of this integration.
     """
     if is_farm_entry(entry):
         # A farm entry owns no tanks and creates no entities; its cross-zone
@@ -204,9 +200,6 @@ async def _async_converge_dashboard_resource(hass: HomeAssistant) -> None:
 @callback
 def _async_prune_levels(hass: HomeAssistant, entry: ConfigEntry, settings: Settings | None = None) -> None:
     """Remove only our registry records for projections no longer configured."""
-    if MARK in entry.data and (settings is None or settings.topology is None or settings.topology_busy):
-        # Pending and recovery states retain registry identity for restoration.
-        return
     tanks = [tank for zone in (settings.zones if settings else inventory(entry)) for tank in zone["tanks"]]
     active_ids = {tank["id"] for tank in tanks}
     # Without an active settings owner, only remove rows for retired tanks.
@@ -233,34 +226,6 @@ def async_prune_disabled_levels(hass: HomeAssistant, entry: ConfigEntry) -> None
     """Reconcile committed options when a disabled entry will not set up again."""
     if entry.disabled_by and entry.state is ConfigEntryState.NOT_LOADED:
         _async_prune_levels(hass, entry)
-
-
-async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Introduce the lifecycle schema without implicitly enrolling old entries."""
-    if entry.version == 1 and MARK not in entry.data:
-        hass.config_entries.async_update_entry(entry, version=VERSION)
-        return True
-    return False
-
-
-def _async_remove_legacy_controller_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Delete the empty legacy controller device; zone devices own all entities.
-
-    v0.16.0 created one controller device (identifier (DOMAIN, entry_id)) then
-    re-parented every entity onto per-zone devices, leaving it empty. Remove it
-    only while no entity — disabled ones included — still references it.
-
-    A zone entry is exempt: its entry-level device IS the zone device.
-    """
-    if is_zone_entry(entry):
-        return
-    dev_reg = dr.async_get(hass)
-    legacy = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
-    if legacy is None:
-        return
-    if er.async_entries_for_device(er.async_get(hass), legacy.id, include_disabled_entities=True):
-        return
-    dev_reg.async_remove_device(legacy.id)
 
 
 def _async_prune_orphan_tank_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -319,15 +284,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Reconcile the registry and load the current sensors."""
     from .auto import AutoController
 
+    if not (is_zone_entry(entry) or is_farm_entry(entry)):
+        # Retired legacy entries no longer set up: their topology machinery
+        # was removed in v0.27.0. Recreate the inventory as a zone entry.
+        raise ConfigEntryError(
+            "This water-control entry uses the retired legacy model that v0.27.0 "
+            "no longer supports. Recreate it as a zone entry with tank subentries.")
     settings = Settings(hass, entry)
-    try:
-        await settings.async_initialize()
-    except SettingsError as err:
-        restart = str(err) == "topology_restart_required"
-        message = ("Water topology handoff awaits a fresh Home Assistant process. Keep the independent cutoff in effect."
-                   if restart else "Water topology recovery required. Output identity and physical state are unverified. "
-                   "Use the independent device cutoff; restore the matching backup before restarting.")
-        raise ConfigEntryError(message, translation_domain=DOMAIN, translation_key=str(err)) from None
+    await settings.async_initialize()
     _async_prune_levels(hass, entry, settings)
     runtime = ManualController(hass, entry, settings)
     from .history import OperationHistory
@@ -366,7 +330,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
     runtime.activate()
     runtime.auto.activate()
-    _async_remove_legacy_controller_device(hass, entry)
     if is_zone_entry(entry):
         # Sweep devices orphaned by an earlier subentry deletion, then start
         # the reconcile listener. A subentry mutation arriving while this

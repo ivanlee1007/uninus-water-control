@@ -1,10 +1,10 @@
 """Zone-level automatic-control master switch on the zone device.
 
-One switch per zone entry; legacy entries keep their current behaviour and
-get no entity. The flag lives in the entry's Options zone policy and the
-engine reads it through the same projection as thresholds. Default ON
-preserves prior behaviour; turning it off zeroes every demand, and turning
-it back on resumes ordinary hysteresis semantics.
+One switch per zone entry; farm entries get no entity. The flag lives in the
+entry's Options zone policy and the engine reads it through the same
+projection as thresholds. Default ON preserves prior behaviour; turning it
+off zeroes every demand, and turning it back on resumes ordinary hysteresis
+semantics.
 """
 
 from __future__ import annotations

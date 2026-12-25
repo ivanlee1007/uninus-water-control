@@ -14,7 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
 from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
-from .topology_lifecycle import MAX_RUNTIME_SECONDS, _valid_output_identity, manual_rows, witness
+from .settings import MAX_RUNTIME_SECONDS, _valid_output_identity
 from .sensor import _level_metres
 
 if TYPE_CHECKING:
@@ -117,6 +117,17 @@ def manual_binding(tank, role, saved):
     return None
 
 
+def manual_rows(manual):
+    """Read single-tank and multi-tank control records without changing disk."""
+    if not isinstance(manual, Mapping) or not manual:
+        return {}
+    if isinstance(manual.get("by_tank"), Mapping):
+        return manual["by_tank"]
+    if isinstance(ident := manual.get("tank_id"), str):
+        return {ident: {name: manual[name] for name in MAX_RUNTIME_SECONDS if name in manual}}
+    return {}
+
+
 def manual_bindings(zones, manual):
     rows = manual_rows(manual)
     return {(tank["id"], name): binding for zone in zones for tank in zone["tanks"]
@@ -132,7 +143,6 @@ class ManualController:
         self.entry = entry
         self.options = entry.options
         self.settings = settings
-        self.enrollment = settings.enrollment
         self.registry = er.async_get(hass)
         self.zones = settings.zones
         # Platform setup must succeed before this controller can own outputs.
@@ -180,8 +190,7 @@ class ManualController:
 
     def start_authorized(self, role) -> bool:
         automatic = getattr(self, "auto", None)
-        return (witness(self.entry) == self.enrollment and not self.settings.topology_busy
-                and (automatic is None or automatic.manual_start_allowed(role)))
+        return automatic is None or automatic.manual_start_allowed(role)
 
     @callback
     def _registry_changed(self, event):

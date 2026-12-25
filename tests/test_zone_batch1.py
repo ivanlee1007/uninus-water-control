@@ -1,7 +1,7 @@
 """Batch 1 of the v0.18 roadmap: zone rename, native tank scale, band error.
 
-- The zone entry reconfigure renames the entry title and its device; legacy
-  entries abort; an unchanged name completes without a reload.
+- The zone entry reconfigure renames the entry title and its device; an
+  unchanged name completes without a reload.
 - The tank subentry flow carries an optional display scale natively, so a zone
   can store a refill band without ever touching the card.
 - The zone Options writer's band rule surfaces an explicit per-field error
@@ -14,7 +14,6 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 
-import legacy_entry
 import test_native_water_control as native
 import test_zone_entry_phase2 as phase2
 from custom_components.uninus_water_control.config_flow import (
@@ -87,14 +86,6 @@ class ZoneBatch1Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["reason"], "reconfigure_successful")
         entry = await self.wait_loaded(entry.entry_id)
         self.assertEqual(entry.title, "West Zone")
-
-    async def test_reconfigure_aborts_for_legacy_entries(self):
-        entry = await legacy_entry.add_legacy_entry(
-            self.hass, zone_name="Old zone", tank_name="Old tank", level_sensor="sensor.depth")
-        flow = self.zone_flow(entry)
-        aborted = await flow.async_step_reconfigure()
-        self.assertEqual(aborted["type"], FlowResultType.ABORT, aborted)
-        self.assertEqual(aborted["reason"], "invalid_target")
 
     # ------------------------------------------------------- native tank scale
 

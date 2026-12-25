@@ -11,7 +11,6 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from .inventory import DOMAIN, is_zone_entry
 from .settings import ENTRY, IDENT, KEY, TOKEN, SettingsError, _card_ident, matches
-from .topology_lifecycle import MARK, enrollment_fence, valid_witness, witness
 
 
 async def _authorize(hass, connection):
@@ -38,10 +37,10 @@ def _pattern(pattern):
 
 
 def _tank_ident(value):
-    """Tank ids are 32-hex on legacy entries and subentry ULIDs on zone entries.
+    """Tank ids are stable subentry ULIDs; group and binding ids stay 32-hex.
 
     The engine membership checks stay authoritative; this only keeps the
-    transport schema from rejecting the ULID form the card DTOs carry.
+    transport schema from rejecting the identifier forms the card DTOs carry.
     """
     if not _card_ident(value):
         raise vol.Invalid("Invalid settings identifier")
@@ -50,8 +49,6 @@ def _tank_ident(value):
 
 async def _dispatch(hass, connection, msg):
     authorize = partial(_authorize, hass, connection)
-    topology_get = msg["type"] == f"{DOMAIN}/topology_get"
-    topology = topology_get or msg["type"] == f"{DOMAIN}/topology_save"
 
     async def owned(settings):
         # No suspension between the final current-principal check under the gate
@@ -61,10 +58,7 @@ async def _dispatch(hass, connection, msg):
         except Unauthorized:
             connection.send_error(msg["id"], "unauthorized", "Unauthorized")
         except SettingsError as err:
-            code = str(err)
-            if topology and code == "settings_unavailable" and settings.topology_busy:
-                code = "topology_recovery_required"
-            connection.send_error(msg["id"], code, code)
+            connection.send_error(msg["id"], str(err), str(err))
         else:
             connection.send_result(msg["id"], result)
 
@@ -72,29 +66,9 @@ async def _dispatch(hass, connection, msg):
         await authorize()
         entry = hass.config_entries.async_get_entry(msg["entry_id"])
         runtime = getattr(entry, "runtime_data", None) if entry and entry.domain == DOMAIN else None
-        if entry and entry.domain == DOMAIN and topology:
-            if not (is_zone_entry(entry) and topology_get):
-                # A zone entry has no CAS ownership; only the read-only
-                # topology_get projection is admitted, inventory edits stay
-                # on the native subentry surface.
-                if MARK not in entry.data:
-                    raise SettingsError("topology_not_enrolled")
-                marked = witness(entry)
-                if not valid_witness(marked):
-                    raise SettingsError("topology_recovery_required")
-                if reason := enrollment_fence(hass, entry):
-                    raise SettingsError(reason)
-                if marked["phase"] == "requested":
-                    raise SettingsError("topology_restart_required")
-            busy = runtime and runtime.settings.topology_busy and not (topology_get and runtime.settings.indeterminate_topology)
-            if busy or (runtime is None and entry.state is ConfigEntryState.SETUP_ERROR):
-                raise SettingsError("topology_recovery_required")
         if runtime is None:
             raise SettingsError("entry_not_loaded")
-        if topology_get:
-            runtime.settings.require_live(reconcile=True)
-        else:
-            runtime.settings.require_live()
+        runtime.settings.require_live()
         await asyncio.shield(hass.async_create_task(owned(runtime.settings), "water card settings"))
     except SettingsError as err:
         connection.send_error(msg["id"], str(err), str(err))
@@ -116,22 +90,6 @@ async def get_config(hass, connection, msg):
 @ws.require_admin
 @ws.async_response
 async def save_config(hass, connection, msg):
-    await _dispatch(hass, connection, msg)
-
-
-@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/topology_save", **_BASE,
-                       vol.Required("if_revision"): _pattern(TOKEN), vol.Required("if_source_snapshot"): _pattern(TOKEN),
-                       vol.Required("zones"): list, vol.Required("remove"): dict, vol.Required("changes"): dict})
-@ws.require_admin
-@ws.async_response
-async def save_topology(hass, connection, msg):
-    await _dispatch(hass, connection, msg)
-
-
-@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/topology_get", **_BASE})
-@ws.require_admin
-@ws.async_response
-async def get_topology(hass, connection, msg):
     await _dispatch(hass, connection, msg)
 
 
@@ -302,8 +260,6 @@ def register(hass):
     if KEY not in hass.data:
         ws.async_register_command(hass, get_config)
         ws.async_register_command(hass, save_config)
-        ws.async_register_command(hass, get_topology)
-        ws.async_register_command(hass, save_topology)
         ws.async_register_command(hass, get_auto)
         ws.async_register_command(hass, set_auto)
         ws.async_register_command(hass, set_alarm_group)

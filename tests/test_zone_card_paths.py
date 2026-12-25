@@ -1,8 +1,7 @@
 """Phase 4 backend: the card's settings transport on a zone entry.
 
 config_save lands zone thresholds in the Options policy and tank scales in
-the subentry data (no CAS Store write); topology_get projects the subentry
-inventory read-only; topology_save stays closed to the native surface.
+the subentry data (no CAS Store write).
 """
 
 import unittest
@@ -140,26 +139,6 @@ class ZoneCardPathTest(unittest.IsolatedAsyncioTestCase):
         stale = await self.save(entry, view, {"zones": [{"id": entry.entry_id, "alarm_lower_m": 2.0}]})
         self.assertFalse(stale["success"], stale)
         self.assertEqual(stale["error"]["code"], "stale_revision")
-
-    async def test_topology_get_projects_subentries_and_save_stays_closed(self):
-        entry = await self.setup_zone()
-        source = self.register_depth("card-e", object_id="card_e")
-        tank_id = self.add_tank_record(entry, "Tank A", source.entity_id, scale_max_m=3.0)
-        await self.settle()
-        view = (await self.rpc(entry, "topology_get", type="uninus_water_control/topology_get"))["result"]
-        self.assertEqual(view["version"], 1)
-        self.assertEqual(view["entry_id"], entry.entry_id)
-        zone, = view["zones"]
-        self.assertEqual(zone["id"], entry.entry_id)
-        self.assertEqual(zone["name"], "West Zone")
-        tank, = zone["tanks"]
-        self.assertEqual(tank["id"], tank_id)
-        self.assertEqual(tank["name"], "Tank A")
-        self.assertEqual(tank["level_sensor"]["registry_id"], source.id)
-        saved = await self.rpc(entry, "topology_save", type="uninus_water_control/topology_save",
-                               **compare(view), zones=[], remove={}, changes={})
-        self.assertFalse(saved["success"], saved)
-        self.assertEqual(saved["error"]["code"], "topology_not_enrolled")
 
 
 if __name__ == "__main__":

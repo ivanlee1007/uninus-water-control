@@ -14,8 +14,6 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er, frame
 from homeassistant.setup import async_setup_component
 
-import legacy_entry
-
 DOMAIN = "uninus_water_control"
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
 URL = f"/{DOMAIN}/dashboard.js"
@@ -76,12 +74,19 @@ class DashboardResourceRegistrationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reinstall_restores_missing_resource_without_core_restart(self):
         await self.async_setup_stack()
-        self.hass.states.async_set("sensor.depth", "1.2", {"unit_of_measurement": "m"})
 
         async def install():
-            # Legacy-model entry built directly; the native flow creates zone entries.
-            return await legacy_entry.add_legacy_entry(
-                self.hass, zone_name="North", tank_name="Storage", level_sensor="sensor.depth")
+            # Zone entry through the native config flow (batch 5 retired the
+            # legacy entry builder; the flow creates zone projects).
+            manager = self.hass.config_entries.flow
+            result = await manager.async_init(DOMAIN, context={"source": "user"})
+            self.assertEqual(result["type"], FlowResultType.FORM, result)
+            result = await manager.async_configure(result["flow_id"], {"zone_name": "North"})
+            self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY, result)
+            await self.hass.async_block_till_done()
+            entry = result["result"]
+            self.assertEqual(entry.state, ConfigEntryState.LOADED, entry.state)
+            return entry
 
         entry = await install()
         self.assertEqual(self.urls(), [VERSIONED])

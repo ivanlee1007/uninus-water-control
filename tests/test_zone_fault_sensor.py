@@ -10,7 +10,6 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-import legacy_entry
 import test_native_water_control as native
 import test_zone_auto_ulid as ulid
 
@@ -97,14 +96,6 @@ class ZoneFaultSensorTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.hass.states.get(output.entity_id).state, "off")
         self.assertEqual(self.hass.states.get(row.entity_id).state, "off")
-
-    async def test_legacy_entry_gets_no_fault_entity(self):
-        entry = await legacy_entry.add_legacy_entry(
-            self.hass, zone_name="Old zone", tank_name="Old tank", level_sensor="sensor.depth")
-        registry = er.async_get(self.hass)
-        rows = [r for r in er.async_entries_for_config_entry(registry, entry.entry_id)
-                if (r.unique_id or "").endswith("_fault")]
-        self.assertEqual(rows, [])
 
 
 if __name__ == "__main__":
