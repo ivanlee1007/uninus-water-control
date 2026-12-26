@@ -151,7 +151,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         w1 = await self.add_tank(zone_west, "West 1", self.register_depth("w1", object_id="w1").entity_id)
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
-        group = await self.create_group(farm, [e1, e2, w1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [e1, e2, w1], switch)
         self.assertEqual(group["members"], [e1, e2, w1])
         self.assertEqual(group["output"], switch.entity_id)
         self.assertEqual(farm.options[ALARM_GROUPS], [group])
@@ -163,14 +163,14 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         zone_a = await self.setup_zone("Zone A")
         a1 = await self.add_tank(zone_a, "Tank A1", self.register_depth("a1", object_id="a1").entity_id)
         relay = self.make_switch("zone_siren", "zone_siren")
-        await self.create_group(zone_a, [a1], relay, confirm_alarm_cutoff=True)
+        await self.create_group(zone_a, [a1], relay)
         farm = await self.setup_farm()
         free = self.make_switch("farm_siren", "farm_siren")
         identity = registry_identity(er.async_get(self.hass).async_get(free.id))
         with self.assertRaises(SettingsError) as caught:
             await farm.runtime_data.settings.async_edit_farm_alarm_group(
                 None, {"name": "F", "members": [a1], "output_registry_id": free.id,
-                       "max_runtime_seconds": 45}, identity, True, _authorize)
+                       "max_runtime_seconds": 45}, identity, _authorize)
         self.assertEqual(str(caught.exception), "binding_conflict")
 
     async def test_farm_rejects_output_collision_with_zone_group(self):
@@ -181,7 +181,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         b1 = await self.add_tank(zone_b, "Tank B1", self.register_depth("b1", object_id="b1").entity_id)
         relay = self.make_switch("shared_siren", "shared_siren")
         # Zone A commissions the relay over its own (unclaimed-by-farm) tank.
-        await self.create_group(zone_a, [a1], relay, confirm_alarm_cutoff=True)
+        await self.create_group(zone_a, [a1], relay)
         farm = await self.setup_farm()
         identity = registry_identity(er.async_get(self.hass).async_get(relay.id))
         self.hass.states.async_set(relay.entity_id, "off")
@@ -189,7 +189,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SettingsError) as caught:
             await farm.runtime_data.settings.async_edit_farm_alarm_group(
                 None, {"name": "F", "members": [b1], "output_registry_id": relay.id,
-                       "max_runtime_seconds": 45}, identity, True, _authorize)
+                       "max_runtime_seconds": 45}, identity, _authorize)
         self.assertEqual(str(caught.exception), "binding_conflict")
 
     async def test_farm_corrupted_options_fail_closed(self):
@@ -198,7 +198,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         a1 = await self.add_tank(zone_a, "Tank A1", self.register_depth("a1", object_id="a1").entity_id)
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
-        await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        await self.create_group(farm, [a1], switch)
         self.assertEqual(len(farm.runtime_data.settings.alarm_groups), 1)
         self.hass.config_entries.async_update_entry(farm, options=dict(farm.options) | {
             ALARM_GROUPS: [{"garbage": True}]})
@@ -232,7 +232,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
         self.install_driver(switch)
-        group = await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [a1], switch)
         gid = group["id"]
         # The engine now attaches the farm group; Batch 1 left it inert.
         self.assertIn(gid, farm.runtime_data.auto._alarm_groups)
@@ -265,7 +265,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
         self.install_driver(switch)
-        group = await self.create_group(farm, [a1, b1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [a1, b1], switch)
         await farm.runtime_data.auto.async_alarm_group(group["id"], "arm")
         await self.settle()
         # Both zones start normal: no demand.
@@ -300,7 +300,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(auto.policy(a1)["alarm"])
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
-        group = await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [a1], switch)
         # The zone tank now projects the farm group's live view cross-entry.
         projected = auto.snapshot(a1).get("alarm_group") or {}
         self.assertEqual(projected.get("id"), group["id"])
@@ -318,8 +318,46 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         switch = self.make_switch("farm_siren", "farm_siren")
         notified = []
         zone_a.runtime_data.auto.subscribe(a1, lambda: notified.append(a1))
-        await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        await self.create_group(farm, [a1], switch)
         self.assertIn(a1, notified)
+
+    async def test_farm_group_runtime_change_republishes_zone_projection(self):
+        """The stale-projection fix: a farm group's LIVE state must reach each
+        member's zone engine even though no zone Options changed — otherwise
+        the zone sensors' alarm_group attributes stay stale (source_unavailable /
+        off_unconfirmed) while the owner entry's DTO is already fresh."""
+        zone_a = await self.setup_zone("Zone A")
+        src = self.register_depth("push_src", object_id="push_src")
+        a1 = await self.add_tank(zone_a, "Tank A1", src.entity_id)
+        await zone_a.runtime_data.settings.async_edit_zone_policy(
+            {"alarm_lower_m": 1.0, "low_alarm_enabled": True}, _authorize)
+        farm = await self.setup_farm()
+        switch = self.make_switch("push_siren", "push_siren")
+        self.install_driver(switch)
+        group = await self.create_group(farm, [a1], switch)
+        gid = group["id"]
+        self.set_level(src, "1.4")
+        await self.settle()
+        entity = er.async_get(self.hass).async_get_entity_id(
+            "sensor", "uninus_water_control", a1)
+        self.assertIsNotNone(entity, "the zone entry must project a tank level entity")
+
+        def projected():
+            return self.hass.states.get(entity).attributes["uninus_water_auto"]["alarm_group"]
+
+        # Baseline: the commit path already projected the group, unarmed.
+        self.assertEqual(projected()["id"], gid)
+        self.assertFalse(projected()["armed"])
+        # A farm-side transition with no zone-side event must still re-publish
+        # the member's zone engine: arm, then let the member demand the relay.
+        await farm.runtime_data.auto.async_alarm_group(gid, "arm")
+        await self.settle()
+        self.assertTrue(projected()["armed"])
+        self.set_level(src, "0.8")
+        await self.settle()
+        self.assertEqual(self.calls, ["on"])
+        self.assertEqual(projected()["demanding"], [a1])
+        self.assertEqual(projected()["actual"], "on")
 
     async def test_farm_member_drops_when_owning_zone_unloaded(self):
         """D7: unloading a member's zone entry drops that member while the
@@ -330,7 +368,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         b1 = await self.add_tank(zone_b, "Tank B1", self.register_depth("b1", object_id="b1").entity_id)
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
-        await self.create_group(farm, [a1, b1], switch, confirm_alarm_cutoff=True)
+        await self.create_group(farm, [a1, b1], switch)
         auto = farm.runtime_data.auto
         self.assertTrue(auto._alarm_member_eligible(a1))
         self.assertTrue(auto._alarm_member_eligible(b1))
@@ -348,7 +386,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         a2 = await self.add_tank(zone_a, "Tank A2", self.register_depth("a2", object_id="a2").entity_id)
         farm = await self.setup_farm()
         farm_switch = self.make_switch("farm_siren", "farm_siren")
-        farm_group = await self.create_group(farm, [a1], farm_switch, confirm_alarm_cutoff=True)
+        farm_group = await self.create_group(farm, [a1], farm_switch)
         zone_switch = self.make_switch("zone_siren", "zone_siren")
         zone_group = await self.create_group(zone_a, [a2], zone_switch)
         farm_views = {view["id"]: view for view in farm.runtime_data.auto.alarm_groups_view()}
@@ -372,7 +410,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         farm = await self.setup_farm()
         switch = self.make_switch("farm_siren", "farm_siren")
         self.install_driver(switch)
-        group = await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [a1], switch)
         gid = group["id"]
         farm_request, _ = await settings_client(self.hass, farm)
         zone_request, _ = await settings_client(self.hass, zone_a)
@@ -485,7 +523,7 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         self.set_level(src, "1.4")  # healthy level, above the low threshold
         farm = await self.setup_farm()
         switch = self.make_switch("started_siren", "started_siren")
-        group = await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(farm, [a1], switch)
         gid = group["id"]
         demand = farm.runtime_data.auto._alarm_groups[gid][1]
         # Healthy baseline: the member is proven against the live registry.

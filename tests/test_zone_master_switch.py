@@ -126,7 +126,7 @@ class ZoneMasterSwitchTest(unittest.IsolatedAsyncioTestCase):
         # Below the lower bound before arming: the lease demands a refill.
         self.set_depth(source.entity_id, "0.4", "m")
         await self.settle()
-        armed = await self.auto_request(entry, tank_id=ULID, enabled=True, cutoff_confirmed=True)
+        armed = await self.auto_request(entry, tank_id=ULID, enabled=True)
         self.assertTrue(armed["success"], armed)
         self.assertTrue(await self.wait_state(output.entity_id, "on"),
                         "arming did not start the refill")

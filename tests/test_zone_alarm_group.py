@@ -134,7 +134,7 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_zone_group_create_persists_options_and_attaches(self):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
-        group = await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(entry, tanks, switch)
         identity = registry_identity(er.async_get(self.hass).async_get(switch.id))
         self.assertEqual(group, {"id": group["id"], "name": "Shared siren", "members": tanks,
                                  "output": switch.entity_id, "output_registry_id": switch.id,
@@ -149,9 +149,9 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
         settings = entry.runtime_data.settings
         await settings.async_edit_zone_policy({"alarm_lower_m": 1.0, "low_alarm_enabled": True}, _authorize)
-        group = await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(entry, tanks, switch)
         gid = group["id"]
-        # Uncommissioned outputs cannot arm; this one carries its proof.
+        # Saving stamps the output identity; the group arms from its binding.
         self.assertIsNotNone(group["output_identity"])
         await self.arm(entry, gid)
         self.assertTrue(self.group_view(entry, gid)["armed"])
@@ -177,25 +177,34 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertNotIn(gid, entry.runtime_data.auto._alarm_intents)
 
-    async def test_zone_group_arm_requires_commissioned_output(self):
+    async def test_zone_group_arm_requires_a_stamped_output_identity(self):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
         group = await self.create_group(entry, tanks, switch)
-        self.assertIsNone(group["output_identity"])
+        self.assertIsNotNone(group["output_identity"])
+        # A hand-edited legacy row without the stamp stays inert until the
+        # group is re-saved: arm fails closed instead of guessing. The runtime
+        # options image moves with the entry image, exactly like the writer.
+        runtime = entry.runtime_data
+        self.hass.config_entries.async_update_entry(entry, options=dict(entry.options) | {
+            ALARM_GROUPS: [{**group, "output_identity": None}]})
+        runtime.options = runtime.auto.options = entry.options
+        await self.settle()
+        self.assertFalse(self.group_view(entry, group["id"])["commissioned"])
         with self.assertRaises(SettingsError) as caught:
             await self.arm(entry, group["id"])
-        self.assertEqual(str(caught.exception), "auto_cutoff_required")
+        self.assertEqual(str(caught.exception), "auto_binding_invalid")
         self.assertEqual(self.calls, [])
 
     async def test_zone_group_edit_requires_off_and_is_blocked_while_armed(self):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
-        group = await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(entry, tanks, switch)
         gid = group["id"]
         # A changed binding requires the relay to be confirmed OFF.
         other = er.async_get(self.hass).async_get_or_create(
             "switch", "test_probe", "second_siren", suggested_object_id="second_siren")
         self.hass.states.async_set(other.entity_id, "on")
         form = await self.open_form(entry, "edit_alarm_group", gid)
-        result = await self.submit(form, **self.draft(tanks, other, confirm_alarm_cutoff=True))
+        result = await self.submit(form, **self.draft(tanks, other))
         self.assertEqual(result["type"], FlowResultType.FORM, result)
         self.assertIn("output", result["errors"], result)
         # While armed, neither a signature-changing edit nor a removal passes.
@@ -227,12 +236,12 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         foreign = uuid4().hex
         with self.assertRaises(SettingsError):
             await settings.async_edit_zone_alarm_group(None, {"name": "X", "members": [foreign],
-                "output_registry_id": switch.id, "max_runtime_seconds": 45}, identity, True, _authorize)
-        first = await self.create_group(entry, [tanks[0]], switch, confirm_alarm_cutoff=True)
+                "output_registry_id": switch.id, "max_runtime_seconds": 45}, identity, _authorize)
+        first = await self.create_group(entry, [tanks[0]], switch)
         # One relay serves exactly one group inside the zone.
         with self.assertRaises(SettingsError) as caught:
             await settings.async_edit_zone_alarm_group(None, {"name": "Y", "members": [tanks[1]],
-                "output_registry_id": switch.id, "max_runtime_seconds": 45}, identity, True, _authorize)
+                "output_registry_id": switch.id, "max_runtime_seconds": 45}, identity, _authorize)
         self.assertIn(str(caught.exception), ("invalid_format", "binding_conflict"))
         # A tank with its own dedicated alarm switch cannot join a group.
         alarm_switch = registry.async_get_or_create("switch", "test_probe", "tank_alarm",
@@ -249,13 +258,13 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
         registry = er.async_get(self.hass)
         identity = registry_identity(registry.async_get(switch.id))
-        await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        await self.create_group(entry, tanks, switch)
         peer = await self.setup_zone("East Zone")
         peer_tank = await self.add_tank(peer, "Tank E", sources[0].entity_id)
         with self.assertRaises(SettingsError) as caught:
             await peer.runtime_data.settings.async_edit_zone_alarm_group(None, {"name": "P",
                 "members": [peer_tank], "output_registry_id": switch.id, "max_runtime_seconds": 45},
-                identity, True, _authorize)
+                identity, _authorize)
         self.assertEqual(str(caught.exception), "binding_conflict")
         # A distinct relay is fine for the peer zone.
         other = registry.async_get_or_create("switch", "test_probe", "east_siren",
@@ -263,7 +272,7 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(other.entity_id, "off")
         await peer.runtime_data.settings.async_edit_zone_alarm_group(None, {"name": "P",
             "members": [peer_tank], "output_registry_id": other.id, "max_runtime_seconds": 45},
-            registry_identity(other), True, _authorize)
+            registry_identity(other), _authorize)
         self.assertIn(ALARM_GROUPS, peer.options)
         self.assertIn(ALARM_GROUPS, entry.options)
 
@@ -271,7 +280,7 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
         settings = entry.runtime_data.settings
         await settings.async_edit_zone_policy({"alarm_lower_m": 1.0, "low_alarm_enabled": True}, _authorize)
-        group = await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(entry, tanks, switch)
         gid = group["id"]
         await self.arm(entry, gid)
         self.level(sources[0], "0.8")
@@ -295,7 +304,7 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_corrupted_options_groups_fail_closed(self):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
-        await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        await self.create_group(entry, tanks, switch)
         self.hass.config_entries.async_update_entry(entry, options=dict(entry.options) | {
             ALARM_GROUPS: [{"garbage": True}],
         })
@@ -316,7 +325,7 @@ class ZoneAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         entry, tanks, sources, switch = await self.setup_zone_with_two_tanks()
         settings = entry.runtime_data.settings
         await settings.async_edit_zone_policy({"alarm_lower_m": 1.0, "low_alarm_enabled": True}, _authorize)
-        group = await self.create_group(entry, tanks, switch, confirm_alarm_cutoff=True)
+        group = await self.create_group(entry, tanks, switch)
         gid = group["id"]
         # The card's production WS path: the CAS adoption block degenerates to
         # a no-op for a zone entry (no CAS image), and the group's own

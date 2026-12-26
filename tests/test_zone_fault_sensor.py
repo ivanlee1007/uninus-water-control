@@ -91,7 +91,7 @@ class ZoneFaultSensorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hass.states.get(row.entity_id).state, "off")
 
         # Arm at a healthy level: no demand, and no false fault.
-        armed = await self.auto_request(entry, tank_id=ULID, enabled=True, cutoff_confirmed=True)
+        armed = await self.auto_request(entry, tank_id=ULID, enabled=True)
         self.assertTrue(armed["success"], armed)
         await self.settle()
         self.assertEqual(self.hass.states.get(output.entity_id).state, "off")

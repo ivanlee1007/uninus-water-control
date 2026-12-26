@@ -14,7 +14,6 @@ from .settings import MAX_ALARM_DELAY_SECONDS, PAIRS
 
 
 LEVEL_SENSOR = "level_sensor"
-_CUTOFF_ACK = {"refill": "confirm_device_cutoff", "alarm": "confirm_alarm_cutoff"}
 _ISOLATION_ACK = {role: f"confirm_old_{role}_isolated" for role in ROLES}
 ENTITY_FIELDS = {LEVEL_SENSOR: "sensor", "refill_switch": "switch", "alarm_switch": "switch"}
 _ZONE_ALARM_LEVELS = {"low": "alarm_lower_m", "high": "high_alarm_upper_m"}
@@ -165,8 +164,6 @@ class _BindingSuggestions:
 
     def __init__(self) -> None:
         self._shown: dict[str, tuple | None] = {}
-        self._cutoff_candidates: dict[str, tuple] = {}
-        self._cutoff_identities: set[tuple] = set()
 
     @staticmethod
     def _identity(registry: er.EntityRegistry, source: str) -> tuple | None:
@@ -188,23 +185,7 @@ class _BindingSuggestions:
                     # string are indistinguishable. Retain the first identity.
                     errors[field] = "level_source_changed" if field == LEVEL_SENSOR else "output_source_changed"
                     values[field] = (defaults or {}).get(field)
-                cutoff = _CUTOFF_ACK.get(field.removesuffix("_switch"))
-                if (selected and cutoff is not None and user_input.get(cutoff) is True
-                        and (current := self._identity(registry, selected)) is not None
-                        and (current not in self._cutoff_identities
-                             or self._cutoff_candidates.get(selected, current) != current)):
-                    errors[field] = "output_source_changed"
-                    values[field] = None
         return values, errors
-
-    def capture_cutoff_candidates(self, registry: er.EntityRegistry) -> None:
-        # Native EntitySelector candidates can include switches that were not a
-        # suggested default. A confirmation cannot follow an existing name to
-        # a different physical identity while the Options form is open.
-        for entity_id, row in registry.entities.items():
-            if row.domain == "switch":
-                identity = self._cutoff_candidates.setdefault(entity_id, tuple(registry_identity(row)))
-                self._cutoff_identities.add(identity)
 
     def capture(self, registry: er.EntityRegistry, values: dict) -> None:
         """Record what the form will show, after all submission checks."""

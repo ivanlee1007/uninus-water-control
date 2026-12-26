@@ -19,24 +19,14 @@ from homeassistant.helpers.storage import Store
 
 from .alarm_group import SharedAlarmDemand, SharedAlarmOutput, alarm_active, alarm_side_delay, alarm_thresholds
 from .manual import (
-    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, manual_binding, manual_rows, output_conflicts,
-    output_row, source_conflicts,
+    CLOSE_SECONDS, DEFAULT_SECONDS, ROLES, Binding, ManualRole, output_conflicts, output_row, source_conflicts,
 )
 from .settings import ALARM_GROUPS, BINDINGS, MAX_RUNTIME_SECONDS, REFILL_DELAY, SettingsError
 from .sensor import _threshold_level_metres
-from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, is_farm_entry, is_zone_entry, registry_identity
+from .inventory import DOMAIN, is_farm_entry, is_zone_entry, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
 _UNREAD = object()
-
-
-def refill_output(registry, zones, tank):
-    """Resolve only the tank's exact, exclusive, currently usable refill output."""
-    ident = tank.get('refill_switch_registry_id')
-    if (ident and (row := output_row(registry, ident)) is not None
-            and not output_conflicts(registry, zones, tank['id'], 'refill', row)):
-        return row
-    return None
 
 
 def _tanks(zones):
@@ -114,6 +104,9 @@ class AutoController:
                     for key, flags in policies.items())):
                 raise ValueError('invalid automatic output policy')
             output_ids = set()
+            # cutoff_confirmed is a retired key: Store images written before
+            # the cutoff-confirmation removal may still carry it. Tolerate and
+            # ignore it; nothing reads the value any more.
             for ident, record in data['tanks'].items():
                 if (type(ident) is not str or type(record) is not dict
                         or set(record) - {'cutoff_confirmed', 'shared_alarm_member'} != {'rows', 'dirty'}
@@ -163,8 +156,7 @@ class AutoController:
             self._disk_image = data
             for ident, record in self._image.items():
                 lease = self._claim(ident, record['rows'])
-                lease.tripped = (record['dirty'] or data['enrollment'] is not None
-                                 or (lease.rows[1] is not None and record.get('cutoff_confirmed') is not True))
+                lease.tripped = record['dirty'] or data['enrollment'] is not None
             for record in closures.values():
                 self._claim_closure(record)
         except (KeyError, TypeError, ValueError, OSError):
@@ -312,25 +304,6 @@ class AutoController:
             if not listeners and self._listeners.get(tank_id) is listeners:
                 self._listeners.pop(tank_id)
         return unsubscribe
-
-    def _requires_cutoff(self, tank, *, check_selection=True):
-        if tank is None or not self.policy(tank['id'])['refill']:
-            return False
-        if ((proof := tank.get(AUTO_REFILL_CUTOFF)) is not None
-                and (row := refill_output(self.registry, self.settings.zones, tank)) is not None
-                and proof == registry_identity(row)):
-            return False
-        ident = tank['id']
-        if check_selection and self._available:
-            # Older confirmations belong only to this exact retained selection.
-            record = self._image.get(ident)
-            lease = self._leases.get(ident)
-            if record and record.get('cutoff_confirmed') is True and lease and lease.binding_valid():
-                return False
-        role = self.manual.roles.get((ident, 'refill'))
-        saved = manual_rows(self.settings.manual).get(ident, {})
-        return not (role is not None and role.binding == manual_binding(tank, 'refill', saved.get('refill'))
-                    and role.output_safe() and role.source() is not None)
 
     def manual_start_allowed(self, role):
         return self._available and not self._group_claims(role.binding.output) and not any(
@@ -609,6 +582,15 @@ class AutoController:
         def notify():
             for member in group['members']:
                 self._publish(member)
+                if is_farm_entry(self.entry):
+                    # A farm group's live state must reach each member's own
+                    # zone entry too: the zone tank entity projects this group
+                    # cross-entry, and without this push its alarm_group
+                    # attributes stay stale until the next local event.
+                    peer = self._farm_peer_runtime(member)
+                    peer_auto = getattr(peer, 'auto', None) if peer is not None else None
+                    if peer_auto is not None:
+                        peer_auto._publish(member)
 
         owner.subscribe(notify)
         owner.activate()
@@ -732,8 +714,6 @@ class AutoController:
             if (observed and (observed['tanks'] or self._alarm_intents)
                     and observed['enrollment'] is not None):
                 raise SettingsError('readback_required')
-            if group['output_identity'] is None:
-                raise SettingsError('auto_cutoff_required')
             if not self._alarm_authorized(group):
                 raise SettingsError('auto_binding_invalid')
             if tank_id is not None and tank_id not in group['members']:
@@ -844,8 +824,7 @@ class AutoController:
                                         for name, row in zip(ROLES, lease.rows[1:], strict=True))]
                 if not any(flags.values()):
                     rows[0] = None
-                image = image | {ident: image[ident] | {'rows': rows, 'cutoff_confirmed': rows[1] is not None
-                                                        and image[ident].get('cutoff_confirmed') is True}}
+                image = image | {ident: image[ident] | {'rows': rows}}
                 closures = closures | self._closure_records(ident, lease.rows, removing)
             policies = self._policies | {ident: flags.copy()}
             await self._persist(image, enrollment, policies=policies, closures=closures, policy_cutover=True)
@@ -868,7 +847,6 @@ class AutoController:
             group = self._farm_group_view_for_tank(tank_id)
         return {'enabled': enabled,
                 'mode_confirmed': self._available and (enabled or (lease is None and not closing)),
-                'requires_cutoff': self._requires_cutoff(_tanks(self.settings.zones).get(tank_id)),
                 **{f'{name}_status': status for name, status in statuses.items()},
                 **({'alarm_group': group} if group is not None else {})}
 
@@ -965,7 +943,7 @@ class AutoController:
             owner.observe()
         return any(ident in self._closing for ident in pending)
 
-    async def async_set(self, tank_id, enabled, authorize, *, cutoff_confirmed=False):
+    async def async_set(self, tank_id, enabled, authorize):
         """Authorize just before durable cutover. Parent serializes against topology."""
         async with self._lock:
             if enabled and not self._available:
@@ -990,8 +968,6 @@ class AutoController:
                 if lease.suspended:
                     raise SettingsError('auto_off_unconfirmed')
                 await self._authorize(authorize)
-                if self._requires_cutoff(tank):
-                    raise SettingsError('auto_cutoff_required')
                 return self.view()
             rows = self._capture(tank_id, tank) if enabled else None
             await self._authorize(authorize, enabling=enabled)
@@ -999,19 +975,25 @@ class AutoController:
                 current = _tanks(self.settings.zones).get(tank_id)
                 if current is None or self._capture(tank_id, current) != rows:
                     raise SettingsError('auto_binding_invalid')
-                if self._requires_cutoff(current, check_selection=False) and cutoff_confirmed is not True:
-                    raise SettingsError('auto_cutoff_required')
                 output_ids = {row[0] for row in rows[1:] if row is not None}
+                # A stale reporting fault (the output went unknown and is now
+                # confirmed off) on this tank's settled, unowned role must not
+                # strand re-authorization. Actuation and binding faults still
+                # block, and a genuinely unhealthy output re-faults at once under
+                # the new lease's own observation.
+                for name in ROLES:
+                    role = self.manual.roles.get((tank_id, name))
+                    if (role is not None and role.closed and role.auto_owner is None
+                            and role.fault == "output_unknown"):
+                        role.fault = None
                 if any(role.binding.output in output_ids and (not role.closed or role.fault)
                        for role in self.manual.roles.values()):
                     raise SettingsError('auto_manual_active')
                 lease = self._claim(tank_id, rows)
                 lease.observe()
                 # Keep a conservatively owned lease even on ambiguous storage.
-                # A historical confirmation can only be consumed atomically by an
-                # authorized active record holding that same exact identity.
                 await self._persist(self._image | {tank_id: {
-                    'rows': rows, 'dirty': True, 'cutoff_confirmed': rows[1] is not None,
+                    'rows': rows, 'dirty': True,
                     **({'shared_alarm_member': True} if self._member_group(tank_id) and rows[0] else {})}}, None,
                     closures={ident: record for ident, record in self._closures.items() if ident not in output_ids})
                 await self._authorize(authorize)

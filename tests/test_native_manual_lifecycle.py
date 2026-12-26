@@ -60,17 +60,10 @@ class NativeManualLifecycleTest(unittest.IsolatedAsyncioTestCase):
             }],
             unique_id=None,
             data={"model": ZONE_ENTRY_MODEL},
-            options={
-                "manual": {
-                    "tank_id": TANK,
-                    "refill": {
-                        "output": self.output.id,
-                        "source": self.depth.id,
-                        "max_runtime_seconds": 60,
-                        "cutoff_confirmed": True,
-                    },
-                }
-            },
+            # No legacy options["manual"] row on purpose: the subentry binding
+            # alone must project the manual role — the binding itself is the
+            # authorization since the cutoff-confirmation removal.
+            options={},
         )
         await self.hass.config_entries.async_add(self.entry)
         await self.hass.async_block_till_done()

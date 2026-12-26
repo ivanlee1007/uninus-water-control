@@ -76,16 +76,12 @@
           "group_name": "Group name",
           "members": "Member tanks",
           "output": "Physical alarm switch",
-          "max_runtime_seconds": "Maximum continuous runtime (seconds)",
-          "confirm_alarm_cutoff": "I verified this exact alarm switch and its independent hardware cutoff"
-        },
-        "data_description": {
-          "confirm_alarm_cutoff": "Leave unchecked to save without new cutoff approval. Approval requires OFF feedback from this switch. The software runtime limit is not an independent hardware cutoff."
+          "max_runtime_seconds": "Maximum continuous runtime (seconds)"
         }
       },
       "confirm_remove_alarm_group": {
         "title": "Remove shared alarm group",
-        "description": "Remove {target} and its cutoff approval? Disarm the group and verify OFF first. The tanks and their alarm thresholds remain.",
+        "description": "Remove {target}? Disarm the group and verify OFF first. The tanks and their alarm thresholds remain.",
         "data": {
           "confirm_remove": "Confirm removal"
         }
@@ -120,7 +116,7 @@
       "invalid_format": "Enter a group name of up to 128 characters and a whole-number runtime within the allowed range.",
       "invalid_target": "Select a physical switch listed in this form.",
       "binding_conflict": "This physical switch is already assigned to a refill output, a dedicated alarm or another group.",
-      "manual_output_not_off": "Home Assistant must report OFF for this exact switch before you can save this binding or approve its cutoff.",
+      "manual_output_not_off": "Home Assistant must report OFF for this exact switch before you can save this binding.",
       "invalid_parameters": "Enter valid parameters. Refill lower must be below upper. New alarm thresholds must be between 0 and 5 m. Graph scale must be positive.",
       "low_alarm_enabled_requires_threshold": "Set a low-level threshold before enabling this alarm.",
       "high_alarm_enabled_requires_threshold": "Set a high-level threshold before enabling this alarm.",
@@ -139,9 +135,9 @@
       "protected_topology": "This change would conflict with a protected output or existing alarm group membership. Check shared alarm groups and remove the affected membership first if needed.",
       "configuration_changed": "The configuration changed while this form was open. Open Configure again and retry.",
       "auto_enabled": "An automatic output is still selected or not confirmed OFF. Switch the affected tanks to Manual or disarm the shared alarm group, then verify OFF before changing tank or zone settings.",
-      "manual_output_not_off": "A newly verified output has not reported OFF. Verify that it is safely off at the device and wait for Home Assistant to report OFF before submitting again.",
-      "auto_off_unconfirmed": "OFF feedback from the original output could not be confirmed. The policy may already be saved, but the output cannot start automatically. Check the equipment and its independent cutoff, then reopen this form to check the saved policy.",
-      "auto_policy_manual_required": "Switch this tank to manual and confirm its outputs are off before enabling another automatic output. Automatic refill still requires independent cutoff protection.",
+      "manual_output_not_off": "A newly bound output has not reported OFF. Verify that it is safely off at the device and wait for Home Assistant to report OFF before submitting again.",
+      "auto_off_unconfirmed": "OFF feedback from the original output could not be confirmed. The policy may already be saved, but the output cannot start automatically. Check the equipment, then reopen this form to check the saved policy.",
+      "auto_policy_manual_required": "Switch this tank to manual and confirm its outputs are off before enabling another automatic output.",
       "invalid_target": "The selected zone or tank does not exist."
     }
   },

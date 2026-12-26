@@ -11,7 +11,6 @@ from homeassistant.helpers.entity_registry import EntityRegistry
 DOMAIN = "uninus_water_control"
 TITLE = "Uninus Water Control"
 DISPLAY_SCALES = "display_scales_m"
-AUTO_REFILL_CUTOFF = "auto_refill_cutoff"
 DEVICE_MANUFACTURER = "UNiNUS"
 DEVICE_MODEL = "Water control"
 SUBENTRY_TYPE_TANK = "tank"
@@ -118,7 +117,6 @@ class Tank(TypedDict):
     alarm_switch: str | None
     refill_switch_registry_id: NotRequired[str]
     alarm_switch_registry_id: NotRequired[str]
-    auto_refill_cutoff: NotRequired[list[str | None]]
     thresholds: NotRequired[dict[str, float]]
     scale_max_m: NotRequired[float | None]
 
@@ -187,8 +185,6 @@ def tank_from_subentry(subentry) -> Tank:
             tank[field + "_registry_id"] = registry_id
     if isinstance(data.get("thresholds"), dict):
         tank["thresholds"] = dict(data["thresholds"])
-    if isinstance(data.get("auto_refill_cutoff"), list):
-        tank["auto_refill_cutoff"] = list(data["auto_refill_cutoff"])
     scale = data.get("scale_max_m")
     if (isinstance(scale, (int, float)) and not isinstance(scale, bool)
             and isfinite(scale) and scale > 0):

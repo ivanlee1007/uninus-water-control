@@ -147,7 +147,7 @@ function manualFrom(states) {
   const byTank = new Map();
   for (const [id, state] of Object.entries(states)) {
     const m = state?.attributes?.[MANUAL];
-    if (typeof m?.tank_id !== "string" || !/^[0-9a-f]{32}$/.test(m.tank_id) ||
+    if (!validInventoryId(m?.tank_id) ||
         !ROLES.includes(m.role) || !(m.action === "status" || ACTIONS.includes(m.action))) continue;
     if (!byTank.has(m.tank_id)) byTank.set(m.tank_id, new Map());
     const roles = byTank.get(m.tank_id);
@@ -425,7 +425,6 @@ const autoReport = (value) => typeof value === "string" && Object.hasOwn(AUTO_RE
 const AUTO_ERRORS = new Map([
   ["auto_binding_invalid", "請檢查水位來源與輸出綁定。"],
   ["auto_not_configured", "請先設定至少一種輸出及其門檻。"],
-  ["auto_cutoff_required", "請先確認設備具備獨立關斷保護。"],
   ["auto_enabled", "已有自動控制使用該輸出，請先停用並確認關閉。"],
   ["auto_manual_active", "請先結束手動操作並清除故障。"],
   ["auto_off_unconfirmed", "輸出尚未確認關閉。"],
@@ -483,7 +482,7 @@ function readAutoDto(value) {
   for (const row of value.tanks) {
     if (!matchesId(row?.id, SETTINGS_ID) || tanks.has(row.id) || !autoFrom(row) ||
         typeof row.refill_status !== "string" || typeof row.alarm_status !== "string" ||
-        ["requires_cutoff", "mode_confirmed"].some((key) => Object.hasOwn(row, key) && typeof row[key] !== "boolean")) {
+        (Object.hasOwn(row, "mode_confirmed") && typeof row.mode_confirmed !== "boolean")) {
       throw settingsError("invalid_readback");
     }
     tanks.set(row.id, row);

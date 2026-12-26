@@ -587,7 +587,7 @@ function manualFrom(states) {
   const byTank = new Map();
   for (const [id, state] of Object.entries(states)) {
     const m = state?.attributes?.[MANUAL];
-    if (typeof m?.tank_id !== "string" || !/^[0-9a-f]{32}$/.test(m.tank_id) ||
+    if (!validInventoryId(m?.tank_id) ||
         !ROLES.includes(m.role) || !(m.action === "status" || ACTIONS.includes(m.action))) continue;
     if (!byTank.has(m.tank_id)) byTank.set(m.tank_id, new Map());
     const roles = byTank.get(m.tank_id);
@@ -865,7 +865,6 @@ const autoReport = (value) => typeof value === "string" && Object.hasOwn(AUTO_RE
 const AUTO_ERRORS = new Map([
   ["auto_binding_invalid", "請檢查水位來源與輸出綁定。"],
   ["auto_not_configured", "請先設定至少一種輸出及其門檻。"],
-  ["auto_cutoff_required", "請先確認設備具備獨立關斷保護。"],
   ["auto_enabled", "已有自動控制使用該輸出，請先停用並確認關閉。"],
   ["auto_manual_active", "請先結束手動操作並清除故障。"],
   ["auto_off_unconfirmed", "輸出尚未確認關閉。"],
@@ -923,7 +922,7 @@ function readAutoDto(value) {
   for (const row of value.tanks) {
     if (!matchesId(row?.id, SETTINGS_ID) || tanks.has(row.id) || !autoFrom(row) ||
         typeof row.refill_status !== "string" || typeof row.alarm_status !== "string" ||
-        ["requires_cutoff", "mode_confirmed"].some((key) => Object.hasOwn(row, key) && typeof row[key] !== "boolean")) {
+        (Object.hasOwn(row, "mode_confirmed") && typeof row.mode_confirmed !== "boolean")) {
       throw settingsError("invalid_readback");
     }
     tanks.set(row.id, row);
@@ -1201,7 +1200,7 @@ class UninusWaterDashboard extends HTMLElement {
     const owner = this.#autoOwner;
     const projected = tanks.map(({ entity }) => {
       const mode = this.#autoProjection(entity);
-      return mode ? [mode.enabled, mode.mode_confirmed, mode.requires_cutoff] : null;
+      return mode ? [mode.enabled, mode.mode_confirmed] : null;
     });
     const signature = JSON.stringify(projected);
     if (!this.#autoFlight && !owner.error && !owner.errors.size && projected.some((value) => value !== null) &&
@@ -1305,10 +1304,8 @@ class UninusWaterDashboard extends HTMLElement {
       manualPolicy?.[role] !== false && ((binding && (!settledOff(binding.status) || binding.status.fault)) ||
         [...this.#flights.values()].some((flight) => flight.tankId === tank.id && flight.role === role) ||
         this.#startInterlocks.has(manualSlot({ tankId: tank.id, role }))));
-    const uncommissioned = saved && !saved.enabled && !unconfirmed &&
-      (saved.requires_cutoff === true || projection?.requires_cutoff === true);
     const canChange = !!saved && !pending && (!error || saved.enabled || unconfirmed) &&
-      (unconfirmed || saved.enabled || (!manualBusy && !uncommissioned));
+      (unconfirmed || saved.enabled || !manualBusy);
     const { autoMode, dip, autoStatus, autoFeedback, autoReload } = slot;
     autoMode.hidden = !owner && !mode && !denied;
     dip.hidden = !mode;
@@ -1331,8 +1328,7 @@ class UninusWaterDashboard extends HTMLElement {
     text(autoFeedback, pending && !pending.groupWrite && (pending.owner === owner && (!pending.id || pending.id === tank.id))
       ? pending.id ? "正在儲存自動模式…" : "正在讀取自動模式…"
       : error ?? (owner?.rows && !saved ? "無法取得此桶的自動設定。" : saved && !saved.enabled && manualBusy
-        ? "請先結束手動操作，再啟用自動模式。" : uncommissioned
-          ? "請在設備設定確認此桶的獨立關斷保護。" : ""));
+        ? "請先結束手動操作，再啟用自動模式。" : ""));
     slot.toggleAuto = () => {
       if (!canChange) return;
       const enable = !unconfirmed && !saved.enabled;
@@ -2436,12 +2432,12 @@ class UninusWaterDashboard extends HTMLElement {
         const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);
         const auto = this.#autoView(slot, tank, refillBinding, alarmBinding, shared);
         const refillPanel = slot.roles.get("refill");
-        const commissioned = refillPanel.key !== undefined;
+        const bound = refillPanel.key !== undefined;
         const autoRefill = auto?.refill_status;
         const manualPill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
           refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
             refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
-          commissioned ? "回報未知" : "未提供";
+          bound ? "回報未知" : "未提供";
         // Automatic-only bindings have no manual entity, but can still report
         // confirmed OFF, an in-flight command, or a fault. An unowned role may
         // still have genuine manual feedback, so preserve that fallback.
@@ -3465,7 +3461,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       const phase = Object.hasOwn(PHASE_LABEL, group.phase) ? PHASE_LABEL[group.phase] : "狀態未確認";
       const armed = group.armed === true ? "已啟用" : group.armed === false ? "已停用" : "啟用狀態未確認";
       const request = ["on", "off"].includes(group.requested) ? REPORT[group.requested] : "未確認";
-      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "未確認獨立關斷保護 · "}${phase} · 輸出請求：${request}`);
+      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "輸出綁定失效 · "}${phase} · 輸出請求：${request}`);
       text(panel.output, groupOutput(group));
       panel.fault.hidden = !group.fault;
       text(panel.fault, group.fault ? `故障：${Object.hasOwn(FAULT_TEXT, group.fault) ? FAULT_TEXT[group.fault] : "未知"}` : "");

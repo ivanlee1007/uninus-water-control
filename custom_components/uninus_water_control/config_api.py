@@ -115,8 +115,7 @@ async def _dispatch_auto(hass, connection, msg):
                 await authorize_owner()
                 await runtime.settings.async_use(data)
             if "enabled" in msg:
-                await runtime.auto.async_set(msg["tank_id"], msg["enabled"], authorize_owner,
-                                             cutoff_confirmed=msg.get("cutoff_confirmed", False))
+                await runtime.auto.async_set(msg["tank_id"], msg["enabled"], authorize_owner)
                 history = getattr(runtime, "history", None)
                 if history is not None:
                     history.record(
@@ -170,8 +169,7 @@ async def get_auto(hass, connection, msg):
 
 
 @ws.websocket_command({vol.Required("type"): f"{DOMAIN}/auto/set", **_AUTO_BASE,
-                       vol.Required("tank_id"): _tank_ident, vol.Required("enabled"): bool,
-                       vol.Optional("cutoff_confirmed"): bool})
+                       vol.Required("tank_id"): _tank_ident, vol.Required("enabled"): bool})
 @ws.require_admin
 @ws.async_response
 async def set_auto(hass, connection, msg):

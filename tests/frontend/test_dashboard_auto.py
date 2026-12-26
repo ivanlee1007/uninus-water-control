@@ -62,25 +62,47 @@ def test_water_tank_uses_compact_top_switch_and_fan_action_icons(browser_page):
     expect(tile.get_by_role('button', name='解除故障鎖定')).to_have_count(0)
 
 
-def test_uncommissioned_dip_never_opens_dialog_or_sends_cutoff_proof(browser_page):
+def test_dip_ignores_the_retired_cutoff_field_and_sends_no_proof(browser_page):
+    """The removed requires_cutoff field must not gate the DIP or reach the wire."""
     page = browser_page
     page.evaluate(SETUP)
     page.evaluate(AUTO)
-    page.evaluate('() => { autoRows[0].requires_cutoff = true; publish(); }')
-    switch = dip(page, '試驗桶')
-    expect(switch).to_be_disabled()
-    switch.dispatch_event('click')
-    assert page.evaluate("wire.filter(m => m.type.endsWith('/auto/set'))") == []
-    expect(switch).not_to_be_checked()
     page.evaluate("""() => {
-       autoRows[0].requires_cutoff = false;
-       hass.states['sensor.p1'].attributes.uninus_water_auto.requires_cutoff = false;
+       autoRows[0].requires_cutoff = true;
+       hass.states['sensor.p1'].attributes.uninus_water_auto.requires_cutoff = true;
        publish();
     }""")
+    switch = dip(page, '試驗桶')
+    expect(switch).to_be_enabled()
     switch.click()
     assert page.evaluate("!('cutoff_confirmed' in wire.at(-1))")
     page.evaluate("finishAuto('success')")
     expect(switch).to_be_checked()
+
+
+def test_manual_bindings_accept_ulid_tank_ids(browser_page):
+    """Zone installs carry ULID tank ids; the manual projection must bind them
+    (regression: the 32-hex-only filter dropped every ULID manual claim)."""
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(AUTO)
+    page.evaluate("""() => {
+       const ulid = '01M9FHCFDA3Y26NRXJHQDQCQ0P';
+       hass.states['sensor.p1'].attributes.uninus_water_dashboard.tank.id = ulid;
+       for (const action of ['status', 'start', 'stop']) {
+           const entity_id = `${action === 'status' ? 'sensor' : 'button'}.ulid_${action}`;
+           hass.states[entity_id] = {entity_id, state: action === 'status' ? 'idle' : 'unknown',
+               attributes: {uninus_water_manual: {version: 1, tank_id: ulid, role: 'refill', action,
+                   ...(action === 'status' ? {phase: 'idle', requested: 'off', actual: 'off',
+                       pending_on: false, pending_off: false, fault: null,
+                       max_runtime_seconds: 60, can_start: true} : {})}}};
+       }
+       publish();
+    }""")
+    details(page)
+    tile = page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
+    expect(tile.get_by_text('補水輸出：關', exact=True)).to_be_visible()
+    expect(tile.get_by_text('狀態：待命', exact=True)).to_be_visible()
 
 
 def test_unconfirmed_mode_never_claims_auto_or_manual(browser_page):
@@ -311,7 +333,7 @@ ROLE_INTERLOCKS = """() => {
     const attrs = hass.states['sensor.p1'].attributes;
     const mode = attrs.uninus_water_auto;
     window.setMode = (enabled, refill, alarm) => {
-        const reports = {enabled, mode_confirmed:true, requires_cutoff:false,
+        const reports = {enabled, mode_confirmed:true,
             refill_status:enabled ? (refill === false ? 'not_configured' : 'off') : 'disabled',
             alarm_status:enabled ? (alarm === false ? 'not_configured' : 'off') : 'disabled'};
         Object.assign(mode, reports);

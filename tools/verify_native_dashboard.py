@@ -97,7 +97,7 @@ async def native_commission(hass, entry):
     result = await manager.async_configure(form["flow_id"], {
         "tank_name": "一號水桶", "level_sensor": "sensor.test_depth_1",
         "refill_switch": OUTPUTS["refill"], "alarm_switch": OUTPUTS["alarm"],
-        "commission_alarm": True, "confirm_alarm_cutoff": True, "confirm_device_cutoff": True,
+        "commission_alarm": True,
     })
     assert result["type"] == FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
@@ -110,7 +110,7 @@ async def native_commission(hass, entry):
         **{
             role: {"output": registry.async_get(entity_id).id,
                    "source": registry.async_get("sensor.test_depth_1").id if role == "refill" else None,
-                   "cutoff_confirmed": True, "max_runtime_seconds": 60,
+                   "max_runtime_seconds": 60,
                    "output_identity": registry_identity(registry.async_get(entity_id))}
             for role, entity_id in OUTPUTS.items()
         },
@@ -597,12 +597,6 @@ async def verify_inset(page, shell, hass, entry, outputs, calls, reference, scre
     for refill, alarm, label in [(False, True, "僅告警"), (False, False, "僅監測"),
                                  (True, True, "補水＋告警"), (True, False, "僅補水")]:
         await configure_tank("tank_auto_policy", {"auto_refill_enabled": refill, "auto_alarm_enabled": alarm})
-        if refill and alarm:
-            assert entry.runtime_data.auto.snapshot(ident)["requires_cutoff"]
-            await expect(dip).to_be_disabled()
-            await configure_tank("auto_refill_cutoff", {"confirm_device_cutoff": True})
-            await native_login(page, page.url)
-        assert not entry.runtime_data.auto.snapshot(ident)["requires_cutoff"]
         # An unchecked DIP in an intermediate unconfirmed frame retries OFF,
         # not ON. Wait for the confirmed native Manual label before clicking.
         await expect(dip).to_have_text("手動")

@@ -305,8 +305,7 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
                 draft = {"name": name, "members": selected, "output_registry_id": output,
                          "max_runtime_seconds": int(seconds)}
                 try:
-                    await self._save_alarm_group(settings, draft, self._alarm_output_choices[output][1],
-                                                 user_input.get("confirm_alarm_cutoff") is True)
+                    await self._save_alarm_group(settings, draft, self._alarm_output_choices[output][1])
                 except SettingsError as err:
                     errors["output"] = str(err)
                 else:
@@ -328,22 +327,21 @@ class WaterControlOptionsFlow(OptionsFlowWithReload):
             required("output"): select({ident: label for ident, (label, _) in self._alarm_output_choices.items()}),
             required("max_runtime_seconds"): NumberSelector({"min": 1, "max": MAX_RUNTIME_SECONDS["alarm"],
                                                                "step": 1, "mode": "box", "unit_of_measurement": "s"}),
-            vol.Optional("confirm_alarm_cutoff", default=False): BooleanSelector(),
         }), errors=errors)
 
-    async def _save_alarm_group(self, settings, draft, expected_identity=None, confirm=False):
+    async def _save_alarm_group(self, settings, draft, expected_identity=None):
         try:
             if is_zone_entry(self._entry):
                 # Zone entries persist groups in native Options; the writer
                 # carries the same physical safety checks without the CAS gate.
                 await asyncio.shield(self.hass.async_create_task(settings.async_edit_zone_alarm_group(
-                    self._alarm_group_id, draft, expected_identity, confirm, self._authorize_parameters),
+                    self._alarm_group_id, draft, expected_identity, self._authorize_parameters),
                     "water shared alarm group edit"))
             elif is_farm_entry(self._entry):
                 # Farm entries persist cross-zone groups in native Options; the
                 # writer layers D3/D4 exclusivity on the zone safety checks.
                 await asyncio.shield(self.hass.async_create_task(settings.async_edit_farm_alarm_group(
-                    self._alarm_group_id, draft, expected_identity, confirm, self._authorize_parameters),
+                    self._alarm_group_id, draft, expected_identity, self._authorize_parameters),
                     "water farm alarm group edit"))
         except SettingsError as err:
             reason = str(err)

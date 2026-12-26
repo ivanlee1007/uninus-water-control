@@ -106,7 +106,7 @@ class ZoneAutoUlidTest(unittest.IsolatedAsyncioTestCase):
         self.set_depth(source.entity_id, "0.4", "m")
         await self.settle()
 
-        armed = await self.auto_request(entry, tank_id=ULID, enabled=True, cutoff_confirmed=True)
+        armed = await self.auto_request(entry, tank_id=ULID, enabled=True)
         self.assertTrue(armed["success"], armed)
         row = next(t for t in armed["result"]["tanks"] if t["id"] == ULID)
         self.assertIs(row["enabled"], True)

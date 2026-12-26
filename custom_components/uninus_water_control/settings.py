@@ -616,22 +616,6 @@ class Settings:
                     or not automatic.manual_reload_safe()):
                 raise SettingsError("auto_enabled")
 
-    def require_new_manual_outputs_off(self, zones, manual):
-        """Do not acquire new physical output ownership while its feedback is ON or unknown."""
-        from .manual import manual_bindings, output_row
-
-        registry = er.async_get(self.hass)
-        previous = manual_bindings(self.zones, self.manual)
-        for key, binding in manual_bindings(zones, manual).items():
-            if ((prior := previous.get(key)) is not None and prior.output == binding.output
-                    and prior.output_identity == binding.output_identity):
-                continue
-            output = output_row(registry, binding.output)
-            if (output is None or (binding.output_identity is not None
-                                   and tuple(registry_identity(output)) != binding.output_identity)
-                    or (feedback := self.hass.states.get(output.entity_id)) is None or feedback.state != STATE_OFF):
-                raise SettingsError("manual_output_not_off")
-
     async def async_edit_zone_policy(self, edit, authorize):
         """Commit one zone-policy edit to native Options (zone entries only).
 
@@ -741,14 +725,15 @@ class Settings:
         await async_reconcile_settings(self.hass, self.entry, self)
         return self.view()
 
-    async def async_edit_zone_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, authorize):
+    async def async_edit_zone_alarm_group(self, group_id, draft, expected_identity, authorize):
         """Save one zone alarm group into native Options; members stay inside this zone.
 
         The zone twin of the CAS-gated group writer: no Store read, generation
         or integrity gate (Options are the store), but every physical safety
-        check stays — exact output identity, confirmed OFF for a new or
-        changed binding, members bound to this zone's tanks without a
-        dedicated alarm switch, and no relay reuse inside or across entries.
+        check stays — the saved binding always carries its exact output
+        identity, a new or changed binding is admitted only from a confirmed
+        OFF, members stay bound to this zone's tanks without a dedicated
+        alarm switch, and no relay is reused inside or across entries.
         """
         from .manual import output_row
 
@@ -777,16 +762,16 @@ class Settings:
                 row = output_row(registry, draft["output_registry_id"])
                 if row is None or registry_identity(row) != expected_identity:
                     raise SettingsError("configuration_changed")
-                proof = previous.get("output_identity")
-                if proof != expected_identity:
-                    proof = None
-                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
+                # Saving always stamps the exact output identity: the binding
+                # itself is the authorization now. A new or changed binding,
+                # or a legacy row that was never stamped, may only take
+                # ownership from a confirmed OFF.
+                if previous.get("output_registry_id") != row.id or previous.get("output_identity") is None:
                     if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
                         raise SettingsError("manual_output_not_off")
-                if confirm_cutoff is True:
-                    proof = registry_identity(row)
                 ident = group_id or uuid4().hex
-                candidate = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
+                candidate = {**draft, "id": ident, "output": row.entity_id,
+                             "output_identity": registry_identity(row)}
                 tanks = {tank["id"]: tank for zone in self.zones for tank in zone["tanks"]}
                 _validate_zone_alarm_groups([row for key, row in groups.items() if key != ident] + [candidate],
                                             tanks)
@@ -834,17 +819,18 @@ class Settings:
                 continue
             peer_auto.reconcile()
 
-    async def async_edit_farm_alarm_group(self, group_id, draft, expected_identity, confirm_cutoff, authorize):
+    async def async_edit_farm_alarm_group(self, group_id, draft, expected_identity, authorize):
         """Save one farm alarm group into native Options; members span zones.
 
         Farm twin of :meth:`async_edit_zone_alarm_group`: no CAS gate (Options
-        are the store), but every physical safety check stays — exact output
-        identity, confirmed OFF for a new or changed binding, members bound to
-        zone tanks without a dedicated alarm switch, and no relay reuse inside
-        or across entries. The cross-zone rules layer on top: a member may
-        belong to no other entry's group (D3) and the output stays exclusive
-        against every peer (D4). The runtime keeps the group inert until the
-        farm engine lands, so this only persists validated Options.
+        are the store), but every physical safety check stays — the saved
+        binding always carries its exact output identity, a new or changed
+        binding is admitted only from a confirmed OFF, members stay bound to
+        zone tanks without a dedicated alarm switch, and no relay is reused
+        inside or across entries. The cross-zone rules layer on top: a member
+        may belong to no other entry's group (D3) and the output stays
+        exclusive against every peer (D4). The runtime keeps the group inert
+        until the farm engine lands, so this only persists validated Options.
         """
         from .manual import output_row
 
@@ -873,16 +859,16 @@ class Settings:
                 row = output_row(registry, draft["output_registry_id"])
                 if row is None or registry_identity(row) != expected_identity:
                     raise SettingsError("configuration_changed")
-                proof = previous.get("output_identity")
-                if proof != expected_identity:
-                    proof = None
-                if confirm_cutoff is True or previous.get("output_registry_id") != row.id:
+                # Saving always stamps the exact output identity: the binding
+                # itself is the authorization now. A new or changed binding,
+                # or a legacy row that was never stamped, may only take
+                # ownership from a confirmed OFF.
+                if previous.get("output_registry_id") != row.id or previous.get("output_identity") is None:
                     if (feedback := self.hass.states.get(row.entity_id)) is None or feedback.state != STATE_OFF:
                         raise SettingsError("manual_output_not_off")
-                if confirm_cutoff is True:
-                    proof = registry_identity(row)
                 ident = group_id or uuid4().hex
-                candidate = {**draft, "id": ident, "output": row.entity_id, "output_identity": proof}
+                candidate = {**draft, "id": ident, "output": row.entity_id,
+                             "output_identity": registry_identity(row)}
                 tanks = _farm_zone_tanks(self.hass)
                 _validate_farm_alarm_groups([row for key, row in groups.items() if key != ident] + [candidate],
                                              tanks)

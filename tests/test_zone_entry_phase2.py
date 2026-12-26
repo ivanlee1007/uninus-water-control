@@ -285,7 +285,7 @@ class TestOptionsZonePolicyRows(unittest.TestCase):
 
 
 class TestTankRecordCarries(unittest.TestCase):
-    def test_scale_and_cutoff_survive_subentry_data(self):
+    def test_scale_survives_subentry_data(self):
         class _Sub:
             subentry_id = "sub-1"
             title = "Tank"
@@ -294,7 +294,8 @@ class TestTankRecordCarries(unittest.TestCase):
 
         tank = tank_from_subentry(_Sub())
         self.assertEqual(tank["scale_max_m"], 3.0)
-        self.assertEqual(tank["auto_refill_cutoff"][0], "id")
+        # The retired cutoff key in legacy subentry data is ignored, not carried.
+        self.assertNotIn("auto_refill_cutoff", tank)
 
     def test_invalid_scale_is_dropped(self):
         class _Sub:

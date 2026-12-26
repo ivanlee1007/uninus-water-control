@@ -83,13 +83,13 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(peer_output.entity_id, 'off')
         self.hass.states.async_set(self.refill.entity_id, 'on')
         self.settings.manual = {'by_tank': {
-            ident: {'refill': {'source': source.id, 'output': output.id, 'cutoff_confirmed': True,
+            ident: {'refill': {'source': source.id, 'output': output.id,
                               'output_identity': registry_identity(output), 'max_runtime_seconds': 60}}
             for ident, source, output in ((self.ident, self.probe, self.refill), (peer['id'], peer_source, peer_output))
         }}
         await self.auto.store.async_save({'entry_id': self.entry.entry_id, 'enrollment': None, 'tanks': {
             self.ident: {'rows': [registry_identity(old_source), registry_identity(self.refill), None],
-                         'dirty': True, 'cutoff_confirmed': True},
+                         'dirty': True},
         }})
         entered, release = asyncio.Event(), asyncio.Event()
         calls = []
@@ -145,17 +145,16 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         pass
 
     async def enable(self, enabled=True):
-        return await self.auto.async_set(self.ident, enabled, self.authorize, cutoff_confirmed=enabled)
+        return await self.auto.async_set(self.ident, enabled, self.authorize)
 
     async def set_roles(self, refill, alarm):
         await self.auto.async_policy(self.ident, self.auto.policy(self.ident),
                                      dict(refill=refill, alarm=alarm), self.authorize)
 
-    async def test_disabled_refill_is_not_owned_and_needs_no_cutoff(self):
+    async def test_disabled_refill_is_not_owned(self):
         self.policy['alarm'] = [1, 0]
         await self.initialize()
         await self.set_roles(False, True)
-        self.assertFalse(self.auto.snapshot(self.ident)['requires_cutoff'])
         self.level('0.2')
         await self.auto.async_set(self.ident, True, self.authorize)
         await self.status(alarm_status='on')
@@ -190,7 +189,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_policy_off_timeout_keeps_peer_and_shared_manual_fault(self):
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
-                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+                                'source': self.probe.id, 'max_runtime_seconds': 15}}
         self.policy['alarm'] = [1, 0]
         self.level('0.4')
         await self.initialize()
@@ -221,7 +220,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_contradictory_policy_store_never_resumes_disabled_output(self):
         await self.initialize(activate=False)
         await self.auto.store.async_save({'entry_id': self.entry.entry_id, 'enrollment': None, 'tanks': {
-            self.ident: {'rows': self.auto._capture(self.ident, self.tank), 'dirty': False, 'cutoff_confirmed': True}},
+            self.ident: {'rows': self.auto._capture(self.ident, self.tank), 'dirty': False}},
             'policies': {self.ident: {'refill': False, 'alarm': True}}})
         self.level('0.4')
         await self.initialize()
@@ -589,7 +588,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_alarm_policy_does_not_take_a_running_manual_refill(self):
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
-                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+                                'source': self.probe.id, 'max_runtime_seconds': 15}}
         self.policy['alarm'] = [1, 0]
         self.level('0.4')
         await self.initialize()
@@ -684,10 +683,9 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_stop_parks_auto_until_disable_enable(self):
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
-                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+                                'source': self.probe.id, 'max_runtime_seconds': 15}}
         await self.initialize()
         self.level('0.3')
-        self.assertIs(self.auto.snapshot(self.ident)['requires_cutoff'], False)
         await self.auto.async_set(self.ident, True, self.authorize)
         await self.next_call(self.refill, 'on')
         manual_role = self.manual.roles[(self.ident, 'refill')]
@@ -704,7 +702,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_running_manual_request_is_not_transferred(self):
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
-                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+                                'source': self.probe.id, 'max_runtime_seconds': 15}}
         await self.initialize()
         manual_role = self.manual.roles[(self.ident, 'refill')]
         manual_role.start(Context())
@@ -715,38 +713,40 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         manual_role.stop(context=Context())
         await self.next_call(self.refill, 'off')
 
-    async def test_manual_cutoff_does_not_transfer_to_another_source(self):
+    async def test_rebound_source_rejects_the_stale_saved_row(self):
+        """A saved row for the old source is ignored; the live binding governs."""
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
-                                'source': self.probe.id, 'max_runtime_seconds': 15, 'cutoff_confirmed': True}}
+                                'source': self.probe.id, 'max_runtime_seconds': 15}}
         replacement = self.registry.async_get_or_create('sensor', 'test_probe', 'new_source')
         self.tank['level_sensor_registry_id'] = replacement.id
         self.tank['level_sensor'] = replacement.entity_id
         await self.initialize()
-        self.assertIs(self.auto.snapshot(self.ident)['requires_cutoff'], True)
-        with self.assertRaisesRegex(SettingsError, 'auto_cutoff_required'):
-            await self.auto.async_set(self.ident, True, self.authorize)
-        self.assertEqual(self.effects, [])
+        role = self.manual.roles[(self.ident, 'refill')]
+        self.assertEqual(role.binding.source, replacement.id)
+        self.assertEqual(role.binding.seconds, 60)
+        self.hass.states.async_set(replacement.entity_id, '0.4', {'unit_of_measurement': 'm'})
+        await self.auto.async_set(self.ident, True, self.authorize)
+        await self.next_call(self.refill, 'on')
 
-    async def test_alarm_only_tank_needs_no_refill_cutoff(self):
+    async def test_alarm_only_tank_enables_without_refill(self):
         self.tank.pop('refill_switch')
         self.tank.pop('refill_switch_registry_id')
         self.policy['alarm'] = [1, 0]
         await self.initialize()
-        self.assertIs(self.auto.snapshot(self.ident)['requires_cutoff'], False)
         await self.auto.async_set(self.ident, True, self.authorize)
         self.level('0.5')
         await self.next_call(self.alarm, 'on')
 
-    async def test_legacy_refill_record_without_cutoff_does_not_rearm(self):
+    async def test_legacy_clean_record_rearms_like_any_clean_record(self):
+        """The retired cutoff gate no longer parks a clean legacy record."""
         await self.initialize(activate=False)
         await self.auto.store.async_save({'entry_id': self.entry.entry_id, 'enrollment': None, 'tanks': {
             self.ident: {'rows': self.auto._capture(self.ident, self.tank), 'dirty': False},
         }})
         self.level('0.25')
         await self.initialize()
-        await self.status(enabled=True, requires_cutoff=True, refill_status='rearm_required')
-        await self.hass.async_block_till_done()
-        self.assertEqual(self.effects, [])
+        await self.next_call(self.refill, 'on')
+        self.assertTrue(self.auto.snapshot(self.ident)['enabled'])
 
     async def test_new_enable_cannot_rebind_another_tanks_old_enrollment(self):
         await self.initialize(activate=False)
@@ -758,7 +758,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         rows[2] = [old_alarm.id, 'switch', old_alarm.platform, old_alarm.config_entry_id,
                    old_alarm.device_id, old_alarm.unique_id]
         previous = {'entry_id': self.entry.entry_id, 'enrollment': 'old', 'tanks': {
-            retired: {'rows': rows, 'dirty': False, 'cutoff_confirmed': False},
+            retired: {'rows': rows, 'dirty': False},
         }}
         await self.auto.store.async_save(previous)
         await self.initialize()
@@ -796,9 +796,11 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_limit_stays_parked_after_clean_restart(self):
         self.level('0.25')
-        await self.initialize()
-        with patch('custom_components.uninus_water_control.auto.DEFAULT_SECONDS', 0.05):
-            await self.enable()
+        # The runtime cap lives on the projected manual binding now, so the
+        # short limit is patched where the role is constructed.
+        with patch('custom_components.uninus_water_control.manual.DEFAULT_SECONDS', 0.05):
+            await self.initialize()
+        await self.enable()
         await self.next_call(self.refill, 'on')
         await self.next_call(self.refill, 'off')
         await self.status(refill_status='runtime_limit')
@@ -891,7 +893,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         # would otherwise queue its ON call ahead of it.
         self.level('0.5')
         await self.next_call(self.refill, 'on')
-        await self.auto.async_set(other['id'], True, self.authorize, cutoff_confirmed=True)
+        await self.auto.async_set(other['id'], True, self.authorize)
         self.assertEqual(self.auto.snapshot(other['id'])['alarm_status'], 'not_configured')
         self.hass.states.async_set(probe.entity_id, '0.5', {'unit_of_measurement': 'm'})
         await self.next_call(refill, 'on')

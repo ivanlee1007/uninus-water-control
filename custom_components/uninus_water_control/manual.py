@@ -13,8 +13,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_state_report_event
 
-from .inventory import AUTO_REFILL_CUTOFF, DOMAIN, registry_identity
-from .settings import MAX_RUNTIME_SECONDS, _valid_output_identity
+from .inventory import DOMAIN, registry_identity
+from .settings import MAX_RUNTIME_SECONDS
 from .sensor import _level_metres
 
 if TYPE_CHECKING:
@@ -39,7 +39,11 @@ VIRTUAL_OUTPUTS = {DOMAIN, "group", "template", "switch_as_x"}
 
 @dataclass(frozen=True)
 class Binding:
-    """Exact registry identities authorized by commissioning."""
+    """One tank role's fixed output binding and runtime cap.
+
+    ``output_identity`` is an optional exact-registry drift fence; the
+    resolved binding itself is the authorization.
+    """
 
     output: str
     source: str | None
@@ -89,32 +93,25 @@ def source_conflicts(zones: list, tank_id: str, row) -> bool:
 
 
 def manual_binding(tank, role, saved):
-    """Project only verified fixed targets; a passive switch binding is not proof."""
+    """Project the tank's bound switch; the verified binding is the proof.
+
+    A legacy saved row may refine the runtime cap and carry an exact
+    output-identity fence. A row that no longer matches the live binding is
+    ignored instead of blocking the projection: rebinding a switch never
+    demands a new confirmation.
+    """
     output = tank.get(f"{role}_switch_registry_id")
     source = tank.get("level_sensor_registry_id") if role == "refill" else None
     if not isinstance(output, str) or (role == "refill" and not isinstance(source, str)):
         return None
-    if saved is not None:
-        if (not isinstance(saved, Mapping) or saved.get("output") != output
-                or saved.get("source") != source or saved.get("cutoff_confirmed") is not True
-                or type(seconds := saved.get("max_runtime_seconds")) is not int
-                or not 1 <= seconds <= MAX_RUNTIME_SECONDS[role]):
-            return None
-        proof = saved.get("output_identity")
-        if "output_identity" not in saved:
-            # The legacy row still supplies the cap, but must not weaken an
-            # existing exact cutoff proof for that same physical output.
-            cutoff = tank.get(AUTO_REFILL_CUTOFF) if role == "refill" else None
-            if not _valid_output_identity(cutoff, output):
-                return Binding(output, source, seconds)  # Grandfathered Registry IDs.
-            proof = cutoff
-    elif role == "refill":
-        proof, seconds = tank.get(AUTO_REFILL_CUTOFF), DEFAULT_SECONDS
-    else:
-        return None
-    if type(proof) is list and len(proof) == 6 and proof[0] == output and proof[1] == "switch":
-        return Binding(output, source, seconds, tuple(proof))
-    return None
+    if isinstance(saved, Mapping) and saved.get("output") == output and saved.get("source") == source:
+        seconds = saved.get("max_runtime_seconds")
+        if type(seconds) is int and 1 <= seconds <= MAX_RUNTIME_SECONDS[role]:
+            proof = saved.get("output_identity")
+            if type(proof) is list and len(proof) == 6 and proof[0] == output and proof[1] == "switch":
+                return Binding(output, source, seconds, tuple(proof))
+            return Binding(output, source, seconds)
+    return Binding(output, source, DEFAULT_SECONDS)
 
 
 def manual_rows(manual):

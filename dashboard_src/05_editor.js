@@ -549,7 +549,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
       const phase = Object.hasOwn(PHASE_LABEL, group.phase) ? PHASE_LABEL[group.phase] : "狀態未確認";
       const armed = group.armed === true ? "已啟用" : group.armed === false ? "已停用" : "啟用狀態未確認";
       const request = ["on", "off"].includes(group.requested) ? REPORT[group.requested] : "未確認";
-      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "未確認獨立關斷保護 · "}${phase} · 輸出請求：${request}`);
+      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "輸出綁定失效 · "}${phase} · 輸出請求：${request}`);
       text(panel.output, groupOutput(group));
       panel.fault.hidden = !group.fault;
       text(panel.fault, group.fault ? `故障：${Object.hasOwn(FAULT_TEXT, group.fault) ? FAULT_TEXT[group.fault] : "未知"}` : "");

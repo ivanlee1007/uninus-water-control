@@ -256,7 +256,7 @@ class UninusWaterDashboard extends HTMLElement {
     const owner = this.#autoOwner;
     const projected = tanks.map(({ entity }) => {
       const mode = this.#autoProjection(entity);
-      return mode ? [mode.enabled, mode.mode_confirmed, mode.requires_cutoff] : null;
+      return mode ? [mode.enabled, mode.mode_confirmed] : null;
     });
     const signature = JSON.stringify(projected);
     if (!this.#autoFlight && !owner.error && !owner.errors.size && projected.some((value) => value !== null) &&
@@ -360,10 +360,8 @@ class UninusWaterDashboard extends HTMLElement {
       manualPolicy?.[role] !== false && ((binding && (!settledOff(binding.status) || binding.status.fault)) ||
         [...this.#flights.values()].some((flight) => flight.tankId === tank.id && flight.role === role) ||
         this.#startInterlocks.has(manualSlot({ tankId: tank.id, role }))));
-    const uncommissioned = saved && !saved.enabled && !unconfirmed &&
-      (saved.requires_cutoff === true || projection?.requires_cutoff === true);
     const canChange = !!saved && !pending && (!error || saved.enabled || unconfirmed) &&
-      (unconfirmed || saved.enabled || (!manualBusy && !uncommissioned));
+      (unconfirmed || saved.enabled || !manualBusy);
     const { autoMode, dip, autoStatus, autoFeedback, autoReload } = slot;
     autoMode.hidden = !owner && !mode && !denied;
     dip.hidden = !mode;
@@ -386,8 +384,7 @@ class UninusWaterDashboard extends HTMLElement {
     text(autoFeedback, pending && !pending.groupWrite && (pending.owner === owner && (!pending.id || pending.id === tank.id))
       ? pending.id ? "正在儲存自動模式…" : "正在讀取自動模式…"
       : error ?? (owner?.rows && !saved ? "無法取得此桶的自動設定。" : saved && !saved.enabled && manualBusy
-        ? "請先結束手動操作，再啟用自動模式。" : uncommissioned
-          ? "請在設備設定確認此桶的獨立關斷保護。" : ""));
+        ? "請先結束手動操作，再啟用自動模式。" : ""));
     slot.toggleAuto = () => {
       if (!canChange) return;
       const enable = !unconfirmed && !saved.enabled;
@@ -1491,12 +1488,12 @@ class UninusWaterDashboard extends HTMLElement {
         const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);
         const auto = this.#autoView(slot, tank, refillBinding, alarmBinding, shared);
         const refillPanel = slot.roles.get("refill");
-        const commissioned = refillPanel.key !== undefined;
+        const bound = refillPanel.key !== undefined;
         const autoRefill = auto?.refill_status;
         const manualPill = refill ? refill.phase === "running" && refill.actual === "on" ? "補水中" :
           refill.phase === "idle" && refill.actual === "unknown" ? "輸出未知" :
             refill.phase === "idle" && refillPanel.startWait ? "等候回報" : PHASE_LABEL[refill.phase] :
-          commissioned ? "回報未知" : "未提供";
+          bound ? "回報未知" : "未提供";
         // Automatic-only bindings have no manual entity, but can still report
         // confirmed OFF, an in-flight command, or a fault. An unowned role may
         // still have genuine manual feedback, so preserve that fallback.
