@@ -81,11 +81,13 @@ def test_shared_alarm_distinguishes_peer_demand_from_local_status(browser_page, 
     page.evaluate("() => card.setConfig({type:'custom:uninus-water-dashboard', tank_ids:[id(2)]})")
     open_group_tab(page)
     primary = tile(page)
-    # The body keeps its tank-level projection semantics unchanged…
+    # The tank-level group projection moved into the collapsed 詳細狀態 drawer;
+    # open it so the projection semantics stay assertable.
+    primary.locator('.diagnostics-toggle').click()
     expect(primary.get_by_text('本桶正常', exact=True)).to_be_visible()
     expect(primary.get_by_text('觸發桶：遠端蓄水桶', exact=True)).to_be_visible()
     expect(primary.get_by_text('共用輸出回報：開', exact=True)).to_be_visible()
-    # …but the group panel itself is gone from the body: no group DOM, and the
+    # The group panel itself is gone from the body: no group DOM, and the
     # shared pill carries no group summary or badge anymore.
     expect(page.locator('uninus-water-dashboard').locator('.alarm-group')).to_have_count(0)
     expect(page.locator('.global-pill')).not_to_contain_text('共用告警')
@@ -158,6 +160,7 @@ def test_lost_level_sensor_prevents_normal_summary_before_group_projection_updat
     expect(page.locator('.global-pill')).to_have_text('全部正常')
     expect(group_badge(page)).to_be_visible()
     expect(group_badge(page)).to_have_text('1')
+    tile(page).locator('.diagnostics-toggle').click()
     expect(tile(page).get_by_text('本桶水位來源不可用', exact=True)).to_be_visible()
     expect(group_panel(page).get_by_text('試驗桶：水位來源不可用', exact=True)).to_be_visible()
     passive(page)
@@ -317,8 +320,49 @@ def test_admin_uses_configured_member_name_when_its_tile_is_missing(browser_page
         card.hass = {...hass, states:structuredClone(hass.states)};
     }""")
     open_group_tab(page)
+    tile(page).locator('.diagnostics-toggle').click()
     expect(tile(page).get_by_text('觸發桶：僅存在設定中的深水桶', exact=True)).to_be_visible()
     expect(group_panel(page).get_by_text('僅存在設定中的深水桶：要求告警', exact=True)).to_be_visible()
     # Both surfaces resolve the missing member name through the settings channel.
     assert page.evaluate("wire.filter(m => m.type.endsWith('/config_get')).length") >= 1
     passive(page)
+
+
+def test_group_member_hides_alarm_output_and_projection_lives_in_drawer(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(SHARED)
+    tank = tile(page)  # the scoped, visible member tank
+    # The group projection moved into the collapsed details drawer.
+    drawer = tank.locator('.diagnostics')
+    expect(drawer.locator('.tank-alarm-group')).to_have_count(1)
+    expect(tank.locator('.tank-alarm-group')).to_be_hidden()
+    tank.locator('.diagnostics-toggle').click()
+    expect(tank.locator('.tank-alarm-group')).to_be_visible()
+    # A member's per-tank alarm output is owned by the group, so its block is
+    # hidden while the refill-output block stays visible.
+    expect(tank.locator('[data-control-details="alarm"]')).to_be_hidden()
+    expect(tank.locator('[data-control-details="refill"]')).to_be_visible()
+
+
+def test_demanding_member_vessel_pulses_group_trigger(browser_page):
+    page = browser_page
+    page.evaluate(SETUP)
+    page.evaluate(SHARED)
+    tank = tile(page)
+    vessel = tank.locator('.vessel')
+    trigger = "el => el.classList.contains('group-trigger')"
+    # SHARED fixture: id(3) demands while id(2) is normal -> no trigger here.
+    assert not vessel.evaluate(trigger)
+    page.evaluate("""() => {
+        Object.assign(group, {members:{[id(2)]:'demanding', [id(3)]:'normal'},
+            demanding:[id(2)]});
+        publishGroup(group);
+    }""")
+    assert vessel.evaluate(trigger)
+    page.evaluate("""() => {
+        Object.assign(group, {members:{[id(2)]:'normal', [id(3)]:'demanding'},
+            demanding:[id(3)]});
+        publishGroup(group);
+    }""")
+    assert not vessel.evaluate(trigger)

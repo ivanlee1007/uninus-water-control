@@ -223,6 +223,14 @@ const STYLE = `
     transition:opacity .3s; }
   .water.full .ripple { background:radial-gradient(ellipse at 50% 38%,#d9f9e8,var(--vt) 74%); }
   .water.alert .ripple { background:radial-gradient(ellipse at 50% 38%,#ffe3e2,var(--vt) 74%); }
+  /* Shared-alarm trigger: the demanding member's vessel pulses red while this
+     tank drives the group output (per-tank alarm bindings are exclusive). */
+  .vessel.group-trigger { animation:group-trigger-pulse 1.2s ease-in-out infinite; }
+  .vessel.group-trigger .water { --vt:#f8878a; --vm:#ee6166; --vd:#b53642; }
+  .vessel.group-trigger .water .ripple { background:radial-gradient(ellipse at 50% 38%,#ffe3e2,var(--vt) 74%); }
+  @keyframes group-trigger-pulse {
+    0%,100% { box-shadow:0 4px 10px rgba(30,60,70,.14),inset 0 1px 3px rgba(255,255,255,.65),0 0 0 0 rgba(238,97,102,0); }
+    50% { box-shadow:0 4px 10px rgba(30,60,70,.14),inset 0 1px 3px rgba(255,255,255,.65),0 0 16px 2px rgba(238,97,102,.75); } }
   @keyframes surface-sheen { to { transform:scaleX(1.02); filter:brightness(1.07); } }
   .vortex { position:absolute; left:50%; top:50%; width:38px; height:10px; margin:-5px 0 0 -19px; border-radius:50%;
     background:conic-gradient(from 0deg,rgba(255,255,255,0) 0 35deg,rgba(255,255,255,.6) 65deg,rgba(255,255,255,0) 110deg 175deg,rgba(255,255,255,.5) 205deg,rgba(255,255,255,0) 250deg 360deg);
@@ -2259,7 +2267,7 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, shared, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, policy, pill, readout, vessel, water, markers, value, unit, relation,
@@ -2272,7 +2280,7 @@ class UninusWaterDashboard extends HTMLElement {
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
     slot.roles = roles;
     commands.append(roles.get("refill").host);
-    diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
+    diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), shared, ...[...roles.values()].map(({ details }) => details));
     return slot;
   }
 
@@ -2427,6 +2435,13 @@ class UninusWaterDashboard extends HTMLElement {
           text(slot.sharedOutput, groupOutput(shared));
           text(slot.sharedSources, groupSources(shared, labels));
         }
+        // A group member's per-tank alarm output is owned by the group (the
+        // alarm_switch binding is exclusive per tank), so the redundant
+        // alarm-output block is hidden; the projection above carries the status.
+        slot.roles.get("alarm").details.hidden = !!shared;
+        // The demanding member's vessel pulses red while it drives the output.
+        slot.vessel.classList.toggle("group-trigger",
+          Array.isArray(shared?.demanding) && shared.demanding.includes(tank.id));
         const refillBinding = this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill"));
         const alarmBinding = shared ? undefined : this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
         const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);

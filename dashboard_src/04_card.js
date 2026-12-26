@@ -1315,7 +1315,7 @@ class UninusWaterDashboard extends HTMLElement {
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
     }));
-    host.append(header, measurement, rangeMessage, shared, commands, diagnostics);
+    host.append(header, measurement, rangeMessage, commands, diagnostics);
     diagnostics.hidden = !this.#config.show_details;
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, policy, pill, readout, vessel, water, markers, value, unit, relation,
@@ -1328,7 +1328,7 @@ class UninusWaterDashboard extends HTMLElement {
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
     slot.roles = roles;
     commands.append(roles.get("refill").host);
-    diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), ...[...roles.values()].map(({ details }) => details));
+    diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), shared, ...[...roles.values()].map(({ details }) => details));
     return slot;
   }
 
@@ -1483,6 +1483,13 @@ class UninusWaterDashboard extends HTMLElement {
           text(slot.sharedOutput, groupOutput(shared));
           text(slot.sharedSources, groupSources(shared, labels));
         }
+        // A group member's per-tank alarm output is owned by the group (the
+        // alarm_switch binding is exclusive per tank), so the redundant
+        // alarm-output block is hidden; the projection above carries the status.
+        slot.roles.get("alarm").details.hidden = !!shared;
+        // The demanding member's vessel pulses red while it drives the output.
+        slot.vessel.classList.toggle("group-trigger",
+          Array.isArray(shared?.demanding) && shared.demanding.includes(tank.id));
         const refillBinding = this.#binding(slot.roles.get("refill"), tank, byRole?.get("refill"));
         const alarmBinding = shared ? undefined : this.#binding(slot.roles.get("alarm"), tank, byRole?.get("alarm"));
         const refill = this.#updatePanel(slot.roles.get("refill"), refillBinding);
