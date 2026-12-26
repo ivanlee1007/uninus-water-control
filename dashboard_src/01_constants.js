@@ -14,7 +14,7 @@ const PREVIEW_TYPES = new Map([
 ]);
 PREVIEW_TYPES.set("high_level_alarm", PREVIEW_TYPES.get("low_level_alarm"));
 const ROLES = ["refill", "alarm"];
-const MAX_RUNTIME_SECONDS = { refill: 10800, alarm: 300 };
+const MAX_RUNTIME_SECONDS = { refill: 10800, alarm: 21600 };
 const ACTIONS = ["start", "stop", "reset"];
 const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];

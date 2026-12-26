@@ -293,8 +293,8 @@ def test_tank_face_does_not_repeat_zone_or_output_feedback(browser_page, mode):
         assert tank.get_by_role("button", name="開始", exact=True).is_disabled()
         assert tank.get_by_role("button", name="停止", exact=True).is_disabled()
         tank.locator(".diagnostics-toggle").click()
-        for label in ("補水", "告警"):
-            assert tank.locator(".diagnostics").get_by_text(f"{label}輸出：未提供", exact=True).is_visible()
+        assert tank.locator(".diagnostics").get_by_text("告警輸出：未提供", exact=True).is_visible()
+        assert tank.locator(".diagnostics").get_by_text("補水輸出：未提供", exact=True).count() == 0
 
 
 def test_refill_gauge_marks_exact_in_scale_bounds_without_label_overlap(browser_page):
@@ -597,54 +597,42 @@ def test_threshold_previews_are_tank_scoped_read_only_and_fail_closed(browser_pa
     page.locator(".tank").first.wait_for()
     first = page.locator('[data-tank-id="00000000000000000000000000000001"]')
     second = page.locator('[data-tank-id="00000000000000000000000000000002"]')
-    refill = first.locator('[data-preview-kind="refill_preview"]')
     alarm = first.locator('[data-preview-kind="low_level_alarm"]')
-    assert first.locator("[data-preview-kind]").count() == 2
+    assert first.locator("[data-preview-kind]").count() == 1
     assert second.locator("[data-preview-kind]").count() == 0
     first.locator(".diagnostics-toggle").click()
-    assert refill.inner_text() == "↓ 達補水低門檻"
     assert alarm.inner_text() == "低液位告警未觸發"
     page.keyboard.press("Tab")
-    old = refill.element_handle()
-    refill.focus()
+    old = alarm.element_handle()
+    alarm.focus()
     page.evaluate("""() => {
         window.previewBlurs = 0;
         card.shadowRoot.activeElement.addEventListener('blur', () => previewBlurs++);
-        states['sensor.renamed_one'] = {...states['sensor.renamed_one'], state: 'stop_threshold'};
         states['binary_sensor.renamed_two'] = {...states['binary_sensor.renamed_two'], state: 'unavailable'};
         card.hass = snapshot({...states});
     }""")
-    assert refill.evaluate("(el, old) => el === old && el.getRootNode().activeElement === el", old)
+    assert alarm.evaluate("(el, old) => el === old && el.getRootNode().activeElement === el", old)
     assert page.evaluate("previewBlurs") == 0
-    assert refill.inner_text() == "↑ 達補水高門檻"
     assert alarm.inner_text() == "低液位告警預覽無法取得"
-    refill.click()
     alarm.click()
     assert page.evaluate("activity.events") == [
-        ["hass-more-info", {"entityId": "sensor.renamed_one"}],
         ["hass-more-info", {"entityId": "binary_sensor.renamed_two"}],
     ]
-    # The valid refill claimant must not win over even a malformed duplicate.
-    # Other rejected wire frames must not attach to the other tank.
+    # A wrong-tank or malformed wire frame must fail closed and never attach.
     page.evaluate("""() => {
         card.hass = snapshot({...states,
-            'switch.lookalike': preview('switch.lookalike', 'refill_preview', 'refill_threshold'),
-            'sensor.bad_version': preview('sensor.bad_version', 'refill_preview', 'refill_threshold', 2, 2, {version: 2}),
             'binary_sensor.bad_state': preview('binary_sensor.bad_state', 'low_level_alarm', 'unknown', 2, 2),
         });
     }""")
-    assert refill.count() == 0
     assert alarm.count() == 1
     assert second.locator("[data-preview-kind]").count() == 0
     page.evaluate("""() => {
         const withoutExtra = {...states};
         delete withoutExtra['binary_sensor.extra_key'];
         card.hass = snapshot({...withoutExtra,
-            'sensor.bad_version': preview('sensor.bad_version', 'refill_preview', 'refill_threshold', 2, 2, {version: 2}),
             'binary_sensor.mismatched_key': preview('binary_sensor.different_entity_id', 'low_level_alarm', 'on', 2, 2),
         }, 'zh-TW');
     }""")
-    assert refill.inner_text() == "↑ 達補水高門檻"
     assert alarm.inner_text() == "低液位告警預覽無法取得"
     assert second.locator("[data-preview-kind]").count() == 0
 
@@ -904,12 +892,11 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     tank.locator(".diagnostics-toggle").click()
     refill_details = details.locator('[data-control-details="refill"]')
     assert refill_details.get_by_text(f"運轉上限：{refill_seconds} 秒", exact=True).is_visible()
-    assert details.get_by_text("要求：關", exact=True).count() == 2
+    assert details.get_by_text("要求：關", exact=True).count() == 1
     assert page.locator(f'[data-tank-id="{2:032x}"]').get_by_role("button", name="開始", exact=True).is_disabled()
     start.click()
     assert not dialog.is_visible()
     assert page.evaluate("calls") == [["button", "press", {}, {"entity_id": "button.refill_start"}]]
-    assert tank.get_by_text("補水輸出：關", exact=True).is_visible()
     assert start.is_disabled()
     page.evaluate("""() => {
         states['button.renamed_refill_start'] = {...states['button.refill_start'], entity_id: 'button.renamed_refill_start'};
@@ -931,7 +918,6 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     assert stop.bounding_box() == before
     assert tank.get_by_text("啟動中", exact=True).is_visible()
     assert refill.get_by_text("待處理：開", exact=True).is_visible()
-    assert details.get_by_text("要求：開", exact=True).is_visible()
     assert not dialog.is_visible()
     stop.click()
     assert page.evaluate("calls[1]") == ["button", "press", {}, {"entity_id": "button.refill_stop"}]
@@ -944,13 +930,12 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
         push();
     }""")
     assert not page.get_by_text("raw private error", exact=False).count()
-    assert tank.locator('.manual-status-row').filter(has_text='狀態：故障').get_by_role('button', name='解除故障鎖定', exact=True).is_enabled()
-    assert reset.evaluate("el => el.previousElementSibling.textContent === '狀態：故障'")
+    assert reset.is_enabled()
+    assert refill.get_by_text("故障：未確認開啟", exact=True).is_visible()
     reset.focus()
     reset.click()
     assert page.evaluate("calls[2]") == ["button", "press", {}, {"entity_id": "button.refill_reset"}]
     assert stop.evaluate("b => b === b.getRootNode().activeElement")
-    assert tank.get_by_text("補水輸出：關", exact=True).is_visible()
     page.evaluate("""() => {
         calls[2].settle.resolve();
         states['sensor.refill_status'] = manual('refill', 'status', {
@@ -964,11 +949,11 @@ def test_manual_controls_start_directly_keep_stop_and_refuse_stale_bindings(brow
     alarm_details = details.locator('[data-control-details="alarm"]')
     assert alarm_details.get_by_text("運轉上限：60 秒", exact=True).is_visible()
     page.evaluate("""() => {
-        states['sensor.alarm_status'] = manual('alarm', 'status', {max_runtime_seconds: 301});
+        states['sensor.alarm_status'] = manual('alarm', 'status', {max_runtime_seconds: 21601});
         push();
     }""")
     assert alarm_details.get_by_text("運轉上限：未知", exact=True).is_visible()
-    assert details.get_by_text("運轉上限：301 秒", exact=True).count() == 0
+    assert details.get_by_text("運轉上限：21601 秒", exact=True).count() == 0
     page.evaluate("""() => {
         states['sensor.alarm_status'] = {...states['sensor.alarm_status'], state: 'unavailable'};
         push();
@@ -1122,7 +1107,7 @@ def test_approved_console_has_two_truthful_action_slots(browser_page):
     initial_height = tank.bounding_box()["height"]
     toggle.click()
     assert toggle.get_attribute("aria-expanded") == "true"
-    assert tank.locator(".diagnostics").get_by_text("補水輸出：未提供", exact=True).is_visible()
+    assert tank.locator('[data-control-details="refill"]').get_by_text("運轉上限：未知", exact=True).is_visible()
     assert tank.get_by_text("水位量程：0–2.5 m", exact=True).is_visible()
     assert tank.bounding_box()["height"] > initial_height
     toggle.click()
@@ -1163,8 +1148,6 @@ def test_rejected_start_with_unchanged_feedback_leaves_a_guarded_stop_available(
     page.evaluate("() => { rejectStart(new Error('transport interrupted')); }")
     assert page.get_by_text("未確認按鈕請求。", exact=True).is_visible()
     assert stop.is_visible() and stop.is_enabled()
-    page.locator(".diagnostics-toggle").click()
-    assert page.locator(".diagnostics").get_by_text("補水輸出：關", exact=True).is_visible()
     stop.click()
     assert page.evaluate("calls") == [
         ["button", "press", {}, {"entity_id": "button.refill_start"}],
@@ -1249,7 +1232,6 @@ def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_p
     assert stop.is_visible() and stop.is_enabled(), "ambiguous Start must still present the current Stop"
     assert start.is_disabled()
     assert stop.evaluate("(b, old) => b === old && b === b.getRootNode().activeElement", retained)
-    assert page.get_by_text("補水輸出：關", exact=True).is_visible()
     assert page.get_by_text("未確認按鈕請求。", exact=True).count() == 0
     assert page.get_by_text("private error", exact=False).count() == 0
     page.evaluate("rename('button.refill_stop', 'button.renamed_stop')")
@@ -1262,7 +1244,6 @@ def test_start_rename_then_original_rejection_keeps_current_guarded_stop(remap_p
     page.evaluate("settle(2)")
     assert start.is_visible() and start.is_enabled() and stop.is_disabled()
     assert page.locator(".level").evaluate("b => b === b.getRootNode().activeElement")
-    assert page.get_by_text("補水輸出：關", exact=True).is_visible()
     confirm_refill(page, start)
     assert page.evaluate("calls") == [
         manual_target("button.refill_start"), manual_target("button.renamed_stop"),

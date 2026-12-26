@@ -23,7 +23,7 @@ KEY = f"{DOMAIN}.settings"
 # key; the automatic engine and the card transport read the same rows.
 ALARM_GROUPS = "alarm_groups"
 # Per-role maximum automatic runtime seconds — the field safety cap.
-MAX_RUNTIME_SECONDS = {"refill": 10800, "alarm": 300}
+MAX_RUNTIME_SECONDS = {"refill": 10800, "alarm": 21600}
 # Zone entries keep their shared threshold policy in native Options instead of
 # the private CAS Store: the row holds the same projected pairs, flags and
 # delays the Store would carry, validated by the same stored-row rules.

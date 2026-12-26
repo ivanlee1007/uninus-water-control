@@ -14,7 +14,7 @@ const PREVIEW_TYPES = new Map([
 ]);
 PREVIEW_TYPES.set("high_level_alarm", PREVIEW_TYPES.get("low_level_alarm"));
 const ROLES = ["refill", "alarm"];
-const MAX_RUNTIME_SECONDS = { refill: 10800, alarm: 300 };
+const MAX_RUNTIME_SECONDS = { refill: 10800, alarm: 21600 };
 const ACTIONS = ["start", "stop", "reset"];
 const PHASES = ["idle", "starting", "running", "stopping", "fault", "unknown"];
 const FEEDBACK = ["on", "off", "unknown"];
@@ -394,6 +394,8 @@ const STYLE = `
   .btn-reset { background:#ffffff; color:#9297A1; border:1px solid #EDF0F5; box-shadow:inset 0 0 0 1px #eceff4; }
   .commands .btn-start:disabled { background:#dfe6ee; color:#9aa7b6; border-color:#d5dde6; box-shadow:none; }
   .commands .btn-stop:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
+  .commands .btn-stop-alarm { min-height:34px; background:#FCF4F4; color:#E0757B; border:1px solid #FFC5C9; font-weight:700; }
+  .commands .btn-stop-alarm:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
   .manual-status-row .btn-reset:disabled { color:#c2c9d2; background:#fbfbfc; box-shadow:none; border-color:#ecedf2; }
   .diagnostics-toggle { min-height:0; border:0; background:transparent; padding:2px 9px; font-size:11px; font-weight:650;
     color:#667085; background:var(--neutral-bg); border-radius:999px; }
@@ -1348,6 +1350,25 @@ class UninusWaterDashboard extends HTMLElement {
       void this.#requestAuto(owner);
       this.#render();
     };
+    // 停止告警 — manual mode + alarm active only. A shared member disarms its
+    // group (every member stops together); a standalone tank stops its own alarm
+    // output. Gating on confirmed manual mode keeps Core from re-driving it after.
+    const manualMode = !unconfirmed && mode?.enabled === false;
+    const groupOn = !!(shared && (shared.actual === "on" || shared.pending_on === true));
+    const tankAlarmOn = !!(alarmBinding && (alarmBinding.status?.actual === "on" ||
+      alarmBinding.status?.pending_on === true || alarmBinding.status?.phase === "running"));
+    const canStopAlarm = manualMode && (shared ? groupOn : tankAlarmOn);
+    slot.stopAlarm.hidden = !canStopAlarm;
+    slot.stopAlarm.disabled = canStopAlarm && !!pending;
+    slot.stopAlarmAction = canStopAlarm ? () => {
+      if (slot.stopAlarm.disabled) return;
+      if (shared) {
+        void this.#requestAuto(owner, undefined, undefined, { group: shared, action: "disarm", tankId: tank.id });
+      } else if (alarmBinding?.buttons?.stop) {
+        void this.#hass.callService("button", "press", {}, { entity_id: alarmBinding.buttons.stop });
+        this.#render();
+      }
+    } : undefined;
     return !unconfirmed && mode?.enabled ? status : undefined;
   }
 
@@ -2082,7 +2103,7 @@ class UninusWaterDashboard extends HTMLElement {
     details.dataset.controlDetails = role;
     const phase = element("span");
     const statusRow = element("div", "manual-status-row");
-    statusRow.append(phase);
+    if (role === "alarm") statusRow.append(phase);
     const requested = element("div");
     const timing = element("div");
     const message = element("div", "manual-message");
@@ -2113,9 +2134,11 @@ class UninusWaterDashboard extends HTMLElement {
       panel.fault = element("div", "manual-fault");
       host.append(panel.pending, panel.fault, message);
     }
-    details.append(output, statusRow);
+    if (role !== "refill") details.append(output);
+    details.append(statusRow);
     if (role === "alarm") details.append(message);
-    details.append(requested, timing);
+    if (role === "refill") details.append(timing);
+    else details.append(requested, timing);
     return panel;
   }
 
@@ -2237,6 +2260,9 @@ class UninusWaterDashboard extends HTMLElement {
     const sharedSources = element("p");
     shared.append(sharedTitle, sharedMember, sharedOutput, sharedSources);
     const commands = element("div", "commands");
+    const stopAlarm = button("btn-stop-alarm");
+    text(stopAlarm, "停止告警");
+    stopAlarm.hidden = true;
     const autoMode = element("div", "auto-mode");
     const dip = button("mode-switch");
     dip.setAttribute("role", "switch");
@@ -2262,7 +2288,7 @@ class UninusWaterDashboard extends HTMLElement {
       pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     });
     const range = element("p", "dim");
-    const previewRows = new Map([...PREVIEW_TYPES.keys()].map((kind) => {
+    const previewRows = new Map([...PREVIEW_TYPES.keys()].filter((kind) => kind !== "refill_preview").map((kind) => {
       const node = button();
       node.addEventListener("click", () => moreInfo(node, node.dataset.entity));
       return [kind, node];
@@ -2272,14 +2298,15 @@ class UninusWaterDashboard extends HTMLElement {
     pill.setAttribute("aria-expanded", String(!diagnostics.hidden));
     const slot = { host, title, policy, pill, readout, vessel, water, markers, value, unit, relation,
       range, rangeMessage, shared, sharedTitle, sharedMember, sharedOutput, sharedSources,
-      previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback };
+      previewRows, autoMode, dip, dipLabel, autoReload, autoStatus, autoFeedback, stopAlarm };
     dip.addEventListener("click", () => slot.toggleAuto());
+    stopAlarm.addEventListener("click", () => slot.stopAlarmAction?.());
     autoReload.addEventListener("click", () => slot.reloadAuto());
     readout.addEventListener("click", () => moreInfo(readout, slot.entity));
     const roles = new Map();
     for (const role of ROLES) roles.set(role, this.#newPanel(tank.id, role, slot));
     slot.roles = roles;
-    commands.append(roles.get("refill").host);
+    commands.append(roles.get("refill").host, stopAlarm);
     diagnostics.append(range, autoStatus, autoFeedback, autoReload, ...previewRows.values(), shared, ...[...roles.values()].map(({ details }) => details));
     return slot;
   }

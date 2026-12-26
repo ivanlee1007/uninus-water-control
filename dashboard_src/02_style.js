@@ -298,6 +298,8 @@ const STYLE = `
   .btn-reset { background:#ffffff; color:#9297A1; border:1px solid #EDF0F5; box-shadow:inset 0 0 0 1px #eceff4; }
   .commands .btn-start:disabled { background:#dfe6ee; color:#9aa7b6; border-color:#d5dde6; box-shadow:none; }
   .commands .btn-stop:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
+  .commands .btn-stop-alarm { min-height:34px; background:#FCF4F4; color:#E0757B; border:1px solid #FFC5C9; font-weight:700; }
+  .commands .btn-stop-alarm:disabled { background:#f7f2f2; color:#cdbfc0; border-color:#eee3e3; }
   .manual-status-row .btn-reset:disabled { color:#c2c9d2; background:#fbfbfc; box-shadow:none; border-color:#ecedf2; }
   .diagnostics-toggle { min-height:0; border:0; background:transparent; padding:2px 9px; font-size:11px; font-weight:650;
     color:#667085; background:var(--neutral-bg); border-radius:999px; }

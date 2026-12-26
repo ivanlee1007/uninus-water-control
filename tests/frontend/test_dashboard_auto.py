@@ -56,7 +56,7 @@ def test_water_tank_uses_compact_top_switch_and_fan_action_icons(browser_page):
     expect(switch).to_be_enabled()
     expect(switch).to_have_text('手動')
     expect(switch.locator('.switch-track')).to_be_visible()
-    expect(tile.locator('.commands button')).to_have_count(2)
+    expect(tile.locator('.commands button:not(.btn-stop-alarm)')).to_have_count(2)
     expect(tile.get_by_role('button', name='開始', exact=True).locator('svg path')).to_have_attribute('d','m8 5 11 7-11 7Z')
     expect(tile.get_by_role('button', name='停止', exact=True).locator('svg rect')).to_have_attribute('rx','1')
     expect(tile.get_by_role('button', name='解除故障鎖定')).to_have_count(0)
@@ -101,8 +101,7 @@ def test_manual_bindings_accept_ulid_tank_ids(browser_page):
     }""")
     details(page)
     tile = page.locator('.tank').filter(has=page.get_by_role('heading', name='試驗桶', exact=True))
-    expect(tile.get_by_text('補水輸出：關', exact=True)).to_be_visible()
-    expect(tile.get_by_text('狀態：待命', exact=True)).to_be_visible()
+    expect(tile.get_by_text('運轉上限：60 秒', exact=True)).to_be_visible()
 
 
 def test_unconfirmed_mode_never_claims_auto_or_manual(browser_page):
