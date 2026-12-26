@@ -15,7 +15,7 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #scaleBaseline;
   #scaleRows = new Map();
   #scaleBlocked = false;
-  #settingsAuthority = new SettingsAuthority(() => this.#purgeScales());
+  #settingsAuthority = new SettingsAuthority(() => { this.#purgeScales(); this.#purgeGroups(); });
   #scaleNotice;
   #scaleList;
   #scaleApply;
@@ -33,6 +33,17 @@ class UninusWaterDashboardEditor extends HTMLElement {
   #historySelectWrap;
   #historyList;
   #historyNotice;
+  #groupTabBadge;
+  #groupRefresh;
+  #groupList;
+  #groupEmpty;
+  #groupNotice;
+  #groupState;
+  #groupPanels = new Map();
+  #groupLabels;
+  #groupEpoch = 0;
+  #groupsLoading = false;
+  #groupFlight;
 
   constructor() {
     super();
@@ -45,12 +56,19 @@ class UninusWaterDashboardEditor extends HTMLElement {
     tablist.setAttribute("role", "tablist");
     tablist.setAttribute("aria-label", "補水控制卡片設定");
     shell.append(tablist);
-    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"], ["history", "操作履歷"]];
+    const tabs = [["display", "顯示"], ["scope", "顯示範圍"], ["scales", "每桶量程"], ["inventory", "設備清單"],
+      ["history", "操作履歷"], ["groups", "共用告警"]];
     for (const [id, caption] of tabs) {
       const tab = button();
       text(tab, caption);
       tab.id = `editor-tab-${id}`;
       tab.setAttribute("role", "tab");
+      if (id === "groups") {
+        // 需確認群組數徽章：設定頁内仍可一眼看出待確認（本體不再保留徽章）。
+        this.#groupTabBadge = element("span", "tab-badge");
+        this.#groupTabBadge.hidden = true;
+        tab.append(this.#groupTabBadge);
+      }
       const pane = element("div", `${id}-pane`);
       pane.id = `editor-pane-${id}`;
       pane.tabIndex = 0;
@@ -75,13 +93,21 @@ class UninusWaterDashboardEditor extends HTMLElement {
     }
     this.#initScalePane();
     this.#initHistoryPane();
+    this.#initGroupPane();
     this.#selectTab("display");
     root.append(css, shell);
   }
 
   setConfig(config) {
-    this.#config = displayConfig(config);
+    const next = displayConfig(config);
+    const scopeChanged = this.#config && (this.#config.entry_id !== next.entry_id ||
+      !sameJson(scopeKey(this.#config), scopeKey(next)));
+    this.#config = next;
     this.#configKey = stableConfigKey(this.#config);
+    if (scopeChanged) {
+      this.#purgeGroups();
+      if (this.#selected === "groups") void this.#loadGroups();
+    }
     this.#refreshScaleOwner();
     this.#render();
   }
@@ -119,6 +145,8 @@ class UninusWaterDashboardEditor extends HTMLElement {
     if (id === "scales" && old !== id) void this.#loadScales();
     if (old === "history" && id !== old) this.#purgeHistory();
     if (id === "history" && old !== id) void this.#loadHistory();
+    if (old === "groups" && id !== old) this.#purgeGroups();
+    if (id === "groups" && old !== id) void this.#loadGroups();
   }
 
   #initHistoryPane() {
@@ -230,6 +258,384 @@ class UninusWaterDashboardEditor extends HTMLElement {
       filter: this.#historyFilter,
       zone: { tanks: this.#historyTanks },
     });
+  }
+
+  // ── 共用告警分頁（卡片本體面板移入）────────────────────────────────────
+  // 內容與操作語義同原本體面板：擁有者路由、fail-closed（entry_not_loaded／
+  // scope_changed）、每次操作後重新讀回確認（不 optimistic）。抓取時序照操作
+  // 履歷分頁：切到分頁時抓取、操作後重取、附手動重新整理入口。
+
+  #initGroupPane() {
+    const pane = this.#panes.get("groups");
+    const description = element("p", "note");
+    description.append("共用告警群組的成員、狀態與操作；操作後會重新讀回確認。");
+    const toolbar = element("div", "group-toolbar");
+    this.#groupRefresh = button("group-refresh");
+    text(this.#groupRefresh, "重新整理");
+    this.#groupRefresh.addEventListener("click", () => void this.#loadGroups());
+    toolbar.append(this.#groupRefresh);
+    this.#groupList = element("div", "group-list");
+    this.#groupList.hidden = true;
+    this.#groupEmpty = element("p", "empty-state");
+    text(this.#groupEmpty, "尚無共用告警群組。");
+    this.#groupEmpty.hidden = true;
+    this.#groupNotice = element("p", "group-notice");
+    this.#groupNotice.setAttribute("role", "status");
+    pane.append(description, toolbar, this.#groupList, this.#groupEmpty, this.#groupNotice);
+  }
+
+  #groupAuthorized() {
+    const h = this.#hass;
+    return this.isConnected && !!this.#config &&
+      authorizedEditor([h?.user?.id, h?.user?.is_admin, h?.user?.is_active]) &&
+      readyTransport([h?.connection, h?.connection?.connected, h?.connected, h?.callWS]) &&
+      this.#settingsAuthority.allowed;
+  }
+
+  // Operation targets resolve their entry through zone metadata: a zone
+  // entry's zone ID is its entry ID. Unscoped, so hidden zones still resolve.
+  #zoneIdForTank(tankId) {
+    for (const zone of zonesFrom(this.#hass?.states ?? {})) {
+      if (zone.tanks.some((tank) => tank.id === tankId)) return zone.id;
+    }
+    return null;
+  }
+
+  // The old card-body panel's view: sensor projections, verified-read overlay
+  // and disconnected/member-unreadable degradation; multi-zone (farm) groups
+  // label members "zone/tank" so same-name tanks stay distinct.
+  #groupView() {
+    const states = this.#hass?.states ?? {};
+    const config = this.#config;
+    const allZones = scopedZones(states, config);
+    const allTanks = allZones.flatMap((zone) => zone.tanks);
+    const visible = new Set(allZones
+      .filter((zone) => !config.zone_ids.length || config.zone_ids.includes(zone.id))
+      .flatMap((zone) => zone.tanks)
+      .filter((tank) => !config.tank_ids.length || config.tank_ids.includes(tank.id))
+      .map(({ id }) => id));
+    const inScope = (group) => Object.keys(group.members).some((tankId) => visible.has(tankId));
+    const groups = projectedAlarmGroups(allTanks, states);
+    for (const [id, group] of groups) if (!inScope(group)) groups.delete(id);
+    // Raw sensor projections, captured before the verified-read overlay: the
+    // override baseline must mirror the card's #groupProjections snapshot.
+    const projected = new Map(groups);
+    const labels = new Map(allTanks.map(({ id, name }) => [id, name]));
+    const zoneNames = new Map();
+    for (const zone of zonesFrom(states)) {
+      for (const tank of zone.tanks) {
+        zoneNames.set(tank.id, zone.name);
+        if (!labels.has(tank.id)) labels.set(tank.id, tank.name);
+      }
+    }
+    for (const [id, name] of this.#groupLabels ?? []) if (!labels.has(id)) labels.set(id, name);
+    const state = this.#groupAuthorized() ? this.#groupState : undefined;
+    const overrides = state?.overrides;
+    const projectedMembers = new Set([...groups.values()].flatMap(({ members }) => Object.keys(members)));
+    for (const [id, { baseline, value }] of overrides ?? []) {
+      const projection = groups.get(id);
+      // Verified RPC feedback bridges the projection lag, but never replaces a
+      // newer sensor change or a different member binding.
+      if (!sameJson(projection, baseline)) overrides.delete(id);
+      else if (inScope(value) && (projection ? groupBinding(projection) === groupBinding(value) :
+        !Object.keys(value.members).some((tankId) => projectedMembers.has(tankId)))) groups.set(id, value);
+    }
+    const disconnected = this.#hass?.connected === false || this.#hass?.connection?.connected === false;
+    const unreadable = new Set(allTanks.filter(({ entity }) => {
+      const depth = depthFrom(states[entity]);
+      return !depth || depth.value < 0;
+    }).map(({ id }) => id));
+    for (const [id, group] of groups) {
+      const missing = Object.keys(group.members).filter((tankId) => unreadable.has(tankId));
+      // A level update can arrive before the controller republishes its member
+      // snapshot. Do not show it as healthy in the meantime or infer output OFF.
+      if (disconnected || missing.length) groups.set(id, { ...group,
+        actual: disconnected ? "unknown" : group.actual,
+        members: { ...group.members, ...Object.fromEntries(missing.map((tankId) => [tankId, "source_unavailable"])) } });
+    }
+    return { groups, labels, zoneNames, state, projected };
+  }
+
+  #syncGroupBadge(view) {
+    const badge = this.#groupTabBadge;
+    if (!badge) return;
+    const count = [...view.groups.values()].filter((group) =>
+      groupUncertain(group) || view.state?.errors?.has(group.id)).length;
+    text(badge, count ? ` ${count}` : "");
+    badge.hidden = !count;
+  }
+
+  #syncGroupControls() {
+    if (!this.#groupRefresh) return;
+    this.#groupRefresh.disabled = !this.#groupAuthorized() || this.#groupsLoading || !!this.#groupFlight;
+  }
+
+  #purgeGroups() {
+    this.#groupEpoch += 1;
+    this.#groupState = undefined;
+    this.#groupFlight = undefined;
+    this.#groupLabels = undefined;
+    this.#groupsLoading = false;
+    for (const panel of this.#groupPanels.values()) panel.host.remove();
+    this.#groupPanels.clear();
+    if (!this.#groupList) return;
+    this.#groupList.hidden = true;
+    this.#groupEmpty.hidden = true;
+    text(this.#groupNotice, "");
+    this.#syncGroupControls();
+  }
+
+  async #loadGroups() {
+    if (this.#groupsLoading) return;
+    if (!this.#groupAuthorized()) {
+      this.#groupState = undefined;
+      this.#renderGroups();
+      return;
+    }
+    this.#groupsLoading = true;
+    this.#syncGroupControls();
+    const epoch = ++this.#groupEpoch;
+    const current = () => epoch === this.#groupEpoch && this.#groupAuthorized();
+    const state = this.#groupState ??=
+      { groups: new Map(), overrides: new Map(), errors: new Map(), error: undefined, entries: undefined };
+    text(this.#groupNotice, "");
+    this.#renderGroups();
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const view = this.#groupView();
+      // A group can live on an entry outside the card's display scope: a farm
+      // entry owns cross-zone groups. Fold the loaded owner rows into the read
+      // set so routing and readback see them.
+      const groupOwners = new Set([...view.groups.values()].map((group) => group.owner_entry_id)
+        .filter((entryId) => matchesId(entryId, ENTRY_ID)));
+      const rows = await loadedEntryRows(callWS, this.#config?.entry_id ?? null, groupOwners);
+      if (!current()) return;
+      const confirmed = new Map();
+      for (const row of rows) {
+        const dto = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: row.entry_id }));
+        if (!current()) return;
+        for (const [id, value] of dto.groups) if (!confirmed.has(id)) confirmed.set(id, value);
+      }
+      if (!current()) return;
+      state.groups = confirmed;
+      state.entries = new Set(rows.map((row) => row.entry_id));
+      state.error = undefined;
+      state.errors.clear();
+      state.overrides = new Map([...confirmed].map(([id, value]) => [id, { value, baseline: view.projected.get(id) }]));
+      this.#renderGroups();
+    } catch (error) {
+      if (current()) {
+        state.error = settingsMessage(error, "無法讀取共用告警群組；請重試。");
+        text(this.#groupNotice, state.error);
+        this.#renderGroups();
+      }
+    } finally {
+      if (epoch === this.#groupEpoch) this.#groupsLoading = false;
+      this.#syncGroupControls();
+      // Re-render after the busy flag clears: the in-try render still saw the
+      // load as busy and left the action buttons disabled.
+      this.#renderGroups();
+    }
+  }
+
+  async #submitGroupAction(group, action, tankId) {
+    const state = this.#groupState;
+    if (!state || this.#groupFlight || this.#groupsLoading || !this.#groupAuthorized() ||
+        this.#selected !== "groups") return;
+    const flight = { group, action, tankId, state };
+    this.#groupFlight = flight;
+    const current = () => this.#groupFlight === flight && this.#groupState === state &&
+      this.#selected === "groups" && this.#groupAuthorized();
+    this.#syncGroupControls();
+    this.#renderGroups();
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      const view = this.#groupView();
+      const groupOwners = new Set([...view.groups.values()].map((member) => member.owner_entry_id)
+        .filter((entryId) => matchesId(entryId, ENTRY_ID)));
+      const rows = await loadedEntryRows(callWS, this.#config?.entry_id ?? null, groupOwners);
+      if (!current()) return;
+      // A write targets the entry that owns its target: a group action goes to
+      // the group's OWNER (a farm entry for cross-zone groups); a group without
+      // a published owner falls back to the acting member (or the first member).
+      // The entry must have been seen by the last full read, or the scope
+      // drifted under the tab.
+      const targetTankId = tankId ?? Object.keys(group.members)[0] ?? null;
+      let entry;
+      if (matchesId(group.owner_entry_id, ENTRY_ID)) {
+        entry = group.owner_entry_id;
+        if (!rows.some((row) => row.entry_id === entry)) throw settingsError("entry_not_loaded");
+      } else if (targetTankId) {
+        const zoneId = this.#zoneIdForTank(targetTankId);
+        if (!zoneId) throw settingsError("entry_not_loaded");
+        entry = entryForZoneId(rows, zoneId);
+      }
+      if (entry && !state.entries?.has(entry)) throw settingsError("scope_changed");
+      const result = readAutoDto(await callWS({ type: `${DOMAIN}/alarm_group/set`, entry_id: entry,
+        group_id: group.id, binding_version: group.binding_version, action,
+        ...(action === "rearm_member" ? { tank_id: tankId } : {}) }));
+      if (!current()) return;
+      if (!groupWriteConfirmed(result.groups.get(group.id), group, action, tankId)) throw settingsError("readback_required");
+      const merged = new Map();
+      for (const row of rows) {
+        const dto = readAutoDto(await callWS({ type: `${DOMAIN}/auto/get`, entry_id: row.entry_id }));
+        if (!current()) return;
+        for (const [id, value] of dto.groups) if (!merged.has(id)) merged.set(id, value);
+      }
+      if (!current()) return;
+      if (!groupWriteConfirmed(merged.get(group.id), group, action, tankId)) throw settingsError("readback_required");
+      state.groups = merged;
+      state.entries = new Set(rows.map((row) => row.entry_id));
+      state.error = undefined;
+      state.errors.delete(group.id);
+      state.overrides = new Map([...merged].map(([id, value]) => [id, { value, baseline: view.projected.get(id) }]));
+    } catch (error) {
+      if (current()) {
+        state.errors.set(group.id, `無法確認告警群組；請重新讀取。${AUTO_ERRORS.get(error?.code) ?? ""}`);
+      }
+    } finally {
+      if (this.#groupFlight === flight) this.#groupFlight = undefined;
+      this.#syncGroupControls();
+      this.#renderGroups();
+    }
+  }
+
+  #renderGroups(view = this.#groupView()) {
+    if (this.#selected !== "groups") return;
+    const { groups, labels, zoneNames, state } = view;
+    // Action/load-driven renders have no host push behind them; keep the tab
+    // badge in sync here too (the #render path syncs it for other tabs).
+    this.#syncGroupBadge(view);
+    const pending = this.#groupFlight;
+    const busy = this.#groupsLoading || !!pending;
+    const next = new Map();
+    for (const [id, group] of groups) {
+      let panel = this.#groupPanels.get(id);
+      if (!panel) {
+        const host = element("section", "alarm-group");
+        const title = element("h2");
+        const status = element("p");
+        const output = element("p");
+        const fault = element("p", "group-fault");
+        const sources = element("p");
+        const members = element("div");
+        const actions = element("div", "alarm-group-actions");
+        const feedback = element("p");
+        feedback.setAttribute("role", "status");
+        const controls = new Map(Object.entries({ arm: "啟用", disarm: "停用", reset: "復歸", reload: "重新讀取告警群組" })
+          .map(([action, label]) => {
+            const node = button();
+            text(node, label);
+            node.addEventListener("click", () => panel.submit(action));
+            actions.append(node);
+            return [action, node];
+          }));
+        host.append(title, status, output, fault, sources, members, actions, feedback);
+        panel = { host, title, status, output, fault, sources, members, actions, feedback, controls, rows: new Map() };
+      }
+      next.set(id, panel);
+      // Members of a multi-zone (farm) group read "zone/tank" so same-name
+      // tanks in different zones stay distinct inside this panel; a zone's
+      // own group keeps the plain tank name (zero display change).
+      const memberZones = new Set(Object.keys(group.members)
+        .map((tankId) => zoneNames.get(tankId)).filter((name) => !!name));
+      const memberLabels = memberZones.size > 1
+        ? new Map(Object.keys(group.members).map((tankId) => [tankId, zoneNames.has(tankId)
+          ? `${zoneNames.get(tankId)}/${tankLabel(tankId, labels)}` : tankLabel(tankId, labels)]))
+        : labels;
+      const title = `共用告警：${group.name}`;
+      panel.host.setAttribute("aria-label", title);
+      text(panel.title, title);
+      const phase = Object.hasOwn(PHASE_LABEL, group.phase) ? PHASE_LABEL[group.phase] : "狀態未確認";
+      const armed = group.armed === true ? "已啟用" : group.armed === false ? "已停用" : "啟用狀態未確認";
+      const request = ["on", "off"].includes(group.requested) ? REPORT[group.requested] : "未確認";
+      text(panel.status, `${armed} · ${group.commissioned === true ? "" : "未確認獨立關斷保護 · "}${phase} · 輸出請求：${request}`);
+      text(panel.output, groupOutput(group));
+      panel.fault.hidden = !group.fault;
+      text(panel.fault, group.fault ? `故障：${Object.hasOwn(FAULT_TEXT, group.fault) ? FAULT_TEXT[group.fault] : "未知"}` : "");
+      text(panel.sources, groupSources(group, memberLabels));
+
+      const confirmed = state?.groups?.get(id);
+      const error = state?.errors?.get(id) ?? state?.error;
+      const canChange = !!confirmed && !!group.binding_version &&
+        groupBinding(confirmed) === groupBinding(group) && !busy && !error;
+      const available = group.commissioned === true;
+      const allowed = (action, tankId) => {
+        if (action === "reload") return !!state && !busy;
+        if (!canChange) return false;
+        if (action === "disarm") return group.armed === true;
+        if (!available) return false;
+        if (action === "reset") return !!group.fault && groupSettledOff(group) && group.phase === "fault";
+        if (action === "arm") return group.armed === false && !group.fault && groupSettledOff(group) && group.phase === "idle";
+        return !group.fault && group.off_unconfirmed === false && ["on", "off"].includes(group.actual) &&
+          group.members[tankId] === "rearm_required";
+      };
+      panel.submit = (submitted, rearmTankId) => {
+        if (!allowed(submitted, rearmTankId)) return;
+        if (submitted === "reload") { void this.#loadGroups(); return; }
+        void this.#submitGroupAction(group, submitted, rearmTankId);
+      };
+      panel.actions.hidden = !state;
+      for (const [action, control] of panel.controls) {
+        control.hidden = action === "arm" ? group.armed !== false : action === "disarm" ? group.armed !== true :
+          action === "reset" ? !group.fault : !error && !!confirmed;
+        control.disabled = !allowed(action);
+      }
+      const feedback = pending?.group.id === id ? "正在更新告警群組…" : state?.errors?.get(id) ?? "";
+      text(panel.feedback, feedback);
+      panel.feedback.hidden = !feedback;
+
+      const rows = new Map();
+      for (const [tankId, value] of Object.entries(group.members)) {
+        let row = panel.rows.get(tankId);
+        if (!row) {
+          const host = element("div", "alarm-group-member");
+          const status = element("p");
+          const rearm = button();
+          rearm.addEventListener("click", () => panel.submit("rearm_member", tankId));
+          host.append(status, rearm);
+          row = { host, status, rearm };
+        }
+        const name = tankLabel(tankId, memberLabels);
+        text(row.status, `${name}：${memberLabel(value)}`);
+        text(row.rearm, `重新啟用成員：${name}`);
+        row.rearm.hidden = !state || value !== "rearm_required";
+        row.rearm.disabled = !allowed("rearm_member", tankId);
+        rows.set(tankId, row);
+      }
+      for (const [tankId, row] of panel.rows) if (!rows.has(tankId)) row.host.remove();
+      arrange(panel.members, [...rows.values()].map(({ host }) => host), this.shadowRoot.activeElement);
+      panel.rows = rows;
+    }
+    for (const [id, panel] of this.#groupPanels) if (!next.has(id)) panel.host.remove();
+    arrange(this.#groupList, [...next.values()].map(({ host }) => host), this.shadowRoot.activeElement);
+    this.#groupPanels = next;
+    this.#groupList.hidden = !next.size;
+    this.#groupEmpty.hidden = next.size > 0;
+    this.#syncGroupControls();
+    // An absent HA level entity does not remove the tank from tenant settings.
+    // Only the existing admin settings channel may fill in such labels.
+    if (state?.entries?.size && !this.#groupLabels && [...groups.values()].some(({ members }) =>
+      Object.keys(members).some((tankId) => !labels.has(tankId)))) void this.#loadGroupLabels();
+  }
+
+  async #loadGroupLabels() {
+    const state = this.#groupState;
+    if (!state?.entries?.size || this.#groupLabels) return;
+    this.#groupLabels = new Map();
+    const labels = this.#groupLabels;
+    const epoch = this.#groupEpoch;
+    try {
+      const callWS = this.#settingsAuthority.transport(this.#hass);
+      for (const entry of state.entries) {
+        const { zones } = await getSettings(callWS, entry);
+        if (epoch !== this.#groupEpoch || this.#groupState !== state) return;
+        for (const { tanks } of zones) {
+          for (const { id, name } of tanks) labels.set(id, name);
+        }
+      }
+      this.#renderGroups();
+    } catch { /* Keep the stable ID fallback; label lookup must not gate equipment. */ }
   }
 
   #initScalePane() {
@@ -493,6 +899,11 @@ class UninusWaterDashboardEditor extends HTMLElement {
 
   #render() {
     if (!this.#config) return;
+    // The shared-alarm tab badge is live on every host push; the pane itself
+    // re-renders from the latest projections while its tab is selected.
+    const groupView = this.#groupView();
+    this.#syncGroupBadge(groupView);
+    if (this.#selected === "groups") this.#renderGroups(groupView);
     const states = this.#hass?.states ?? {};
     const zones = scopedZones(states, this.#config);
     // The scope list and inventory follow the same configured tank order as the card.

@@ -1,12 +1,13 @@
 """Offline Playwright coverage of farm-owned cross-zone group routing (Batch 3).
 
-A farm entry owns groups whose members span zone entries. The card must show
-those groups, label their members "zone/tank" so same-name tanks stay
-distinct, and route every group action to the OWNER entry — including on a
-card scoped to a single zone entry: the farm entry sits outside the display
-scope but is folded into the loaded read set so routing and readback see it.
-A group without a published owner keeps the legacy member-zone routing, and
-an unloaded owner fails closed instead of rerouting to a member's zone.
+A farm entry owns groups whose members span zone entries. The group panel now
+lives in the settings editor's 共用告警 tab (moved out of the card body): the
+tab must show those groups, label their members "zone/tank" so same-name tanks
+stay distinct, and route every group action to the OWNER entry — including on
+a card/editor scoped to a single zone entry: the farm entry sits outside the
+display scope but is folded into the loaded read set so routing and readback
+see it. A group without a published owner keeps the legacy member-zone routing,
+and an unloaded owner fails closed instead of rerouting to a member's zone.
 """
 
 import pytest
@@ -85,6 +86,7 @@ FARM_SETUP = """(scope) => {
             }};
         }
         card.hass = {...hass, states:structuredClone(hass.states)};
+        if (window.editor) editor.hass = {...hass, states:structuredClone(hass.states)};
     };
     window.mountCard = (entryScope) => {
         document.querySelector('#area').replaceChildren();
@@ -96,12 +98,26 @@ FARM_SETUP = """(scope) => {
         publishGroup(readGroup);
         return fresh;
     };
+    // The editor edits the card's config, so it carries the same scope.
+    window.mountEditor = (entryScope) => {
+        if (window.editor) window.editor.remove();
+        window.editor = card.constructor.getConfigElement();
+        editor.setConfig(entryScope ? {type, entry_id: entryScope} : {type});
+        editor.hass = hass;
+        document.querySelector('#area').append(editor);
+        return editor;
+    };
     window.mountCard(scope);
 }"""
 
 
 def panel(page, name='農場群組A'):
     return page.get_by_role('region', name=f'共用告警：{name}')
+
+
+def open_group_tab(page, scope=None):
+    page.evaluate("scope => mountEditor(scope)", scope)
+    page.get_by_role('tab', name='共用告警').click()
 
 
 def group_writes(page):
@@ -116,6 +132,7 @@ def passive(page):
 def test_farm_group_panel_labels_members_by_zone_and_routes_to_owner(browser_page):
     page = browser_page
     page.evaluate(FARM_SETUP, None)
+    open_group_tab(page)
     region = panel(page)
     expect(region).to_be_visible()
     # Cross-zone members read "zone/tank"; the trigger list uses the same labels.
@@ -145,11 +162,12 @@ def test_farm_group_panel_labels_members_by_zone_and_routes_to_owner(browser_pag
 def test_scoped_card_folds_the_farm_owner_into_its_read_set(browser_page):
     page = browser_page
     page.evaluate(FARM_SETUP, EAST)
+    open_group_tab(page, EAST)
     region = panel(page)
-    # The scoped card still shows the farm group (its 東1桶 is a member)…
+    # The scoped surfaces still show the farm group (its 東1桶 is a member)…
     expect(region).to_be_visible()
     expect(region.get_by_text('西區/西1桶：要求告警', exact=True)).to_be_visible()
-    # …but never renders the other zone's tiles.
+    # …but never render the other zone's tiles.
     expect(page.get_by_role('heading', name='東1桶', exact=True)).to_be_visible()
     expect(page.get_by_role('heading', name='西1桶', exact=True)).to_have_count(0)
     disarm = region.get_by_role('button', name='停用', exact=True)
@@ -181,6 +199,7 @@ def test_zone_group_keeps_plain_labels_and_routes_to_its_own_entry(browser_page)
             members:{[ids.eTank]:'demanding'}, demanding:[ids.eTank]};
         publishGroup(readGroup);
     }""")
+    open_group_tab(page)
     region = panel(page, '東區共用告警')
     expect(region).to_be_visible()
     # A single-zone group keeps the plain tank name — zero display change.
@@ -207,7 +226,9 @@ def test_farm_group_controls_fail_closed_when_owner_unloaded(browser_page):
         entries.find(row => row.entry_id === window.ids.farm).state = 'not_loaded';
         wire.length = 0;
         mountCard();
+        mountEditor();
     }""")
+    page.get_by_role('tab', name='共用告警').click()
     region = panel(page)
     expect(region).to_be_visible()
     expect(region.get_by_role('button', name='停用', exact=True)).to_be_disabled()
@@ -226,6 +247,7 @@ def test_farm_rearm_member_routes_to_owner_with_zone_label(browser_page):
             members:{[ids.eTank]:'normal', [ids.wTank]:'rearm_required'}});
         publishGroup(readGroup);
     }""")
+    open_group_tab(page)
     region = panel(page)
     rearm = region.get_by_role('button', name='重新啟用成員：西區/西1桶', exact=True)
     expect(rearm).to_be_enabled()

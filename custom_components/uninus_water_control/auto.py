@@ -256,6 +256,10 @@ class AutoController:
 
     @callback
     def _started(self, _event=None):
+        # All config entries are set up by now: give every attached group
+        # one reconcile so members whose zone peers loaded late obtain their
+        # first source proof instead of staying unavailable for the run.
+        self.reconcile()
         if self.hass.is_running and self._boot_task is None and self._leases:
             self._boot_task = self.entry.async_create_task(self.hass, self._resume(), 'water automatic startup')
 

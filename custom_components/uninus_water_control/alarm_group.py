@@ -88,8 +88,23 @@ class SharedAlarmDemand:
         for ident, proof in self._source_proofs.items():
             if (row := self._registry.async_get(proof[0])) is None or tuple(registry_identity(row)) != proof:
                 self._revoked_sources.add(ident)
-        return {ident: row.entity_id for ident, row in self._rows().items() if ident not in self._revoked_sources
-                and self._source_proofs.get(ident) == tuple(registry_identity(row))}
+        sources = {}
+        for ident, row in self._rows().items():
+            if ident in self._revoked_sources:
+                continue
+            identity = tuple(registry_identity(row))
+            proof = self._source_proofs.get(ident)
+            if proof is None:
+                # A farm group can attach before its zone peers finish
+                # loading (the farm entry sets up faster than its zones),
+                # leaving members without a proof. The first resolution
+                # with the peer present is that member's verification; a
+                # source whose identity ever changed stays revoked above.
+                self._source_proofs[ident] = identity
+            elif proof != identity:
+                continue
+            sources[ident] = row.entity_id
+        return sources
 
     def _samples(self, sources):
         return {ident: _threshold_level_metres(self._hass.states.get(entity_id))

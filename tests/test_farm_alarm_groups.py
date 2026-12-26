@@ -12,12 +12,14 @@ runtime: demand aggregation, projection and owner routing.
 import unittest
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
 import test_native_water_control as native
 from water_settings_ws import settings_client
+from custom_components.uninus_water_control.alarm_group import SharedAlarmDemand
 from custom_components.uninus_water_control.config_flow import TankSubentryFlowHandler
 from custom_components.uninus_water_control.inventory import (
     DOMAIN, FARM_ENTRY_MODEL, SUBENTRY_TYPE_TANK, ZONE_ENTRY_MODEL, registry_identity,
@@ -399,6 +401,107 @@ class FarmAlarmGroupTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(zone_get["success"], zone_get)
         projected = zone_get["result"]["tanks"][0].get("alarm_group") or {}
         self.assertEqual(projected.get("owner_entry_id"), farm.entry_id)
+
+    # ------------------------------------------------- startup-race regressions
+
+    async def test_farm_group_first_source_proof_establishes_when_zone_peers_load_late(self):
+        """Startup race: a farm demand constructed before its zone peers load
+        starts with empty source proofs, so every member reads
+        source_unavailable. The first reconcile after the peers resolve must
+        capture a first-time proof and restore the member — the fix for the
+        production site whose farm entry attached before its zones."""
+        src = self.register_depth("race_src", object_id="race_src")
+        self.set_level(src, "1.4")  # healthy level, above the low threshold
+        policy = {"alarm": (1.0,), "high_alarm": (2.0,),
+                  "low_alarm_enabled": True, "high_alarm_enabled": True}
+        holder = {"zones": []}  # zone peers not loaded yet at construction
+        demand = SharedAlarmDemand(
+            self.hass, ("race_tank",), zones=lambda: holder["zones"],
+            eligible=lambda ident: True, policy=lambda ident: policy,
+            changed=lambda: None)
+        self.addCleanup(demand.detach)
+        # No peer loaded: nothing can be proven, so the member is dark.
+        self.assertEqual(demand.member_status(), {"race_tank": "source_unavailable"})
+        self.assertEqual(demand._source_proofs, {})
+        # The zone peers finish loading; the tank record now resolves.
+        holder["zones"] = [{"id": "race_zone", "name": "Race Zone", "tanks": [{
+            "id": "race_tank", "name": "Race Tank",
+            "level_sensor": src.entity_id, "level_sensor_registry_id": src.id}]}]
+        demand.reconcile()
+        # First resolution with the peer present is that member's verification.
+        self.assertEqual(demand.member_status(), {"race_tank": "normal"})
+        row = er.async_get(self.hass).async_get(src.entity_id)
+        self.assertEqual(demand._source_proofs["race_tank"], tuple(registry_identity(row)))
+
+    async def test_farm_group_revoked_source_does_not_self_restore_after_identity_drift(self):
+        """Revocation semantics survive the first-time-proof fix: once a
+        member's registry identity drifts, its source is revoked and stays
+        unavailable across later reconciles. Rolling the identity metadata
+        back does not restore it — only a newly verified binding can."""
+        src = self.register_depth("revoke_src", object_id="revoke_src")
+        self.set_level(src, "1.4")
+        policy = {"alarm": (1.0,), "high_alarm": (2.0,),
+                  "low_alarm_enabled": True, "high_alarm_enabled": True}
+        holder = {"zones": [{"id": "revoke_zone", "name": "Revoke Zone", "tanks": [{
+            "id": "revoke_tank", "name": "Revoke Tank",
+            "level_sensor": src.entity_id, "level_sensor_registry_id": src.id}]}]}
+        demand = SharedAlarmDemand(
+            self.hass, ("revoke_tank",), zones=lambda: holder["zones"],
+            eligible=lambda ident: True, policy=lambda ident: policy,
+            changed=lambda: None)
+        self.addCleanup(demand.detach)
+        registry = er.async_get(self.hass)
+        original_unique = src.unique_id
+        # Baseline: peers present at construction, so the proof is captured
+        # and the member is healthy.
+        demand.reconcile()
+        self.assertEqual(demand.member_status(), {"revoke_tank": "normal"})
+        self.assertIn("revoke_tank", demand._source_proofs)
+        # Identity drift: the sensor re-registers under a new unique_id.
+        registry.async_update_entity(src.entity_id, new_unique_id="revoke_drifted")
+        demand.reconcile()
+        self.assertEqual(demand.member_status(), {"revoke_tank": "source_unavailable"})
+        self.assertIn("revoke_tank", demand._revoked_sources)
+        # Rolling the identity back must not self-restore the revoked source.
+        registry.async_update_entity(src.entity_id, new_unique_id=original_unique)
+        demand.reconcile()
+        demand.reconcile()
+        self.assertEqual(demand.member_status(), {"revoke_tank": "source_unavailable"})
+
+    async def test_farm_group_started_refresh_reclaims_source_proof_after_race(self):
+        """Engine-level startup-race fix: EVENT_HOMEASSISTANT_STARTED is the
+        deterministic refresh at which every attached farm group reconciles.
+        Simulating the race precondition — a demand that attached before its
+        zone peers were ready and so carries no source proof — the started
+        refresh must reconcile the group and re-claim the proof through the
+        first-time verification in _sources(), instead of leaving the member
+        source_unavailable for the whole run (auto.py::_started together with
+        alarm_group.py::_sources)."""
+        zone_a = await self.setup_zone("Zone A")
+        src = self.register_depth("started_src", object_id="started_src")
+        a1 = await self.add_tank(zone_a, "Tank A1", src.entity_id)
+        await zone_a.runtime_data.settings.async_edit_zone_policy(
+            {"alarm_lower_m": 1.0, "low_alarm_enabled": True}, _authorize)
+        self.set_level(src, "1.4")  # healthy level, above the low threshold
+        farm = await self.setup_farm()
+        switch = self.make_switch("started_siren", "started_siren")
+        group = await self.create_group(farm, [a1], switch, confirm_alarm_cutoff=True)
+        gid = group["id"]
+        demand = farm.runtime_data.auto._alarm_groups[gid][1]
+        # Healthy baseline: the member is proven against the live registry.
+        self.assertEqual(demand.member_status(), {a1: "normal"})
+        identity = tuple(registry_identity(er.async_get(self.hass).async_get(src.entity_id)))
+        self.assertEqual(demand._source_proofs[a1], identity)
+        # Race precondition: a demand attached before its peers carried no
+        # proof. Drop it; only a reconcile may re-claim it, not a bare read.
+        demand._source_proofs.clear()
+        self.assertEqual(demand._source_proofs, {})
+        # The deterministic started-refresh reconciles every attached group.
+        self.hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await self.settle()
+        # The refresh re-claimed the proof through first-time verification.
+        self.assertEqual(demand._source_proofs.get(a1), identity)
+        self.assertEqual(demand.member_status(), {a1: "normal"})
 
 
 if __name__ == "__main__":
