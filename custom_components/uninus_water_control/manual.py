@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 ROLES = ("refill", "alarm")
 ACTIONS = ("start", "stop", "reset")
 DEFAULT_SECONDS = 60
+REFILL_DEFAULT_SECONDS = 4800  # 1 h 20 min; per-tank adjustable up to MAX_RUNTIME_SECONDS["refill"]
 FEEDBACK_SECONDS = 2
 RETRY_SECONDS = 2
 
@@ -111,6 +112,13 @@ def manual_binding(tank, role, saved):
             if type(proof) is list and len(proof) == 6 and proof[0] == output and proof[1] == "switch":
                 return Binding(output, source, seconds, tuple(proof))
             return Binding(output, source, seconds)
+    if role == "refill":
+        # Per-tank adjustable runtime cap (tank subentry field); else the
+        # 1 h 20 min default. Alarm keeps the shared DEFAULT_SECONDS cap.
+        configured = tank.get("refill_runtime_seconds")
+        if type(configured) is int and 1 <= configured <= MAX_RUNTIME_SECONDS["refill"]:
+            return Binding(output, source, configured)
+        return Binding(output, source, REFILL_DEFAULT_SECONDS)
     return Binding(output, source, DEFAULT_SECONDS)
 
 

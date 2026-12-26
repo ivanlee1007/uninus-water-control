@@ -116,6 +116,7 @@ class TankSubentryFlowHandler(ConfigSubentryFlow):
             "level_sensor": data.get("level_sensor"),
             "refill_switch": data.get("refill_switch"),
             "alarm_switch": data.get("alarm_switch"),
+            "refill_runtime_seconds": data.get("refill_runtime_seconds"),
         }
 
     def _tank_data(self, values: dict) -> dict:
@@ -128,6 +129,9 @@ class TankSubentryFlowHandler(ConfigSubentryFlow):
         scale = values.get("scale_max_m")
         if scale is not None:
             data["scale_max_m"] = float(scale)
+        runtime = values.get("refill_runtime_seconds")
+        if runtime is not None and type(runtime) is int and 1 <= runtime <= MAX_RUNTIME_SECONDS["refill"]:
+            data["refill_runtime_seconds"] = runtime
         registry = er.async_get(self.hass)
         for field in ("level_sensor", "refill_switch", "alarm_switch"):
             ident = data.get(field)

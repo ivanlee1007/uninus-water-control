@@ -40,6 +40,17 @@ class TestTankFromSubentry(unittest.TestCase):
         self.assertIsNone(tank["alarm_switch"])
         self.assertEqual(tank["thresholds"], {"refill_lower_m": 1.0})
 
+    def test_refill_runtime_seconds_is_carried(self):
+        sub = _FakeSubentry("sub-rt", "Tank", {
+            "level_sensor": "sensor.l", "refill_runtime_seconds": 7200})
+        tank = tank_from_subentry(sub)
+        self.assertEqual(tank["refill_runtime_seconds"], 7200)
+
+    def test_invalid_refill_runtime_seconds_is_dropped(self):
+        sub = _FakeSubentry("sub-rt2", "Tank", {
+            "level_sensor": "sensor.l", "refill_runtime_seconds": "fast"})
+        self.assertNotIn("refill_runtime_seconds", tank_from_subentry(sub))
+
     def test_name_falls_back_to_title(self):
         sub = _FakeSubentry("sub-2", "Title Name", {"level_sensor": "sensor.l"})
         self.assertEqual(tank_from_subentry(sub)["name"], "Title Name")

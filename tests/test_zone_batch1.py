@@ -109,6 +109,31 @@ class ZoneBatch1Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rejected["type"], FlowResultType.FORM, rejected)
         self.assertEqual(rejected["errors"], {"scale_max_m": "invalid_scale"})
 
+    async def test_subentry_forms_carry_the_refill_runtime_field(self):
+        entry = await self.setup_zone("West Zone")
+        created = await self.tank_flow(entry, {"source": "user"}).async_step_user()
+        self.assertEqual(created["type"], FlowResultType.FORM, created)
+        names = [str(key) for key in created["data_schema"].schema]
+        self.assertIn("refill_runtime_seconds", names)
+
+    async def test_subentry_form_rejects_out_of_range_refill_runtime(self):
+        entry = await self.setup_zone("West Zone")
+        rejected = await self.tank_flow(entry, {"source": "user"}).async_step_user(
+            {"tank_name": "Tank A", "level_sensor": "sensor.depth", "refill_runtime_seconds": 99999})
+        self.assertEqual(rejected["type"], FlowResultType.FORM, rejected)
+        self.assertEqual(rejected["errors"], {"refill_runtime_seconds": "invalid_refill_runtime"})
+
+    async def test_subentry_reconfigure_persists_refill_runtime(self):
+        entry = await self.setup_zone("West Zone")
+        tank_id = self.add_tank_record(entry, "Tank A", "sensor.depth")
+        await self.settle()
+        done = await self.tank_flow(
+            entry, {"source": "reconfigure", "subentry_id": tank_id}).async_step_reconfigure(
+            {"tank_name": "Tank A", "level_sensor": "sensor.depth", "refill_runtime_seconds": 7200})
+        self.assertEqual(done["type"], FlowResultType.ABORT, done)
+        entry = await self.wait_loaded(entry.entry_id)
+        self.assertEqual(entry.subentries[tank_id].data.get("refill_runtime_seconds"), 7200)
+
     # -------------------------------------------------- band rule, explicitly
 
     async def test_band_error_is_explicit_then_scale_unblocks_the_save(self):

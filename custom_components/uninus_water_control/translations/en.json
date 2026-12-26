@@ -26,7 +26,8 @@
       "output_source_changed": "The switch at this entity ID changed. Reopen the form and explicitly select the intended switch.",
       "shared_output": "This switch entity is already bound to another role or tank. Choose a different switch entity.",
       "shared_source": "The level source is already referenced by another tank. Verify the physical mapping first.",
-      "invalid_scale": "The display scale must be greater than zero."
+      "invalid_scale": "The display scale must be greater than zero.",
+      "invalid_refill_runtime": "Refill runtime limit must be a whole number of seconds between 1 and 10800."
     },
     "abort": {
       "already_configured": "The water controller is already configured. Use Configure to manage its inventory.",
@@ -289,7 +290,8 @@
             "scale_max_m": "Display scale upper bound (meters, optional)",
             "level_sensor": "Liquid-level sensor",
             "refill_switch": "Refill switch (optional)",
-            "alarm_switch": "Alarm switch (optional)"
+            "alarm_switch": "Alarm switch (optional)",
+            "refill_runtime_seconds": "Refill runtime limit (seconds)"
           },
           "data_description": {
             "level_sensor": "Choose a sensor that reports depth in m, cm, or mm. Unregistered sensors are tracked only by entity ID, so replacing one with another unregistered sensor at the same ID cannot be detected."
@@ -302,7 +304,8 @@
             "scale_max_m": "Display scale upper bound (meters, optional)",
             "level_sensor": "Liquid-level sensor",
             "refill_switch": "Refill switch (optional)",
-            "alarm_switch": "Alarm switch (optional)"
+            "alarm_switch": "Alarm switch (optional)",
+            "refill_runtime_seconds": "Refill runtime limit (seconds)"
           },
           "data_description": {
             "level_sensor": "Choose a sensor that reports depth in m, cm, or mm. Unregistered sensors are tracked only by entity ID, so replacing one with another unregistered sensor at the same ID cannot be detected."

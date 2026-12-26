@@ -26,7 +26,8 @@
       "output_source_changed": "使用此實體 ID 的開關已變更。請重新開啟表單並選擇正確的開關。",
       "shared_output": "此開關實體已綁定其他用途或水箱。請選擇不同的開關實體。",
       "shared_source": "另一個水箱已參照此水位來源；請先確認現場對應。",
-      "invalid_scale": "液位圖量程須大於零。"
+      "invalid_scale": "液位圖量程須大於零。",
+      "invalid_refill_runtime": "補水運轉上限須為 1 至 10800 秒的整數。"
     },
     "abort": {
       "already_configured": "水位控制器已設定。請使用「設定」管理區域與水箱。",
@@ -289,7 +290,8 @@
             "scale_max_m": "液位圖量程上限（公尺，選填）",
             "level_sensor": "液位感測器",
             "refill_switch": "補水開關（選填）",
-            "alarm_switch": "警報開關（選填）"
+            "alarm_switch": "警報開關（選填）",
+            "refill_runtime_seconds": "補水運轉上限（秒）"
           },
           "data_description": {
             "level_sensor": "請選擇以公尺（m）、公分（cm）或毫米（mm）回報水位的感測器。未登錄的感測器僅依實體 ID 追蹤，無法偵測使用相同 ID 的其他未登錄感測器。"
@@ -302,7 +304,8 @@
             "scale_max_m": "液位圖量程上限（公尺，選填）",
             "level_sensor": "液位感測器",
             "refill_switch": "補水開關（選填）",
-            "alarm_switch": "警報開關（選填）"
+            "alarm_switch": "警報開關（選填）",
+            "refill_runtime_seconds": "補水運轉上限（秒）"
           },
           "data_description": {
             "level_sensor": "請選擇以公尺（m）、公分（cm）或毫米（mm）回報水位的感測器。未登錄的感測器僅依實體 ID 追蹤，無法偵測使用相同 ID 的其他未登錄感測器。"

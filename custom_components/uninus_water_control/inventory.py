@@ -119,6 +119,7 @@ class Tank(TypedDict):
     alarm_switch_registry_id: NotRequired[str]
     thresholds: NotRequired[dict[str, float]]
     scale_max_m: NotRequired[float | None]
+    refill_runtime_seconds: NotRequired[int]
 
 
 class Zone(TypedDict):
@@ -189,6 +190,11 @@ def tank_from_subentry(subentry) -> Tank:
     if (isinstance(scale, (int, float)) and not isinstance(scale, bool)
             and isfinite(scale) and scale > 0):
         tank["scale_max_m"] = float(scale)
+    runtime = data.get("refill_runtime_seconds")
+    if type(runtime) is int and runtime >= 1:
+        # Range gate (1..MAX_RUNTIME_SECONDS["refill"]) is applied in
+        # manual_binding; inventory only carries the stored value through.
+        tank["refill_runtime_seconds"] = runtime
     return tank
 
 

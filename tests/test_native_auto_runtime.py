@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, frame
 
 from custom_components.uninus_water_control.auto import AutoController
-from custom_components.uninus_water_control.manual import ManualController
+from custom_components.uninus_water_control.manual import ManualController, REFILL_DEFAULT_SECONDS
 from custom_components.uninus_water_control.settings import SettingsError
 
 
@@ -713,6 +713,13 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         manual_role.stop(context=Context())
         await self.next_call(self.refill, 'off')
 
+    async def test_per_tank_refill_runtime_cap_is_applied(self):
+        """A tank's configured refill_runtime_seconds sets the refill runtime cap."""
+        self.tank['refill_runtime_seconds'] = 7200
+        await self.initialize()
+        role = self.manual.roles[(self.ident, 'refill')]
+        self.assertEqual(role.binding.seconds, 7200)
+
     async def test_rebound_source_rejects_the_stale_saved_row(self):
         """A saved row for the old source is ignored; the live binding governs."""
         self.settings.manual = {'tank_id': self.ident, 'refill': {'output': self.refill.id,
@@ -723,7 +730,7 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.initialize()
         role = self.manual.roles[(self.ident, 'refill')]
         self.assertEqual(role.binding.source, replacement.id)
-        self.assertEqual(role.binding.seconds, 60)
+        self.assertEqual(role.binding.seconds, REFILL_DEFAULT_SECONDS)
         self.hass.states.async_set(replacement.entity_id, '0.4', {'unit_of_measurement': 'm'})
         await self.auto.async_set(self.ident, True, self.authorize)
         await self.next_call(self.refill, 'on')
@@ -796,9 +803,9 @@ class AutoRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_limit_stays_parked_after_clean_restart(self):
         self.level('0.25')
-        # The runtime cap lives on the projected manual binding now, so the
-        # short limit is patched where the role is constructed.
-        with patch('custom_components.uninus_water_control.manual.DEFAULT_SECONDS', 0.05):
+        # The refill runtime cap lives on the projected manual binding now, so
+        # the short limit is patched where the role is constructed.
+        with patch('custom_components.uninus_water_control.manual.REFILL_DEFAULT_SECONDS', 0.05):
             await self.initialize()
         await self.enable()
         await self.next_call(self.refill, 'on')

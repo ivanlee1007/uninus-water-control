@@ -9,8 +9,8 @@ from homeassistant.helpers.selector import (
 )
 
 from .inventory import DOMAIN, registry_identity
-from .manual import ROLES
-from .settings import MAX_ALARM_DELAY_SECONDS, PAIRS
+from .manual import REFILL_DEFAULT_SECONDS, ROLES
+from .settings import MAX_ALARM_DELAY_SECONDS, MAX_RUNTIME_SECONDS, PAIRS
 
 
 LEVEL_SENSOR = "level_sensor"
@@ -130,6 +130,10 @@ def _tank_fields(values: dict) -> dict:
         fields[marker(field, description={"suggested_value": values.get(field)})] = EntitySelector(
             {"filter": [{"domain": domain}]}
         )
+    runtime = values.get("refill_runtime_seconds")
+    fields[vol.Optional("refill_runtime_seconds",
+                        description={"suggested_value": REFILL_DEFAULT_SECONDS if runtime is None else runtime})] = (
+        NumberSelector({"mode": "box", "min": 1, "max": MAX_RUNTIME_SECONDS["refill"], "step": 1}))
     return fields
 
 
@@ -156,6 +160,9 @@ def _field_errors(hass: HomeAssistant, values: dict) -> dict[str, str]:
             entity = er.async_get(hass).async_get(value)
             if entity is not None and entity.platform == DOMAIN:
                 errors[field] = "own_level_sensor"
+    runtime = values.get("refill_runtime_seconds")
+    if runtime is not None and (type(runtime) is not int or not 1 <= runtime <= MAX_RUNTIME_SECONDS["refill"]):
+        errors["refill_runtime_seconds"] = "invalid_refill_runtime"
     return errors
 
 
